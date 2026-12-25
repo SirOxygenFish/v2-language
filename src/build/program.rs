@@ -119,7 +119,7 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
         }
     }
     let mut gen = Gen::new(&sm, &parsed, &outcomes);
-    gen.carried = reg.as_ref();
+    gen.carried = carried;
     // A build a run started (23.5): each file's folder is script_dir(), as in the run.
     gen.absolute_dirs = for_run.is_some();
     // The file each import statement finds.
@@ -479,7 +479,7 @@ fn compile_each(cc: &[OsString], flags: &[&str], names: &[&str], dir: &Path) -> 
 
 fn run_cc(argv: &[OsString], dir: &Path) -> Result<(), Failure> {
     let env = [(OsString::from("LC_ALL"), OsString::from("C"))];
-    match crate::engines::process::run_captured_in(argv, dir, &env, None, None) {
+    match crate::engines::process::run_captured_as(argv, None, Some(dir), &env, None, None) {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => {
             let mut text = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -946,8 +946,7 @@ struct Gen<'a> {
     /// A program a run builds (23.5): `script_dir()` each file's own folder, not the program's.
     absolute_dirs: bool,
     /// The program carries the runtime (23.6): it has blocks, and its code is a shared object.
-    /// The build's languages, for the names of blocks in messages.
-    carried: Option<&'a crate::engines::registry::Registry>,
+    carried: bool,
     /// The most stack a call of each function's general code takes (`fx<n>`, by the
     /// `FuncDecl`'s address): typed code's stack guard (`v2_typed_room`).
     frames: HashMap<usize, usize>,
@@ -985,7 +984,7 @@ impl<'a> Gen<'a> {
             f: Fun::default(),
             typed: super::typed::Plan::default(),
             absolute_dirs: false,
-            carried: None,
+            carried: false,
             frames: HashMap::new(),
         }
     }
@@ -1044,8 +1043,8 @@ impl<'a> Gen<'a> {
         let s = self.s(name);
         let opt = |t: Option<String>| t.map_or("NULL".to_string(), |t| c_string(t.as_bytes()));
         // A program with blocks: a block of the file defines the name, or has it as its label (5.9).
-        let import = self.carried.map(|reg| {
-            let hint = self.scopes.get(&span.file).and_then(|s| s.import_hint(name, &|b| crate::engines::units::block_name(reg, self.sm, b)));
+        let import = self.carried.then(|| {
+            let hint = self.scopes.get(&span.file).and_then(|s| s.import_hint(name, self.sm));
             format!(", {}", opt(hint))
         });
         self.names.insert_full(key, format!("{{{s}, {site}, {}, {}{}}}", opt(inside), opt(habit), import.unwrap_or_default())).0
@@ -1345,7 +1344,7 @@ impl<'a> Gen<'a> {
 
     fn program(&mut self, file: FileId, program: &'a [Stmt]) -> Vec<(String, String)> {
         // A carried program has the engine builtins too: the runtime answers them (23.6).
-        self.builtin_c = built_builtins(self.carried.is_some()).enumerate().map(|(n, def)| (def.name, n)).collect();
+        self.builtin_c = built_builtins(self.carried).enumerate().map(|(n, def)| (def.name, n)).collect();
         let path = self.sm.file(file).path.clone();
         self.modules.insert(path.clone());
         self.module_defs.push(String::new());
@@ -1420,7 +1419,7 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "int mod{k}(V *ns) {{");
         let _ = writeln!(out, "    Frame *E0 = v2_frame({layout_sym}, v2_builtins);");
         // The runtime a program with blocks carries reads a file's top level (13.6's `v2`).
-        if self.carried.is_some() {
+        if self.carried {
             let _ = writeln!(out, "    v2_carried_top(E0);");
         }
         out.push_str(&hoists);
@@ -1676,7 +1675,7 @@ impl<'a> Gen<'a> {
         // The builtins and the methods, from the interpreter's own tables.
         let (mut tables, mut protos) = (String::new(), String::new());
         let (mut bnames, mut bentries) = (Vec::new(), Vec::new());
-        for def in built_builtins(self.carried.is_some()) {
+        for def in built_builtins(self.carried) {
             bentries.push(self.row(&format!("b_{}", def.name), "", def.name, def.params, &mut tables, &mut protos));
             bnames.push(self.s(def.name));
         }
@@ -1753,7 +1752,7 @@ impl<'a> Gen<'a> {
             methods[3],
             self.module_defs.len()
         );
-        if self.carried.is_some() {
+        if self.carried {
             // What the runtime's entry (`v2_carried`, host.c) runs, and each file's id in the
             // runtime's own source map (23.6).
             let ids: Vec<String> = self.files.iter().map(|id| id.0.to_string()).collect();
@@ -2039,7 +2038,7 @@ impl<'a> Gen<'a> {
     /// it leaves them (6.5's stops, `exec_try`'s): the runtime it carries ends it there, as the
     /// run's interpreter stops.
     fn stop_point(&mut self) {
-        if self.carried.is_some() {
+        if self.carried {
             self.line("V2_STOP_POINT();");
         }
     }
@@ -2059,7 +2058,7 @@ impl<'a> Gen<'a> {
             self.f.fins.push(FinCtx { label: fin.clone(), pk, depth: fb, pending: p, stubs: Vec::new() });
         }
         // An error leaving the catch, when no finally takes it: past the stop too.
-        let cerr = (self.carried.is_some() && catch.is_some() && finally.is_none()).then(|| self.label());
+        let cerr = (self.carried && catch.is_some() && finally.is_none()).then(|| self.label());
         let after = |g: &mut Self| {
             g.stop_point();
             if finally.is_some() {
@@ -2237,7 +2236,7 @@ impl<'a> Gen<'a> {
                 let (a, b) = (self.alloc(), self.alloc());
                 self.put_label(&top);
                 let two = second.is_some() as i32;
-                if self.carried.is_some() {
+                if self.carried {
                     // A handle's items come from its language as the loop goes (11.4): that can fail.
                     let err = self.f.err.clone();
                     self.line(format!("{{ int more = v2_iter_next(&t[{s}], &it[{k}], {two}, &t[{a}], &t[{b}]); if (more < 0) goto {err}; if (!more) goto {brk}; }}"));
@@ -2582,7 +2581,7 @@ impl<'a> Gen<'a> {
     /// function runs that could change what a name or a dict holds. In a program with blocks a
     /// member, an item or `==` may be another language's code.
     fn still(&self, e: &Expr) -> bool {
-        let own = |x: &Expr| self.carried.is_none() || self.typed.kinds(x) & infer::FOREIGN == 0;
+        let own = |x: &Expr| !self.carried || self.typed.kinds(x) & infer::FOREIGN == 0;
         let flat = |x: &Expr| self.flat(x);
         match &e.kind {
             ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Name(..) => true,
@@ -2606,7 +2605,7 @@ impl<'a> Gen<'a> {
 
     /// Whether `e`'s value holds nothing of another language, whose text and `==` would be that one's code.
     fn flat(&self, e: &Expr) -> bool {
-        self.carried.is_none() || self.typed.kinds(e) & !(infer::PLAIN | infer::STR | infer::BYTES) == 0
+        !self.carried || self.typed.kinds(e) & !(infer::PLAIN | infer::STR | infer::BYTES) == 0
     }
 
     /// `still`, of an f-string's piece.

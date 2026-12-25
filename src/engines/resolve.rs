@@ -6,7 +6,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value as Json};
-use sha2::{Digest, Sha256};
 
 use super::process::{self, ExitInfo};
 use super::spec::{install_hint, EngineSpec, Version};
@@ -34,7 +33,6 @@ impl Lookup {
             startup: ["py", "js", "lua"].into_iter().flat_map(crate::engines::spec::startup_variables).collect(),
         }
     }
-
 }
 
 pub(crate) fn executable(p: &Path) -> bool {
@@ -44,47 +42,15 @@ pub(crate) fn executable(p: &Path) -> bool {
     unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
 }
 
-/// Every hit for `name`, in `PATH` order (7.5): what the resolver's folder-by-folder search
-/// meets one at a time. With a separator, `name` is joined to `l.cwd`; otherwise each absolute
-/// `PATH` entry is tried (never the cwd).
-#[cfg(test)]
-pub fn find_program(name: &str, l: &Lookup) -> Vec<PathBuf> {
-    search(name, l, usize::MAX)
-}
-
-/// The first of `find_program`'s hits, with no walk past it: a long `PATH` can be slow to stat.
+/// The program `name` (7.5): with a separator, `name` joined to `l.cwd`; otherwise the first in
+/// the absolute `PATH` entries (never the cwd).
 pub fn first_program(name: &str, l: &Lookup) -> Option<PathBuf> {
-    search(name, l, 1).pop()
-}
-
-fn search(name: &str, l: &Lookup, wanted: usize) -> Vec<PathBuf> {
-    let mut hits: Vec<PathBuf> = Vec::new();
-    // `X_OK` only on the PATH walk: a named file that can't run fails its probe with the OS
-    // message instead of looking missing (7.5).
-    let consider = |hits: &mut Vec<PathBuf>, p: PathBuf, walk: bool| {
-        if hits.len() < wanted && p.is_file() && (!walk || executable(&p)) && !hits.contains(&p) {
-            hits.push(p);
-        }
-    };
-    let as_path = Path::new(name);
     if name.contains('/') {
-        // `./x` without the `.`.
-        let p: PathBuf = l.cwd.join(as_path).components().collect();
-        consider(&mut hits, p, false);
-        return hits;
+        // `./x` without the `.`. No `X_OK` here: a named file that can't run fails its probe with
+        // the OS message instead of looking missing (7.5).
+        return Some(l.cwd.join(name).components().collect::<PathBuf>()).filter(|p| p.is_file());
     }
-    let path = l.path.clone().unwrap_or_default();
-    for dir in std::env::split_paths(&path) {
-        if hits.len() >= wanted {
-            break;
-        }
-        if dir.as_os_str().is_empty() || dir.is_relative() {
-            continue;
-        }
-        consider(&mut hits, dir.join(name), true);
-    
-    }
-    hits
+    std::env::split_paths(l.path.as_ref()?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file() && executable(p))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -254,18 +220,14 @@ impl ProbeCache {
         if self.mode != CacheMode::ReadWrite {
             return None;
         }
-        let e = self.entries.get(key)?;
-        if e.get("ok").and_then(Json::as_bool) != Some(true) {
-            return None;
-        }
-        e.get("version").and_then(Json::as_str).and_then(Version::parse).map(Judged::Usable)
+        self.entries.get(key)?.as_str().and_then(Version::parse).map(Judged::Usable)
     }
 
-    /// The cache holds usable entries (7.7): a skipped hit is
+    /// The cache holds usable entries, each one's version (7.7): a skipped hit is
     /// probed again by every run, because a version-manager shim (pyenv, asdf, volta) runs another
     /// interpreter in another project, and a timeout may have been passing. A skip drops an entry
     /// doctor re-probed.
-    fn put(&mut self, key: String, path: &Path, j: &Judged, output: &str) {
+    fn put(&mut self, key: String, j: &Judged) {
         if self.mode == CacheMode::Off {
             return;
         }
@@ -275,12 +237,7 @@ impl ProbeCache {
             }
             return;
         };
-        let entry = json!({
-            "path": path.to_string_lossy(),
-            "ok": true,
-            "version": version.to_string(),
-            "output": output,
-        });
+        let entry = Json::from(version.to_string());
         self.entries.insert(key.clone(), entry.clone());
         self.changed.push((key, Some(entry)));
     }
@@ -321,18 +278,12 @@ fn read_cache(file: &Path) -> Option<Map<String, Json>> {
 /// Whether `program` is rustup's proxy: a link to `rustup`, or a hard link of the `rustup` beside
 /// it (rustup-init's `~/.cargo/bin`).
 fn rustup_proxy(program: &Path) -> bool {
-    if std::fs::canonicalize(program).ok().and_then(|p| p.file_stem().map(|s| s == "rustup")).unwrap_or(false) {
-        return true;
-    }
-    use std::os::unix::fs::MetadataExt;
-    let sibling = program.with_file_name("rustup");
-    if let (Ok(a), Ok(b)) = (std::fs::metadata(program), std::fs::metadata(&sibling)) {
-        return a.dev() == b.dev() && a.ino() == b.ino();
-    }
-    false
+    use crate::syntax::span::file_identity;
+    std::fs::canonicalize(program).is_ok_and(|p| p.file_stem().is_some_and(|s| s == "rustup"))
+        || file_identity(program).is_some_and(|id| file_identity(&program.with_file_name("rustup")) == Some(id))
 }
 
-/// sha256 over the argv, the canonical path, size, mtime and the spec hash (7.7).
+/// sha256 over the argv, the canonical path, size, mtime and the engine's spec (7.7).
 fn cache_key(spec: &EngineSpec, argv: &[OsString], path: &Path) -> Option<String> {
     // rustup's proxy answers for whatever toolchain the folder picks (rust-toolchain.toml,
     // RUSTUP_TOOLCHAIN), while its file never changes: it is probed every time; a build keys the
@@ -342,10 +293,10 @@ fn cache_key(spec: &EngineSpec, argv: &[OsString], path: &Path) -> Option<String
     }
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let mut h = Sha256::new();
+    let mut key: Vec<u8> = Vec::new();
     let mut field = |bytes: &[u8]| {
-        h.update((bytes.len() as u64).to_le_bytes());
-        h.update(bytes);
+        key.extend((bytes.len() as u64).to_le_bytes());
+        key.extend(bytes);
     };
     for a in argv {
         field(a.as_encoded_bytes());
@@ -354,13 +305,16 @@ fn cache_key(spec: &EngineSpec, argv: &[OsString], path: &Path) -> Option<String
     field(canonical.as_deref().map_or(&[][..], |c| c.as_os_str().as_encoded_bytes()));
     field(&meta.len().to_le_bytes());
     field(&mtime.to_le_bytes());
-    field(&spec_hash(spec));
+    // V2's version and the engine's id, kind, minimum and probe: a new V2 or rule re-probes, and
+    // so does an engine that changed kind or minimum (a usable entry is never judged again:
+    // roadmap 5.8 gave lua a minimum).
+    field(format!("{:?}", (env!("CARGO_PKG_VERSION"), &spec.id, spec.kind, spec.min_version, &spec.probe)).as_bytes());
     if &*spec.id == "py" {
         for part in venv_stamps(path) {
             field(&part);
         }
     }
-    Some(hex(&h.finalize()))
+    Some(crate::build::cache::sha256_hex(&key))
 }
 
 /// For a python in a venv (a `pyvenv.cfg` in its folder's parent): the stat of that `pyvenv.cfg`,
@@ -382,35 +336,6 @@ fn venv_stamps(python: &Path) -> Vec<Vec<u8>> {
         None => (Vec::new(), b"no home".to_vec()),
     };
     vec![stamp(&venv.join("pyvenv.cfg")), path, stat]
-}
-
-/// sha256(engine id, kind, minimum, probe args, pattern, V2 version): a new V2 or rule re-probes
-/// (7.7), and so does an engine that changed kind or minimum (a usable entry is never judged
-/// again: roadmap 5.8 gave lua a minimum).
-fn spec_hash(spec: &EngineSpec) -> Vec<u8> {
-    let mut h = Sha256::new();
-    h.update(spec.id.as_bytes());
-    h.update([0]);
-    h.update(format!("{:?}", spec.kind));
-    if let Some(min) = spec.min_version {
-        h.update([0]);
-        h.update(min.to_string());
-    }
-    if let Some((args, pattern)) = &spec.probe {
-        for a in args {
-            h.update([0]);
-            h.update(a.as_bytes());
-        }
-        h.update([0]);
-        h.update(pattern.name());
-    }
-    h.update([0]);
-    h.update(env!("CARGO_PKG_VERSION"));
-    h.finalize().to_vec()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -462,12 +387,6 @@ fn env_tilde(var: &str, name: &str) -> Option<String> {
     Some(format!("{what}, as in {var}=\"$HOME/{rest}\""))
 }
 
-/// A configured program's path as messages and doctor show it: its control characters escaped
-/// (2.1).
-pub(crate) fn shown_program(name: &str) -> String {
-    crate::syntax::span::shown_path(name)
-}
-
 /// What "(set by …)" names: the file's full path, or the variable (7.6).
 fn set_by(from: &ConfigSource) -> String {
     match from {
@@ -476,7 +395,7 @@ fn set_by(from: &ConfigSource) -> String {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ResolvedEngine {
     pub spec: Rc<EngineSpec>,
     pub origin: Origin,
@@ -530,13 +449,9 @@ pub struct NotFound {
 }
 
 impl NotFound {
-    fn broken(message: String, command: String, from: &ConfigSource) -> NotFound {
-        NotFound { status: Status::Broken, message, command: Some(command), from: Some(source_label(from)), skipped: Vec::new() }
-    }
-
-    /// A `[python] venv` that can't be used: FROM says `venv`, as for one that works (19.2).
-    fn broken_venv(message: String, command: String) -> NotFound {
-        NotFound { status: Status::Broken, message, command: Some(command), from: Some(Origin::Venv.label()), skipped: Vec::new() }
+    /// `from`: doctor's FROM (19.2), which says `venv` for a `[python] venv`, as for one that works.
+    fn broken(message: String, command: String, from: String) -> NotFound {
+        NotFound { status: Status::Broken, message, command: Some(command), from: Some(from), skipped: Vec::new() }
     }
 }
 
@@ -664,8 +579,7 @@ pub fn unused_venv(cfg: &Config) -> Option<(PathBuf, String)> {
     let command = cfg.engines.get("py")?.command.as_ref()?;
     let ConfigSource::Env(var) = &command.from else { return None };
     let venv = cfg.python_venv.as_ref().filter(|v| matches!(v.from, ConfigSource::Project(_)))?;
-    let names: &[&str] = &["bin/python", "bin/python3"];
-    let usable = names.iter().any(|n| venv.value.join(n).is_file()) && !made_on_windows(&venv.value);
+    let usable = ["bin/python", "bin/python3"].iter().any(|n| venv.value.join(n).is_file()) && !made_on_windows(&venv.value);
     let own = command.value.first().and_then(|c| venv_of(Path::new(c))).is_some_and(|v| same_path(&v, &venv.value));
     if !usable || own {
         return None;
@@ -762,8 +676,7 @@ fn venv_mismatch(venv: &Path, probed: Version, who: &str, l: &Lookup) -> Option<
 /// (19.2) and an `ImportError`'s hint (13.5); `None` when its python is there and wasn't skipped
 /// for that. `l`: where `venv_maker` looks for `python3`.
 pub fn activated_venv_problem(venv: &Path, skipped: &[(PathBuf, String)], l: &Lookup) -> Option<String> {
-    let names: &[&str] = &["bin/python3", "bin/python"];
-    let pythons: Vec<PathBuf> = names.iter().map(|n| venv.join(n)).collect();
+    let pythons = ["bin/python3", "bin/python"].map(|n| venv.join(n));
     let who = format!("the activated venv {} (VIRTUAL_ENV)", crate::syntax::span::shown_path(&venv.display().to_string()));
     if pythons.iter().any(|p| p.is_file()) {
         let said = failed_probe_in(venv, skipped)?;
@@ -832,14 +745,9 @@ impl Resolver<'_> {
         if let Some((args, _)) = &spec.probe {
             full.extend(args.iter().map(|a| OsString::from(&**a)));
         }
-        let outcome = self.prober.probe(&full, &Self::env(spec), limit);
-        let judged = judge(spec, &outcome, limit);
+        let judged = judge(spec, &self.prober.probe(&full, &Self::env(spec), limit), limit);
         if let Some(key) = key {
-            let output = match &outcome {
-                ProbeOutcome::Exited { output, .. } => output.as_str(),
-                _ => "",
-            };
-            self.cache.put(key, path, &judged, output);
+            self.cache.put(key, &judged);
         }
         judged
     }
@@ -919,12 +827,9 @@ impl Resolver<'_> {
                     let next = format!("point it at a newer {program}, or install one: {}", install_hint(&spec.id));
                     message = format!("language '{}' {what} (set by {}) {found}; {next}", spec.id, set_by(from));
                 }
-                let mut nf = NotFound::broken(message, join_words(&argv), from);
+                let mut nf = NotFound::broken(message, join_words(&argv), origin.label());
                 if let Judged::TooOld(v, _) = other {
                     nf.status = Status::Old(v);
-                }
-                if origin == Origin::Venv {
-                    nf.from = Some(origin.label());
                 }
                 Err(nf)
             }
@@ -983,11 +888,11 @@ impl Resolver<'_> {
             };
             // `"tools\node"`: `\n` became a line break (18.5).
             let hint = crate::config::configured_escape_hint(Path::new(name), from, "program").map_or(hint, |h| format!("; {h}"));
-            return Err(NotFound::broken(format!("language '{}' program '{}' not found (set by {}){hint}", spec.id, shown_program(name), set_by(from)), command_words, from));
+            return Err(NotFound::broken(format!("language '{}' program '{}' not found (set by {}){hint}", spec.id, crate::syntax::span::shown_path(name), set_by(from)), command_words, source_label(from)));
         };
         let mut argv = vec![path.into_os_string()];
         argv.extend(command[1..].iter().map(OsString::from));
-        self.usable(spec, argv, Origin::Config(from.clone()), &format!("program '{}'", shown_program(name)), from)
+        self.usable(spec, argv, Origin::Config(from.clone()), &format!("program '{}'", crate::syntax::span::shown_path(name)), from)
     }
 
     fn venv(&mut self, spec: &Rc<EngineSpec>, venv: &Path, from: &ConfigSource) -> Result<ResolvedEngine, NotFound> {
@@ -995,11 +900,10 @@ impl Resolver<'_> {
         // Only a virtual environment (a pyvenv.cfg) is used: a conda environment or a Python
         // installation (`/usr`, a pyenv version) has a bin/python too, and gets the messages below.
         let Some(exe) = candidates.iter().find(|p| p.is_file()).filter(|_| venv.join("pyvenv.cfg").is_file()) else {
-            let want = "bin/python";
             let shown = crate::syntax::span::shown_path(&venv.display().to_string());
             // `venv = "work\new"`: `\n` became a line break, so no venv to make there (18.5).
             if let Some(h) = crate::config::configured_escape_hint(venv, from, "venv") {
-                return Err(NotFound::broken(format!("[python] venv '{shown}' has no {want}: {h}"), candidates[0].display().to_string(), from));
+                return Err(NotFound::broken(format!("[python] venv '{shown}' has no bin/python: {h}"), candidates[0].display().to_string(), source_label(from)));
             }
             // What to write instead, as v2.toml's folder sees it (18.1).
             let base = match from {
@@ -1033,10 +937,7 @@ impl Resolver<'_> {
             let damaged = |dir: &Path| dir.join("bin").join("activate").is_file() && !is_venv(dir) && !dir.join("conda-meta").is_dir();
             // A conda environment's or an installation's Python (`/usr`): never a place to run `-m venv` in, which would turn it into a venv of
             // another Python. Nor is a folder that holds anything else.
-            let installed = |dir: &Path| -> Option<PathBuf> {
-                let names: &[&str] = &["bin/python3", "bin/python"];
-                names.iter().map(|n| dir.join(n)).find(|p| p.is_file()).filter(|_| !is_venv(dir) && !damaged(dir))
-            };
+            let installed = |dir: &Path| ["bin/python3", "bin/python"].iter().map(|n| dir.join(n)).find(|p| p.is_file()).filter(|_| !is_venv(dir) && !damaged(dir));
             let free = |dir: &Path| std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_none());
             let command = |p: &Path| {
                 let p = p.display().to_string();
@@ -1094,9 +995,9 @@ impl Resolver<'_> {
                 format!("[python] venv '{shown}' is inside a virtual environment, and venv names the environment's folder: write {}{create}", write(folder))
             } else if is_venv(venv) {
                 // A venv made on another system, or damaged.
-                format!("[python] venv '{shown}' has no {want}, so it was made on another system or is damaged: make it again here{}", make(Some(venv), ", ", &format!("--clear {}", pasted(venv))))
+                format!("[python] venv '{shown}' has no bin/python, so it was made on another system or is damaged: make it again here{}", make(Some(venv), ", ", &format!("--clear {}", pasted(venv))))
             } else if let Some(var) = crate::config::unexpanded(&shown) {
-                format!("[python] venv '{shown}' has no {want}: V2 doesn't expand {var}: write the path out (a ~ at its start is your home folder)")
+                format!("[python] venv '{shown}' has no bin/python: V2 doesn't expand {var}: write the path out (a ~ at its start is your home folder)")
             } else if let Some(near) = venv
                 .parent()
                 .and_then(|dir| std::fs::read_dir(dir).ok())
@@ -1107,24 +1008,24 @@ impl Resolver<'_> {
                 .filter(|p| p.is_dir() && is_venv(p) && !made_on_windows(p))
                 .min()
             {
-                format!("[python] venv '{shown}' has no {want}; there is a virtual environment in {}: did you mean {}?", near.display(), write(&near))
+                format!("[python] venv '{shown}' has no bin/python; there is a virtual environment in {}: did you mean {}?", near.display(), write(&near))
             } else if !free(venv) {
-                format!("[python] venv '{shown}' has no {want}, and it isn't a virtual environment (it has no pyvenv.cfg): write the folder of one, or make one{}", make(None, ": ", ".venv"))
+                format!("[python] venv '{shown}' has no bin/python, and it isn't a virtual environment (it has no pyvenv.cfg): write the folder of one, or make one{}", make(None, ": ", ".venv"))
             } else {
-                format!("[python] venv '{shown}' has no {want} (create it{})", make(None, ": ", &pasted(venv)))
+                format!("[python] venv '{shown}' has no bin/python (create it{})", make(None, ": ", &pasted(venv)))
             };
             // COMMAND: the venv as given when it names a file, not a path inside it (19.2).
             let shown_command = if venv.is_file() { shown.clone() } else { candidates[0].display().to_string() };
             // Every path in it with its control characters escaped, the commands to paste too (2.1):
             // each of these messages is one line.
-            return Err(NotFound::broken_venv(crate::syntax::span::shown_path(&message), shown_command));
+            return Err(NotFound::broken(crate::syntax::span::shown_path(&message), shown_command, Origin::Venv.label()));
         };
         let what = format!("[python] venv '{}'", venv.display());
         let e = self.usable(spec, vec![exe.clone().into_os_string()], Origin::Venv, &what, from)?;
         // Its python runs, but another Python than the venv's packages are for.
         let who = format!("[python] venv '{}'", crate::syntax::span::shown_path(&venv.display().to_string()));
         match e.version.and_then(|v| venv_mismatch(venv, v, &who, self.lookup)) {
-            Some(message) => Err(NotFound::broken_venv(message, exe.display().to_string())),
+            Some(message) => Err(NotFound::broken(message, exe.display().to_string(), Origin::Venv.label())),
             None => Ok(e),
         }
     }
@@ -1133,34 +1034,23 @@ impl Resolver<'_> {
         let mut skipped: Vec<(PathBuf, String)> = Vec::new();
         let mut newest_old: Option<Version> = None;
         // A file met again, through another PATH entry (on most Linux systems /bin is a link to
-        // /usr/bin) or another candidate name, with the same arguments, isn't probed or listed
-        // twice (7.6).
-        let mut seen: std::collections::HashSet<(PathBuf, Vec<String>)> = std::collections::HashSet::new();
+        // /usr/bin) or another candidate name, isn't probed or listed twice (7.6).
+        let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
         // A hit that is installed but doesn't run (its probe failed or timed out, the wrong
         // target): the engine is then broken, not missing (7.8).
         let mut failed = false;
-        // The names that take no arguments (`python3`, `python`) are looked for folder by folder,
-        // so the first PATH folder that has any of them wins: an activated virtual environment's
-        // `python` before a `python3` further down. Then the others (7.6). Each
-        // folder is looked in only when the ones before it had nothing usable: on WSL, PATH holds
-        // dozens of Windows folders, each slow to look in.
+        // The names (`python3`, `python`) are looked for folder by folder, so the first PATH
+        // folder that has any of them wins: an activated virtual environment's `python` before a
+        // `python3` further down (7.6). Each folder is looked in only when the ones before it had
+        // nothing usable: on WSL, PATH holds dozens of Windows folders, each slow to look in.
         let path = self.lookup.path.clone().unwrap_or_default();
-        let dirs: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| !d.as_os_str().is_empty() && !d.is_relative()).collect();
-        let plain = spec.candidates.iter().filter(|c| c.len() == 1);
-        let with_args = spec.candidates.iter().filter(|c| c.len() > 1);
-        let order = dirs
-            .iter()
-            .flat_map(|d| plain.clone().map(move |c| (d, c)))
-            .chain(with_args.flat_map(|c| dirs.iter().map(move |d| (d, c))));
-        for (dir, candidate) in order {
-            let one = Lookup { path: Some(dir.clone().into_os_string()), ..self.lookup.clone() };
-            for hit in search(&candidate[0], &one, usize::MAX) {
-                let file = std::fs::canonicalize(&hit).unwrap_or_else(|_| hit.clone());
-                if !seen.insert((file, candidate[1..].iter().map(|a| a.to_string()).collect())) {
+        for dir in std::env::split_paths(&path).filter(|d| d.is_absolute()) {
+            for name in &spec.candidates {
+                let hit = dir.join(&**name);
+                if !hit.is_file() || !executable(&hit) || !seen.insert(std::fs::canonicalize(&hit).unwrap_or_else(|_| hit.clone())) {
                     continue;
                 }
-                let mut argv = vec![hit.clone().into_os_string()];
-                argv.extend(candidate[1..].iter().map(|a| OsString::from(&**a)));
+                let argv = vec![hit.clone().into_os_string()];
                 match self.probe(spec, &argv, &hit, Some(PROBE_LIMIT)) {
                     Judged::Usable(v) => {
                         // An activated venv's python that now runs another Python than the venv
@@ -1184,7 +1074,7 @@ impl Resolver<'_> {
                                 );
                             }
                         }
-                        tilde_skips(spec, &path, Some(dir.as_path()), home().as_deref(), &seen, &mut skipped);
+                        tilde_skips(spec, &path, Some(dir.as_path()), crate::config::home_dir().as_deref(), &seen, &mut skipped);
                         return Ok(ResolvedEngine { spec: spec.clone(), origin: Origin::Path, argv, version: Some(v), skipped });
                     }
                     Judged::TooOld(v, reason) => {
@@ -1198,7 +1088,7 @@ impl Resolver<'_> {
                 }
             }
         }
-        tilde_skips(spec, &path, None, home().as_deref(), &seen, &mut skipped);
+        tilde_skips(spec, &path, None, crate::config::home_dir().as_deref(), &seen, &mut skipped);
         let status = match newest_old {
             Some(v) => Status::Old(v),
             None if failed => Status::Broken,
@@ -1209,8 +1099,7 @@ impl Resolver<'_> {
         if self.lookup.path.as_ref().is_none_or(|p| p.is_empty()) {
             message = message.replacen(" on PATH", " on PATH, which isn't set", 1);
             // It may well be installed (cron, `env -i`): what fixes it is a PATH or a name (round 16).
-            let key = if &*spec.id == "ts" { "js" } else { &*spec.id };
-            let fix = format!("fix: set PATH, or name the program with V2_LANG_{} or in v2.toml, [lang.{key}] program", key.to_ascii_uppercase());
+            let fix = format!("fix: set PATH, or name the program with V2_LANG_{} or in v2.toml, [lang.{}] program", spec.id.to_ascii_uppercase(), spec.id);
             message = message
                 .lines()
                 .filter(|l| !l.starts_with("or set [lang."))
@@ -1220,34 +1109,25 @@ impl Resolver<'_> {
         }
         Err(NotFound { status, message, command: None, from: None, skipped })
     }
-
-    /// ts: the js engine, if its Node has built-in type stripping (7.6).
-    pub fn resolve_ts(&mut self, spec: &Rc<EngineSpec>, js: Result<&ResolvedEngine, &NotFound>) -> Result<ResolvedEngine, NotFound> {
-        let js = js.map_err(|nf| {
-            let rest: Vec<&str> = nf.message.lines().skip(1).collect();
-            // A configured js that can't run is named for what is wrong with it.
-            let mut message = match nf.status {
-                Status::Missing => "language 'ts' (TypeScript) not found — @ts blocks run on the js language".to_string(),
-                Status::Old(_) | Status::Broken => {
-                    format!("language 'ts' (TypeScript) can't run — @ts blocks run on the js language, and {}", nf.message.lines().next().unwrap_or_default())
-                }
-            };
-            if rest.is_empty() && nf.status == Status::Missing {
-                message.push_str(&format!("\njs: {}", nf.message));
-            }
-            for line in rest {
-                message.push('\n');
-                message.push_str(line);
-            }
-            NotFound { message, skipped: Vec::new(), ..nf.clone() }
-        })?;
-        Ok(ResolvedEngine { spec: spec.clone(), origin: js.origin.clone(), argv: js.argv.clone(), version: js.version, skipped: Vec::new() })
-    }
 }
 
-/// The home folder a PATH entry's `~` stands for in bash (7.5); `None` when `HOME` isn't set.
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
+/// ts: the js engine, if its Node has built-in type stripping (7.6).
+pub fn resolve_ts(spec: &Rc<EngineSpec>, js: Result<&ResolvedEngine, &NotFound>) -> Result<ResolvedEngine, NotFound> {
+    let js = js.map_err(|nf| {
+        // A configured js that can't run is named for what is wrong with it.
+        let mut message = match nf.status {
+            Status::Missing => "language 'ts' (TypeScript) not found — @ts blocks run on the js language".to_string(),
+            Status::Old(_) | Status::Broken => {
+                format!("language 'ts' (TypeScript) can't run — @ts blocks run on the js language, and {}", nf.message.lines().next().unwrap_or_default())
+            }
+        };
+        for line in nf.message.lines().skip(1) {
+            message.push('\n');
+            message.push_str(line);
+        }
+        NotFound { message, skipped: Vec::new(), ..nf.clone() }
+    })?;
+    Ok(ResolvedEngine { spec: spec.clone(), origin: js.origin.clone(), argv: js.argv.clone(), version: js.version, skipped: Vec::new() })
 }
 
 /// `PATH` entries that start with `~` (`~/.nvm/versions/node/v24/bin`, from a quoted
@@ -1256,17 +1136,17 @@ fn home() -> Option<PathBuf> {
 /// folder, `~` expanded, holds a program the engine looks for is added to `skipped`, with what to
 /// write instead: those before `upto`, the folder of the program V2 uses, or all when there is
 /// none, unless the walk met that file already (`seen`).
-fn tilde_skips(spec: &EngineSpec, path: &std::ffi::OsStr, upto: Option<&Path>, home: Option<&Path>, seen: &std::collections::HashSet<(PathBuf, Vec<String>)>, skipped: &mut Vec<(PathBuf, String)>) {
+fn tilde_skips(spec: &EngineSpec, path: &std::ffi::OsStr, upto: Option<&Path>, home: Option<&Path>, seen: &std::collections::HashSet<PathBuf>, skipped: &mut Vec<(PathBuf, String)>) {
     let raw: Vec<PathBuf> = std::env::split_paths(path).collect();
     let end = upto.and_then(|d| raw.iter().position(|r| r == d)).unwrap_or(raw.len());
     for entry in &raw[..end] {
         let text = entry.to_string_lossy();
         let Some((folder, write)) = expand_tilde(&text, home) else { continue };
-        let found = spec.candidates.iter().filter(|c| c.len() == 1).map(|c| (folder.join(&*c[0]), &c[0])).find(|(p, _)| p.is_file() && executable(p));
+        let found = spec.candidates.iter().map(|name| (folder.join(&**name), name)).find(|(p, _)| p.is_file() && executable(p));
         let Some((program, name)) = found else { continue };
         let file = std::fs::canonicalize(&program).unwrap_or(program);
         let shown = entry.join(&**name);
-        if seen.contains(&(file, Vec::new())) || skipped.iter().any(|(p, _)| *p == shown) {
+        if seen.contains(&file) || skipped.iter().any(|(p, _)| *p == shown) {
             continue;
         }
         skipped.push((shown, format!("its PATH entry starts with ~, which only bash expands: write {write} in your startup file")));
@@ -1285,7 +1165,7 @@ fn expand_tilde(entry: &str, home: Option<&Path>) -> Option<(PathBuf, String)> {
 }
 
 /// The home folder of the user `name` (`~name`), from the user database.
-fn home_of(name: &str) -> Option<PathBuf> {
+pub(crate) fn home_of(name: &str) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let name = std::ffi::CString::new(name).ok()?;
     // SAFETY: a zeroed passwd is a valid out-parameter.
@@ -1394,7 +1274,6 @@ pub fn start_failure(prober: &dyn Prober, spec: &EngineSpec, argv: &[OsString]) 
 /// what was skipped and why, how to install, how to configure. `set`: the startup variables that
 /// are set (8.4).
 fn not_found_message(spec: &EngineSpec, skipped: &[(PathBuf, String)], newest_old: Option<Version>, failed: bool, set: &[(&'static str, String)]) -> String {
-    let tried: Vec<String> = spec.candidates.iter().map(|c| c.join(" ")).collect();
     let head = match (newest_old, spec.min_version) {
         // Node 23.0 and 23.1: newer than the minimum, but without type stripping (7.6).
         (Some(v), Some(min)) if v >= min => {
@@ -1408,7 +1287,7 @@ fn not_found_message(spec: &EngineSpec, skipped: &[(PathBuf, String)], newest_ol
         (None, _) if failed => format!("language '{}' ({}) was found but doesn't run (see why below)", spec.id, spec.language),
         _ => format!("language '{}' ({}) not found", spec.id, spec.language),
     };
-    let mut m = format!("{head}\ntried: {} on PATH", tried.join(", "));
+    let mut m = format!("{head}\ntried: {} on PATH", spec.candidates.join(", "));
     for (path, reason) in skipped {
         m.push_str(&format!("\nskipped: {} ({reason})", crate::syntax::span::shown_path(&path.display().to_string())));
     }
@@ -1437,8 +1316,7 @@ mod tests {
 
     /// An "executable" named `name` in `dir`.
     fn exe(dir: &Path, name: &str) -> PathBuf {
-        let file = name.to_string();
-        let p = dir.join(file);
+        let p = dir.join(name);
         std::fs::write(&p, b"").unwrap();
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         p
@@ -1620,26 +1498,25 @@ mod tests {
         let none = lookup(&[]);
         assert_eq!(activated_venv_problem(&venv, &[], &none), None, "its python is there");
         std::fs::remove_file(&python).unwrap();
-        let (py, exe_name, want) = ("python3", "python3", "bin/python");
         // Round 22 (0): python3 only when PATH has it, else the Python the user wants.
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
-        exe(&tools, py);
+        exe(&tools, "python3");
         let with_py = lookup(&[&tools]);
         let who = format!("the activated venv {} (VIRTUAL_ENV)", venv.display());
         assert_eq!(
             activated_venv_problem(&venv, &[], &with_py),
-            Some(format!("{who} has no {want}, so V2 can't use it: make the venv again, {py} -m venv --clear {}, and install its packages again", venv.display()))
+            Some(format!("{who} has no bin/python, so V2 can't use it: make the venv again, python3 -m venv --clear {}, and install its packages again", venv.display()))
         );
         assert_eq!(
             activated_venv_problem(&venv, &[], &none),
-            Some(format!("{who} has no {want}, so V2 can't use it: make the venv again with the Python you want, its {exe_name} -m venv --clear {}, and install its packages again", venv.display()))
+            Some(format!("{who} has no bin/python, so V2 can't use it: make the venv again with the Python you want, its python3 -m venv --clear {}, and install its packages again", venv.display()))
         );
         std::fs::remove_dir_all(&venv).unwrap();
-        assert_eq!(activated_venv_problem(&venv, &[], &with_py), Some(format!("{who} isn't there, so V2 can't use it: run deactivate, or make it again, {py} -m venv {}", venv.display())));
+        assert_eq!(activated_venv_problem(&venv, &[], &with_py), Some(format!("{who} isn't there, so V2 can't use it: run deactivate, or make it again, python3 -m venv {}", venv.display())));
         assert_eq!(
             activated_venv_problem(&venv, &[], &none),
-            Some(format!("{who} isn't there, so V2 can't use it: run deactivate, or make it again with the Python you want, its {exe_name} -m venv {}", venv.display()))
+            Some(format!("{who} isn't there, so V2 can't use it: run deactivate, or make it again with the Python you want, its python3 -m venv {}", venv.display()))
         );
         // Activated with Windows' own script, in WSL: a Windows path, no folder to make.
         assert_eq!(
@@ -1663,8 +1540,7 @@ mod tests {
         let e = resolve_with(&Config::default(), &lookup(&[python.parent().unwrap(), &other]), &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!((e.origin.clone(), e.argv.clone()), (Origin::Path, vec![found.into_os_string()]));
         assert_eq!(e.skipped, [(python.clone(), format!("version probe failed (exit code 103): {said}"))]);
-        let exe_name = "python3";
-        let again = format!("make the venv again with the Python you want, its {exe_name} -m venv --clear {}, and install its packages again", venv.display());
+        let again = format!("make the venv again with the Python you want, its python3 -m venv --clear {}, and install its packages again", venv.display());
         let who = format!("the activated venv {} (VIRTUAL_ENV)", venv.display());
         let l = lookup(&[]);
         let doesnt_run = |said: &str| format!("{who} has a python that doesn't run ({said}), so V2 can't use it: {again}");
@@ -1742,17 +1618,16 @@ mod tests {
         let good = exe(&abs, "node");
         let path = std::env::join_paths([PathBuf::new(), PathBuf::from("."), rel.clone(), abs.clone()]).unwrap();
         let l = Lookup { path: Some(path), cwd: std::env::current_dir().unwrap(), startup: Vec::new() };
-        assert_eq!(find_program("node", &l), [good]);
+        assert_eq!(first_program("node", &l), Some(good));
         let _ = std::fs::remove_dir_all(&rel);
     }
 
     #[test]
     fn the_first_program_stops_the_walk() {
         let (a, b) = (temp("first-a"), temp("first-b"));
-        let (first, second) = (exe(&a, "tool"), exe(&b, "tool"));
+        let (first, _) = (exe(&a, "tool"), exe(&b, "tool"));
         let path = std::env::join_paths([a, b]).unwrap();
         let l = Lookup { path: Some(path), cwd: std::env::current_dir().unwrap(), startup: Vec::new() };
-        assert_eq!(find_program("tool", &l), [first.clone(), second]);
         assert_eq!(first_program("tool", &l), Some(first));
         assert_eq!(first_program("no-such-tool", &l), None);
     }
@@ -1762,9 +1637,9 @@ mod tests {
         let d = temp("xok");
         std::fs::write(d.join("node"), b"").unwrap();
         let l = lookup(&[&d]);
-        assert!(find_program("node", &l).is_empty());
+        assert_eq!(first_program("node", &l), None);
         let good = exe(&d, "node");
-        assert_eq!(find_program("node", &l), [good]);
+        assert_eq!(first_program("node", &l), Some(good));
     }
 
     #[test]
@@ -1791,7 +1666,8 @@ mod tests {
 
     #[test]
     fn the_same_file_twice_on_path_is_probed_once() {
-        // Ubuntu's /bin is a link to /usr/bin, so one old node is met twice (7.6).
+        // Ubuntu's /bin is a link to /usr/bin, so one old node is met twice (7.6), and a folder
+        // can be listed twice.
         let root = temp("samefile");
         let real = root.join("usr-bin");
         std::fs::create_dir_all(&real).unwrap();
@@ -1802,7 +1678,7 @@ mod tests {
             link
         };
         let p = fake(|_| says("v18.19.1"));
-        let nf = resolve_with(&Config::default(), &lookup(&[&real, &other]), &p, &mut ProbeCache::off(), "js").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[&real, &real, &other]), &p, &mut ProbeCache::off(), "js").unwrap_err();
         assert_eq!(nf.skipped.len(), 1, "{:?}", nf.skipped);
         assert_eq!(nf.skipped[0].0, real.join("node"));
         assert_eq!(p.calls.get(), 1);
@@ -1952,7 +1828,7 @@ mod tests {
         tilde_skips(&js, &path, None, Some(&home), &none, &mut skipped);
         assert_eq!(skipped[1], (entry.join("node"), why));
         // The same file met through an absolute entry: the shell and V2 agree.
-        let seen = std::collections::HashSet::from([(std::fs::canonicalize(nvm.join("node")).unwrap(), Vec::new())]);
+        let seen = std::collections::HashSet::from([std::fs::canonicalize(nvm.join("node")).unwrap()]);
         let mut skipped = Vec::new();
         tilde_skips(&js, &path, None, Some(&home), &seen, &mut skipped);
         assert_eq!(skipped, []);
@@ -2222,14 +2098,13 @@ mod tests {
         let cfg = with_command("py", &[&d.join("Python311\tpython.exe").to_string_lossy()], toml.clone());
         let nf = resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("; {}", hint(r#"program = ["a/new", …]"#))), "{}", nf.message);
-        let want = "bin/python";
         let venv_says = |venv: &Path, from: ConfigSource| {
             let cfg = Config { python_venv: Some(Sourced { value: venv.to_path_buf(), from }), ..Config::default() };
             resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err().message
         };
         let venv = d.join("work\new");
         let shown = crate::syntax::span::shown_path(&venv.display().to_string());
-        assert_eq!(venv_says(&venv, toml.clone()), format!("[python] venv '{shown}' has no {want}: {}", hint(r#"venv = "a/new""#)));
+        assert_eq!(venv_says(&venv, toml.clone()), format!("[python] venv '{shown}' has no bin/python: {}", hint(r#"venv = "a/new""#)));
         // A folder named with a control character: no such hint, and
         // the command to make the venv shows it escaped, as every printed path (2.1).
         let odd = d.join("a\u{1b}b");
@@ -2244,10 +2119,9 @@ mod tests {
         let missing = Config { python_venv: Some(Sourced { value: venv.clone(), from: project_source() }), ..Config::default() };
         let p = fake(|_| says("Python 3.12.1"));
         let nf = resolve_with(&missing, &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        let want = "bin/python";
         // Round 22 (0): no python3 on PATH: the Python the user wants.
         let neutral = "with the Python you want: its python3";
-        assert!(nf.message.starts_with(&format!("[python] venv '{}' has no {want} (create it {neutral} -m venv ", venv.display())), "{}", nf.message);
+        assert!(nf.message.starts_with(&format!("[python] venv '{}' has no bin/python (create it {neutral} -m venv ", venv.display())), "{}", nf.message);
         // Round 19 (L9): FROM says venv for a missing one too.
         assert_eq!((nf.command.clone(), nf.from.as_deref()), (Some(venv.join("bin/python").display().to_string()), Some("venv")));
         // A folder with a space is quoted, so the command can be pasted (7.6).
@@ -2258,10 +2132,9 @@ mod tests {
         // With python3 on PATH, that one.
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
-        let launcher = "python3";
-        exe(&tools, launcher);
+        exe(&tools, "python3");
         let nf = resolve_with(&cfg, &lookup(&[&tools]), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.ends_with(&format!("(create it: {launcher} -m venv \"{}\")", spaced.display())), "{}", nf.message);
+        assert!(nf.message.ends_with(&format!("(create it: python3 -m venv \"{}\")", spaced.display())), "{}", nf.message);
         let bin = venv.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let python = exe(&bin, "python");
@@ -2320,7 +2193,6 @@ mod tests {
         };
         let mut named = vec![(root.join("bin"), "a folder of a Python installation", &py), (root.clone(), "a Python installation", &py)];
         named.push((bare.clone(), "a Python installation", &bare_py));
-    
         for (v, what, py) in named {
             let nf = resolve_with(&at(&v), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
             let head = format!("[python] venv '{}' is {what}, not a virtual environment: name its python instead, [lang.py] program = ", v.display());
@@ -2450,23 +2322,20 @@ mod tests {
         let cfg = Config::default();
         // A Node without type stripping is too old for js too, so ts never sees one (7.2).
         let p = fake(|_| says("v22.6.0"));
-        let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
-        let js = r.resolve(&spec("js"));
+        let js = resolve_with(&cfg, &l, &p, &mut cache, "js");
         assert_eq!(js.as_ref().unwrap_err().status, Status::Old(Version(22, 6, 0)));
-        let nf = r.resolve_ts(&spec("ts"), js.as_ref()).unwrap_err();
+        let nf = resolve_ts(&spec("ts"), js.as_ref()).unwrap_err();
         let head = "language 'ts' (TypeScript) can't run — @ts blocks run on the js language, and language 'js' (JavaScript) is too old: found 22.6.0, V2 needs 22.13+, not 23.0 or 23.1\n";
         assert!(nf.message.starts_with(head), "{}", nf.message);
         assert!(nf.message.contains("too old: 22.6.0 < 22.13"), "{}", nf.message);
         let p = fake(|_| says("v24.11.1"));
-        let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
-        let js = r.resolve(&spec("js")).unwrap();
-        let ts = r.resolve_ts(&spec("ts"), Ok(&js)).unwrap();
+        let js = resolve_with(&cfg, &l, &p, &mut cache, "js").unwrap();
+        let ts = resolve_ts(&spec("ts"), Ok(&js)).unwrap();
         assert_eq!((ts.shown(), ts.version, &ts.argv), ("(js language, built-in type stripping)".to_string(), js.version, &js.argv));
         assert_eq!(js.shown(), join_words(&js.argv));
         // Without js there is no ts.
         let js_missing = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err();
-        let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
-        let nf = r.resolve_ts(&spec("ts"), Err(&js_missing)).unwrap_err();
+        let nf = resolve_ts(&spec("ts"), Err(&js_missing)).unwrap_err();
         assert!(nf.message.starts_with("language 'ts' (TypeScript) not found — @ts blocks run on the js language\ntried: node on PATH"), "{}", nf.message);
     }
 
@@ -2504,7 +2373,7 @@ mod tests {
         let saved: Json = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved["format"], 1);
         let entry = saved["entries"].as_object().unwrap().values().next().unwrap().clone();
-        assert_eq!((entry["ok"].clone(), entry["version"].clone()), (json!(true), json!("24.11.1")));
+        assert_eq!(entry, "24.11.1");
         let mut again = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
         let e = resolve_with(&cfg, &l, &p, &mut again, "js").unwrap();
         assert_eq!((p.calls.get(), e.version), (1, Some(Version(24, 11, 1))), "served from the cache");
@@ -2518,7 +2387,7 @@ mod tests {
         c.save();
         let saved: Json = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let entries = saved["entries"].as_object().unwrap();
-        assert!(entries.values().all(|e| e["ok"] == json!(true) && e["version"] == json!("24.11.1")), "usable entries only: {saved}");
+        assert!(entries.values().all(|e| e == "24.11.1"), "usable entries only: {saved}");
         let mut c = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
         let nf = resolve_with(&cfg, &l, &p_old, &mut c, "js").unwrap_err();
         assert_eq!((p_old.calls.get(), nf.status), (2, Status::Old(Version(16, 0, 0))));
@@ -2557,8 +2426,8 @@ mod tests {
         std::fs::write(&f, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
         let l = Lookup { cwd: d.clone(), ..lookup(&[&d]) };
-        assert_eq!(find_program("./python3", &l), [d.join("./python3")]);
-        assert!(find_program("python3", &l).is_empty(), "not on the PATH walk");
+        assert_eq!(first_program("./python3", &l), Some(d.join("./python3")));
+        assert_eq!(first_program("python3", &l), None, "not on the PATH walk");
     }
 
     #[test]
@@ -2651,9 +2520,8 @@ mod tests {
         let p = fake(|_| says("v24.11.1"));
         // js set by V2_LANG_JS: ts shows js's FROM (19.2).
         let cfg = with_command("js", &[&node.to_string_lossy()], ConfigSource::Env("V2_LANG_JS".into()));
-        let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
-        let js = r.resolve(&spec("js")).unwrap();
-        let ts = r.resolve_ts(&spec("ts"), Ok(&js)).unwrap();
+        let js = resolve_with(&cfg, &l, &p, &mut cache, "js").unwrap();
+        let ts = resolve_ts(&spec("ts"), Ok(&js)).unwrap();
         assert_eq!(ts.origin.label(), "V2_LANG_JS");
     }
 
@@ -2661,19 +2529,9 @@ mod tests {
     fn ts_names_a_one_line_js_failure() {
         let cfg = with_command("js", &["missing/node.exe"], ConfigSource::Env("V2_LANG_JS".into()));
         let p = fake(|_| says("v24.11.1"));
-        let l = lookup(&[]);
-        let mut cache = ProbeCache::off();
-        let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
-        let js = r.resolve(&spec("js")).unwrap_err();
-        let nf = r.resolve_ts(&spec("ts"), Err(&js)).unwrap_err();
+        let js = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err();
+        let nf = resolve_ts(&spec("ts"), Err(&js)).unwrap_err();
         assert_eq!(nf.message, format!("language 'ts' (TypeScript) can't run — @ts blocks run on the js language, and {}", js.message));
-    }
-
-    #[test]
-    fn a_folder_listed_twice_is_one_hit() {
-        let d = temp("ktwice");
-        let node = exe(&d, "node");
-        assert_eq!(find_program("node", &lookup(&[&d, &d])), [node]);
     }
 
     #[test]
@@ -2731,16 +2589,14 @@ mod tests {
             venv.display(),
             base.display()
         );
-        let exe_name = "python3";
         let nf = resolve_with(&venv_config(&venv), &lookup(&[]), &gone, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.message, format!("{head}make the venv again with the Python you want, its {exe_name} -m venv --clear {}, and install its packages again", venv.display()));
+        assert_eq!(nf.message, format!("{head}make the venv again with the Python you want, its python3 -m venv --clear {}, and install its packages again", venv.display()));
         assert_eq!((nf.status, nf.from.as_deref()), (Status::Broken, Some("venv")));
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
-        let launcher = "python3";
-        exe(&tools, launcher);
+        exe(&tools, "python3");
         let nf = resolve_with(&venv_config(&venv), &lookup(&[&tools]), &gone, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.message, format!("{head}make the venv again, {launcher} -m venv --clear {}, and install its packages again", venv.display()));
+        assert_eq!(nf.message, format!("{head}make the venv again, python3 -m venv --clear {}, and install its packages again", venv.display()));
         // Put back, in a folder with a space: that Python makes it again (its probe failing for
         // another reason here), pasteable.
         let spaced = d.join("my python");
@@ -2808,16 +2664,15 @@ mod tests {
             let cfg = with_command("js", &[program.to_string_lossy().as_ref()], ConfigSource::Env("V2_LANG_JS".into()));
             resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err().message
         };
-        let exe_name = "node";
         let head = |program: &Path| format!("language 'js' program '{}' (set by V2_LANG_JS) is not usable: no Node.js version in its --version output (it printed: 10.9.9)", program.display());
-        assert_eq!(js(&npm), format!("{}; that is npm, not Node.js: point it at {exe_name} in the same folder ({})", head(&npm), node.display()));
+        assert_eq!(js(&npm), format!("{}; that is npm, not Node.js: point it at node in the same folder ({})", head(&npm), node.display()));
         // Another program beside node (yarn): named by its own name.
         let yarn = exe(&d, "yarn");
-        assert_eq!(js(&yarn), format!("{}; that is yarn, not Node.js: point it at {exe_name} in the same folder ({})", head(&yarn), node.display()));
+        assert_eq!(js(&yarn), format!("{}; that is yarn, not Node.js: point it at node in the same folder ({})", head(&yarn), node.display()));
         // npx with no node beside it (npm's global folder): Node.js's program, by name.
         let global = temp("npmglobal");
         let npx = exe(&global, "npx");
-        assert_eq!(js(&npx), format!("{}; that is npx, not Node.js: point it at Node.js's {exe_name}", head(&npx)));
+        assert_eq!(js(&npx), format!("{}; that is npx, not Node.js: point it at Node.js's node", head(&npx)));
         // Another program alone: nothing added.
         let other = exe(&global, "python3");
         assert_eq!(js(&other), head(&other));
@@ -2836,8 +2691,7 @@ mod tests {
         };
         let other = Path::new("C:/py/python.exe");
         assert_eq!(unused_venv(&with_command("py", &["C:/py/python.exe"], ConfigSource::Env("V2_LANG_PY".into()))), None, "no venv");
-        let unset = "unset V2_LANG_PY";
-        let note = format!("V2_LANG_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, {unset}", venv.display());
+        let note = format!("V2_LANG_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, unset V2_LANG_PY", venv.display());
         assert_eq!(unused_venv(&at(other, &venv)), Some((venv.clone(), note)));
         // No variable: the venv is used.
         let cfg = Config { python_venv: Some(Sourced { value: venv.clone(), from: project_source() }), ..Config::default() };
@@ -2851,15 +2705,13 @@ mod tests {
         // a venv made on Windows, as a project used from there and from WSL may name in v2.toml,
         // with Linux's (.venv-linux) in V2_LANG_PY.
         let foreign = d.join("foreign");
-        let (bin, python, home) = ("Scripts", "python.exe", "C:\\Python312");
-        std::fs::create_dir_all(foreign.join(bin)).unwrap();
-        std::fs::write(foreign.join(bin).join(python), "").unwrap();
-        std::fs::write(foreign.join("pyvenv.cfg"), format!("home = {home}\nversion = 3.12.3\n")).unwrap();
-        let mine = "bin/python";
-        std::fs::create_dir_all(foreign.join(mine).parent().unwrap()).unwrap();
-        std::fs::write(foreign.join(mine), "").unwrap();
+        std::fs::create_dir_all(foreign.join("Scripts")).unwrap();
+        std::fs::write(foreign.join("Scripts/python.exe"), "").unwrap();
+        std::fs::write(foreign.join("pyvenv.cfg"), "home = C:\\Python312\nversion = 3.12.3\n").unwrap();
+        std::fs::create_dir_all(foreign.join("bin")).unwrap();
+        std::fs::write(foreign.join("bin/python"), "").unwrap();
         let (this, _) = fake_venv(&d, ".venv-linux", "home = x\n");
-        let this_python = this.join(mine);
+        let this_python = this.join("bin/python");
         assert_eq!(unused_venv(&at(&this_python, &foreign)), None, "Windows' venv");
     }
 }

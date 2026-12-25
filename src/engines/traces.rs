@@ -9,6 +9,7 @@ use serde_json::{Map, Value as Json};
 use super::session::SessionId;
 use crate::runtime::interp::Interp;
 use crate::syntax::ast::EngineBlock;
+use crate::syntax::scan::canonical_tag;
 use crate::syntax::span::{FileId, Span};
 
 /// A worker error's frames, innermost first, and its innermost frame that maps into a block:
@@ -26,15 +27,10 @@ fn first_text_col(line: &str) -> u32 {
 impl Interp {
     /// `@py risky`, or `@py block at main.v2:1` without a label (2.5).
     pub(crate) fn block_desc(&self, b: &EngineBlock) -> String {
-        let tag = self.canonical_tag(b);
         match &b.label {
-            Some(l) => format!("@{tag} {}", l.text),
-            None => format!("@{tag} block at {}:{}", self.sm.file(b.span.file).display, b.span.line),
+            Some(l) => format!("@{} {}", canonical_tag(&b.tag.text), l.text),
+            None => self.block_name(b),
         }
-    }
-
-    fn canonical_tag(&self, b: &EngineBlock) -> Rc<str> {
-        self.registry.canonical(&b.tag.text).map_or_else(|| b.tag.text.clone(), |s| s.id.clone())
     }
 
     /// The block of engine `key` whose body covers `line` of a file that has run; the first when
@@ -92,7 +88,7 @@ impl Interp {
                 let col = fcol.and_then(|c| b.loc.col(line - b.loc.body_first_line + 1, c));
                 let span = col.and_then(|c| self.sm.span_at(id, line, c)).or_else(|| self.sm.span_at(id, line, first_text_col(text)));
                 if let Some(span) = span {
-                    out.at = Some((span, self.canonical_tag(b)));
+                    out.at = Some((span, canonical_tag(&b.tag.text).into()));
                 }
             }
         }

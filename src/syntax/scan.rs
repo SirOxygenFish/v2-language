@@ -43,18 +43,13 @@ pub fn profile_for(tag: &str) -> Profile {
     }
 }
 
+/// The built-in languages' other tags, each with its canonical form (7.2).
+pub const ALIASES: [(&str, &str); 6] = [("python", "py"), ("javascript", "js"), ("typescript", "ts"), ("cxx", "cpp"), ("rs", "rust"), ("csharp", "cs")];
+
 /// The canonical form of a built-in tag or alias (`python` → `py`); other tags as written.
 /// Messages always print tags this way (2.5, 7.3).
 pub fn canonical_tag(tag: &str) -> &str {
-    match tag {
-        "python" => "py",
-        "javascript" => "js",
-        "typescript" => "ts",
-        "cxx" => "cpp",
-        "rs" => "rust",
-        "csharp" => "cs",
-        other => other,
-    }
+    ALIASES.iter().find(|a| a.0 == tag).map_or(tag, |a| a.1)
 }
 
 /// A brace body that closed.

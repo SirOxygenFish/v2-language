@@ -14,11 +14,9 @@ pub const MAX_FRAME: usize = 64 << 20;
 /// spread over more brackets.
 const MAX_FRAME_NESTING: usize = 1000;
 
+/// A line past `MAX_FRAME`.
 #[derive(Debug)]
-pub enum ReadErr {
-    TooLong,
-    Io,
-}
+pub struct TooLong;
 
 /// Reads frames: raw bytes split on `\n` only, one `\r` before it dropped (9.1).
 pub struct FrameReader<R> {
@@ -37,14 +35,15 @@ impl<R: Read> FrameReader<R> {
     }
 
     /// The next line, or `None` at end of input (a partial last line counts as the end: the
-    /// worker died mid-frame). A line past 64 MiB is refused as soon as it gets there.
-    pub fn read_line(&mut self) -> Result<Option<Vec<u8>>, ReadErr> {
+    /// worker died mid-frame; so does a read error). A line past 64 MiB is refused as soon as it
+    /// gets there.
+    pub fn read_line(&mut self) -> Result<Option<Vec<u8>>, TooLong> {
         let mut line = Vec::new();
         loop {
             let buf = match self.r.fill_buf() {
                 Ok(b) => b,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(ReadErr::Io),
+                Err(_) => return Ok(None),
             };
             if buf.is_empty() {
                 return Ok(None);
@@ -54,7 +53,7 @@ impl<R: Read> FrameReader<R> {
                 None => (buf, buf.len()),
             };
             if line.len() + chunk.len() > MAX_FRAME {
-                return Err(ReadErr::TooLong);
+                return Err(TooLong);
             }
             line.extend_from_slice(chunk);
             let found = done > chunk.len();
@@ -393,16 +392,13 @@ pub fn parse_frame(line: &[u8], caps: Caps) -> Result<Frame, String> {
 // ---------------------------------------------------------------------------------------------
 // Host → worker frames (9.2)
 
-/// What this host supports beyond VEP/1's core, announced in `init` (9.3): nothing yet. The
-/// `buffer` cap is reserved for zero-copy data.
-pub const HOST_CAPS: [&str; 0] = [];
-
-/// `init`: the project root, the host's caps, and which of V2's stdout and stderr are terminals,
-/// as `[columns, rows]` (`null`: not one), which blocks see as theirs (9.3, 9.9).
-pub fn init(id: u64, project_root: &str, terminals: [Option<(u16, u16)>; 2]) -> Json {
+/// `init`: the project root, the host's caps (none yet: `buffer` is reserved for zero-copy data),
+/// and which of V2's stdout and stderr are terminals, as `[columns, rows]` (`null`: not one),
+/// which blocks see as theirs (9.3, 9.9).
+pub fn init(project_root: &str, terminals: [Option<(u16, u16)>; 2]) -> Json {
     let size = |t: Option<(u16, u16)>| t.map_or(Json::Null, |(columns, rows)| json!([columns, rows]));
     let terminals = json!({"stdout": size(terminals[0]), "stderr": size(terminals[1])});
-    json!({"t": "init", "id": id, "project_root": project_root, "caps": HOST_CAPS, "terminals": terminals})
+    json!({"t": "init", "project_root": project_root, "caps": [], "terminals": terminals})
 }
 
 /// What a `load` frame carries (9.4, 12.2); `request` gives it its id.
@@ -506,7 +502,7 @@ mod tests {
         let mut big = vec![b'x'; MAX_FRAME + 1];
         big.push(b'\n');
         let mut r = FrameReader::new(&big[..]);
-        assert!(matches!(r.read_line(), Err(ReadErr::TooLong)));
+        assert!(matches!(r.read_line(), Err(TooLong)));
         let mut ok = vec![b'y'; MAX_FRAME];
         ok.push(b'\n');
         assert_eq!(FrameReader::new(&ok[..]).read_line().unwrap().unwrap().len(), MAX_FRAME);
@@ -525,7 +521,7 @@ mod tests {
     #[test]
     fn init_says_which_of_v2s_streams_are_terminals() {
         // 9.3: [columns, rows] for a terminal, null for anything else.
-        let m = init(0, "/p", [Some((132, 40)), None]);
+        let m = init("/p", [Some((132, 40)), None]);
         assert_eq!(m["terminals"], json!({"stdout": [132, 40], "stderr": null}));
     }
 

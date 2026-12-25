@@ -596,7 +596,7 @@ impl Interp {
         let art = self.artifact(b, tag, &imports)?;
         if !art.library {
             let argv = [art.path.clone().into_os_string()];
-            let limit = self.call_limit(tag);
+            let limit = self.timeouts(tag).call;
             packed::starting(trial::BLOCK, "".as_ref(), &mut Vec::new());
             let value = self.run_program(tag, &argv, &[], want_value, limit, at)?;
             return Ok((value, Vec::new()));
@@ -885,7 +885,7 @@ impl Interp {
         if lang == Lang::Go {
             env.extend(go_env());
         }
-        let ran = crate::engines::process::run_captured_in(&argv, &tmp, &env, None, None);
+        let ran = crate::engines::process::run_captured_as(&argv, None, Some(&tmp), &env, None, None);
         crate::engines::process::stop_if_interrupted();
         let done = ran.map_err(|spawn| self.raise(flow("LangNotFoundError", spawn.message), at))?;
         let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -1050,7 +1050,7 @@ impl Interp {
                 _ => a,
             })
             .collect();
-        let ran = crate::engines::process::run_captured_in(&argv, &tmp, &[], None, None);
+        let ran = crate::engines::process::run_captured_as(&argv, None, Some(&tmp), &[], None, None);
         crate::engines::process::stop_if_interrupted();
         let done = ran.map_err(|spawn| self.raise(flow("LangNotFoundError", spawn.message), at))?;
         let output = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
@@ -1671,7 +1671,7 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
         return Err(format!("RecursionError: cross-language call depth limit ({}) exceeded", crate::engines::session::MAX_XDEPTH));
     }
     it.xdepth += 1;
-    let r = it.call_route(n, pos, Vec::new(), at, false);
+    let r = it.call_route(n, pos, Vec::new(), at);
     it.xdepth -= 1;
     // Back to native code: what V2 and the libraries it called printed goes out now, and what
     // this library prints next is due again before V2's next write (16.7, DOCS 4.6).

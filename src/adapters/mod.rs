@@ -39,29 +39,17 @@ pub fn py_boot() -> String {
 /// `PY_BOOT` with `name` as the bytes literal on its `CACHE` line, every byte that could end or
 /// bend the literal escaped.
 fn boot_text(name: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut line = String::from("CACHE = b\"");
-    for &b in name {
-        if (b' '..=b'~').contains(&b) && b != b'"' && b != b'\\' {
-            line.push(b as char);
-        } else {
-            let _ = write!(line, "\\x{b:02x}");
-        }
-    }
-    line.push('"');
-    PY_BOOT.replacen("CACHE = b\"\"", &line, 1)
+    PY_BOOT.replacen("CACHE = b\"\"", &format!("CACHE = b\"{}\"", name.escape_ascii()), 1)
 }
 
 /// What boot.py reads py.py's compiled code from and writes it to: `~/.v2/cache/adapters/
 /// py-<k>`, `k` the first 16 hex digits of sha256(py.py), the folder owner-only (0700);
 /// boot.py adds what its Python changes. `None` with no usable `~/.v2` (18.1): no cache then.
 fn py_code() -> Option<std::ffi::OsString> {
-    use sha2::Digest;
     let home = crate::config::home_dir().filter(|h| h.is_dir())?;
     let dir = home.join(".v2").join("cache").join("adapters");
     crate::config::private_dir(&dir).ok()?;
-    let k: String = sha2::Sha256::digest(PY.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-    Some(dir.join(format!("py-{k}")).into_os_string())
+    Some(dir.join(format!("py-{}", &crate::build::cache::sha256_hex(PY.as_bytes())[..16])).into_os_string())
 }
 
 /// `<run>/adapters/<file>`, created new (0600) with `text` (14.1, 20.3). A session
@@ -71,12 +59,9 @@ pub fn materialize(file: &str, text: &str) -> Result<PathBuf, String> {
     let failed = |e: std::io::Error| {
         let lang = language(file);
         let why = crate::syntax::span::os_message(&e);
-        // ENOSPC.
-        let full = e.raw_os_error() == Some(28);
-        if full {
+        if e.raw_os_error() == Some(libc::ENOSPC) {
             let temp = dir.parent().and_then(|d| d.parent()).unwrap_or(&dir);
-            let var = "TMPDIR";
-            return format!("cannot start {lang}: the temp folder {} is full ({why}): free some space there, or set {var} to a folder with room", temp.display());
+            return format!("cannot start {lang}: the temp folder {} is full ({why}): free some space there, or set TMPDIR to a folder with room", temp.display());
         }
         format!("cannot start {lang}: V2 couldn't write its worker for it into {}: {why}", dir.display())
     };
@@ -116,7 +101,7 @@ mod tests {
         assert_eq!(PY_BOOT.matches("CACHE = b\"\"").count(), 1);
         assert_eq!(boot_text(b""), PY_BOOT);
         let text = boot_text(b"/h\"o\\me/\n\xff/py-1");
-        assert!(text.contains("\nCACHE = b\"/h\\x22o\\x5cme/\\x0a\\xff/py-1\"\n"), "{text}");
+        assert!(text.lines().any(|l| l == r#"CACHE = b"/h\"o\\me/\n\xff/py-1""#), "{text}");
         assert!(!text.contains("CACHE = b\"\""));
     }
 

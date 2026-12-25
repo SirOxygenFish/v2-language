@@ -5406,9 +5406,7 @@ fn runs_use_the_probe_cache_and_doctor_probes_afresh() {
     let tamper = || {
         let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
         for e in v["entries"].as_object_mut().unwrap().values_mut() {
-            if e["ok"] == true {
-                e["version"] = "99.0.0".into();
-            }
+            *e = "99.0.0".into();
         }
         std::fs::write(&cache, v.to_string()).unwrap();
     };

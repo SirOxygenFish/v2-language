@@ -874,7 +874,8 @@ impl Interp {
             return self.fail_at("NameError", msg, span);
         }
         // Declared inside a loop, an if or a function, and used outside it.
-        if let Some(msg) = self.declared_inside(span.file, name, span) {
+        let scope = self.files.get(&span.file);
+        if let Some(msg) = scope.and_then(|f| f.declared_inside(name, span)) {
             return self.fail_at("NameError", msg, span);
         }
         let (own, mut builtins) = env::visible_names_split(env);
@@ -883,8 +884,8 @@ impl Interp {
             builtins.clear();
         }
         // The file's own names declared further on: not there yet, and not hidden by a name that is.
-        let later: Vec<(Rc<str>, u32, &'static str)> = self.top_names(span.file).into_iter().filter(|(n, ..)| !own.contains(n) && !builtins.contains(n)).collect();
-        let hint = || self.import_hint(span.file, name);
+        let later: Vec<(Rc<str>, u32, &'static str)> = scope.map(FileScope::top_names).unwrap_or_default().into_iter().filter(|(n, ..)| !own.contains(n) && !builtins.contains(n)).collect();
+        let hint = || scope.and_then(|f| f.import_hint(name, &self.sm));
         self.fail_at("NameError", undeclared_text(name, assigning, &own, &later, &builtins, &hint), span)
     }
 
@@ -1982,7 +1983,7 @@ impl Interp {
                 let target = serde_json::json!({"unit": &**unit, "name": &**name});
                 self.foreign_call(*session, target, pos, named, &format!("a call to '{name}'"), call_site)
             }
-            Callable::Route { route, .. } => self.call_route(*route, pos, named, call_site, false),
+            Callable::Route { route, .. } => self.call_route(*route, pos, named, call_site),
             Callable::Native(f) => self.call_native(f, &pos, !named.is_empty(), call_site),
             Callable::Carried(f) => crate::build::carried::call(self, f, pos, named, call_site),
             Callable::Waiting { .. } => {

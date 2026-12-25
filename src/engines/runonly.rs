@@ -75,18 +75,6 @@ fn arg_vars(args: &[(Rc<str>, Value, Span)]) -> Result<Vec<(OsString, OsString)>
     Ok(vars)
 }
 
-/// The inherited `V2_ARG_*` variables, which the child doesn't get (a nested `v2`'s, 17.4).
-fn inherited_args() -> Vec<OsString> {
-    std::env::vars_os()
-        .map(|(k, _)| k)
-        .filter(|k| {
-            let k = k.to_string_lossy();
-            k.starts_with("V2_ARG_")
-        
-        })
-        .collect()
-}
-
 /// 17.3 step 1–2: the source written to a new file in the run dir.
 fn write_source(tag: &str, ext: &str, body: &str) -> Result<PathBuf, String> {
     let dir = crate::config::rundir::run_dir()?.join("run");
@@ -129,7 +117,8 @@ struct Finished {
 
 /// 17.3 steps 3–5: spawn, stream, time out, then kill what is left of the tree and reap.
 fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Option<Duration>) -> Result<Finished, process::SpawnError> {
-    let remove = inherited_args();
+    // The inherited `V2_ARG_*` variables, which the child doesn't get (a nested `v2`'s, 17.4).
+    let remove: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).filter(|k| k.to_string_lossy().starts_with("V2_ARG_")).collect();
     let stdout = if capture { Pipe::Piped } else { Pipe::Inherit };
     let mut child = ChildProc::spawn(&Spawn { argv, env, stdin: Pipe::Null, stdout, stderr: Pipe::Piped, remove: &remove, keep: &[], cwd: None })?;
     // stderr: copied to V2's stderr as it comes, its last bytes kept.
@@ -178,11 +167,6 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
     Ok(Finished { status, too_much: stdout.is_none(), stdout: stdout.unwrap_or_default(), stderr_tail, stderr_cut, timed_out })
 }
 
-/// Bytes as text, invalid UTF-8 as U+FFFD.
-fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 /// 17.3 step 7 for a finished run: its value (in expression position: what it printed, one
 /// trailing line break removed), `None` in statement position, or the error. `tag` names the
 /// block: `@c block exited with status 3`.
@@ -211,7 +195,7 @@ fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) 
         let mut data = DictMap::new();
         data.insert(Rc::from("status"), done.status.code.map_or(Value::Null, |c| Value::Int(c as i64)));
         data.insert(Rc::from("signal"), done.status.signal.map_or(Value::Null, |s| Value::Int(s as i64)));
-        data.insert(Rc::from("stderr"), Value::str(&lossy(tail)));
+        data.insert(Rc::from("stderr"), Value::str(&String::from_utf8_lossy(tail)));
         let mut e = ErrorValue::new("ExitError", message);
         e.data = Value::dict(data);
         e.lang = Some(tag.into());
@@ -220,13 +204,8 @@ fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) 
     if !want_value {
         return Ok(None);
     }
-    let mut text = lossy(&done.stdout);
-    if text.ends_with("\r\n") {
-        text.truncate(text.len() - 2);
-    } else if text.ends_with('\n') {
-        text.truncate(text.len() - 1);
-    }
-    Ok(Some(text))
+    let text = String::from_utf8_lossy(&done.stdout);
+    Ok(Some(text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(&text).to_string()))
 }
 
 impl Interp {
@@ -238,29 +217,22 @@ impl Interp {
         // A built program runs what `v2 build` made with `build:`, beside `run:` too (23.6).
         if engine.spec.custom.as_ref().is_some_and(|c| c.kind == CustomKind::Build || (self.carried && c.build.is_some())) {
             let program = self.built_custom(b, engine)?;
-            let limit = self.call_limit(&tag);
             crate::build::packed::starting(crate::build::trial::BLOCK, "".as_ref(), &mut Vec::new());
-            return self.run_program(&tag, &[program.into_os_string()], &env, want_value, limit, at);
+            return self.run_program(&tag, &[program.into_os_string()], &env, want_value, self.timeouts(&tag).call, at);
         }
-        let body = &*b.body;
-        let ext = engine.spec.ext.as_deref().unwrap_or(&tag).to_string();
-        let path = write_source(&tag, &ext, body).map_err(|m| self.raise(flow("IOError", m), at))?;
+        let path = write_source(&tag, engine.spec.ext.as_deref().unwrap_or(&tag), &b.body).map_err(|m| self.raise(flow("IOError", m), at))?;
         let file = TempFile(path);
-        let file_text = file.0.as_os_str().to_os_string();
         let argv: Vec<OsString> = self
             .registry
             .run_command(engine)
             .into_iter()
             .map(|a| match a.to_str() {
-                Some(s) if s.contains("{file}") => OsString::from(s.replace("{file}", &file_text.to_string_lossy())),
+                Some(s) if s.contains("{file}") => OsString::from(s.replace("{file}", &file.0.to_string_lossy())),
                 _ => a,
             })
             .collect();
-        let limit = self.call_limit(&tag);
         crate::build::packed::starting(&tag, &argv[0], &mut env);
-        let r = self.run_program(&tag, &argv, &env, want_value, limit, at);
-        drop(file);
-        r
+        self.run_program(&tag, &argv, &env, want_value, self.timeouts(&tag).call, at)
     }
 
     /// 17.3 steps 3-5 and 7 (2.1): a run engine's command or a compiled block's program (15.5),
@@ -271,10 +243,7 @@ impl Interp {
         self.out.flush_or_stop();
         let ran = run(argv, env, want_value, limit);
         process::stop_if_interrupted();
-        let done = match ran {
-            Ok(d) => d,
-            Err(spawn) => return Err(self.raise(flow("LangNotFoundError", spawn.message), at)),
-        };
+        let done = ran.map_err(|spawn| self.raise(flow("LangNotFoundError", spawn.message), at))?;
         // A block in statement position writes V2's stdout itself: when its reader has gone
         // (`v2 x.v2 | head`), the block died of SIGPIPE, and the run ends as for V2's own print,
         // quietly with 141 (6.5).
@@ -282,20 +251,7 @@ impl Interp {
         if !want_value && !done.status.success() && sigpipe && process::stdout_gone() {
             process::exit_broken_pipe();
         }
-        match finish(tag, done, want_value, limit) {
-            Ok(Some(text)) => Ok(Value::str(&text)),
-            Ok(None) => Ok(Value::Null),
-            Err(f) => Err(self.raise(f, at)),
-        }
-    }
-
-    /// A run engine's or compiled block's `call_timeout` (18.2): per run, none by default.
-    pub(crate) fn call_limit(&self, tag: &str) -> Option<Duration> {
-        let secs = match self.registry.canonical(tag).and_then(|s| s.custom.clone()) {
-            Some(c) => c.call_timeout,
-            None => self.registry.config().engines.get(tag).and_then(|c| c.call_timeout.as_ref()).map(|t| t.value),
-        };
-        secs.and_then(|s| Duration::try_from_secs_f64(s).ok()).filter(|d| !d.is_zero())
+        self.at(finish(tag, done, want_value, limit), at).map(|text| text.map_or(Value::Null, |t| Value::str(&t)))
     }
 }
 
@@ -323,7 +279,7 @@ mod tests {
         let _serial = serial();
         // The helper is the test binary, whose harness prints a line of its own first.
         let done = ran("say:hello", true, None);
-        assert!(done.stdout.ends_with(b" hello\n"), "{}", lossy(&done.stdout));
+        assert!(done.stdout.ends_with(b" hello\n"), "{}", String::from_utf8_lossy(&done.stdout));
         let value = finish("t", done, true, None).ok().flatten().unwrap();
         assert!(value.ends_with(" hello") && !value.ends_with('\n'), "{value}");
         let done = ran("say:streamed", false, None);

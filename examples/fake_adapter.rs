@@ -134,16 +134,7 @@ fn main() {
                     }
                     Ok(reply)
                 } else {
-                    let mut failed = None;
-                    for (key, how) in &script {
-                        if key == "value" {
-                            continue;
-                        }
-                        if let Err(e) = behave(&mut out, how, &[]) {
-                            failed = Some(e);
-                            break;
-                        }
-                    }
+                    let failed = script.iter().filter(|(key, _)| *key != "value").find_map(|(_, how)| behave(&mut out, how, &[]).err());
                     match failed {
                         Some(e) => Err(e),
                         None => {
@@ -192,19 +183,15 @@ fn main() {
             }
             other => Err(json!({"type": "ProtocolError", "message": format!("fake_adapter doesn't handle '{other}'"), "foreign_type": null, "trace": []})),
         };
-        let frame = match reply {
-            Ok(Value::Object(mut body)) => {
-                body.insert("t".into(), json!("ret"));
-                body.insert("id".into(), id);
-                // `t` first, as writers put it (9.1).
-                let mut f = Map::new();
-                f.insert("t".into(), json!("ret"));
-                f.extend(body);
-                Value::Object(f)
-            }
-            Ok(v) => json!({"t": "ret", "id": id, "value": v}),
-            Err(e) => json!({"t": "err", "id": id, "error": e}),
+        let (t, body) = match reply {
+            Ok(body) => ("ret", body),
+            Err(e) => ("err", json!({"error": e})),
         };
+        // `t` first, as writers put it (9.1).
+        let mut frame = json!({"t": t, "id": id});
+        if let (Some(f), Value::Object(body)) = (frame.as_object_mut(), body) {
+            f.extend(body);
+        }
         send(&mut out, frame);
     }
 }

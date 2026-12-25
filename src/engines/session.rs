@@ -15,9 +15,9 @@ use super::handles::{CallableTable, ReleaseQueue};
 use super::process::{self, ChildProc, ExitInfo, Pipe, Spawn, Threads, TimerGuard};
 use super::resolve::ResolvedEngine;
 use super::spec::VersionPattern;
-use super::vep::{self, Caps, Frame, FrameReader, Hello, Part, ReadErr, Stream, Target, WriteErr};
+use super::vep::{self, Caps, Frame, FrameReader, Hello, Part, Stream, Target, TooLong, WriteErr};
 use crate::codec::vep::{plain_frame, PlainFrame, Wire};
-use crate::runtime::error::{fail, flow, ErrorValue, Exec, Flow};
+use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::Value;
 use crate::syntax::span::Span;
@@ -82,7 +82,6 @@ pub enum DeadReason {
 pub enum State {
     Handshaking,
     Ready,
-    Busy(u32),
     Closing,
     Closed,
     Dead(DeadReason),
@@ -259,12 +258,7 @@ pub(crate) fn conda_run_note(e: &ResolvedEngine) -> Option<String> {
 
 /// `5 s`, `0.3 s`.
 fn secs(d: Duration) -> String {
-    let s = d.as_secs_f64();
-    if s.fract() == 0.0 {
-        format!("{s:.0} s")
-    } else {
-        format!("{s} s")
-    }
+    format!("{} s", d.as_secs_f64())
 }
 
 /// `exited with code 1`, `was killed by signal 11 (SIGSEGV)` (8.2).
@@ -305,7 +299,7 @@ fn marshal_hint(message: &str, lang: &str) -> Option<&'static str> {
 /// JavaScript calls a callback with all it has (`xs.map(f)` passes the item, its index and the
 /// array) and a JS function ignores the extras: so does a V2 function called from JavaScript,
 /// passed in or imported with `from v2` (DOCS 8.2).
-pub(crate) fn drop_js_extras(f: &Value, pos: &mut Vec<Value>) {
+fn drop_js_extras(f: &Value, pos: &mut Vec<Value>) {
     if let Value::Func(func) = f {
         if let Some(sig) = func.sig() {
             if sig.rest.is_none() && pos.len() > sig.params.len() {
@@ -385,10 +379,7 @@ impl Interp {
         crate::build::packed::starting(&key, &argv[0], &mut env);
         let (stdin, stdout) = if fds.is_some() { (Pipe::Null, Pipe::Stderr) } else { (Pipe::Piped, Pipe::Piped) };
         let spawned = match no_pipes {
-            Some(e) => {
-                let reason = crate::syntax::span::os_message(&e);
-                Err(process::SpawnError { message: format!("could not start '{}': {reason}", argv[0].to_string_lossy()), reason, code: e.raw_os_error() })
-            }
+            Some(e) => Err(process::spawn_error(&argv[0], &e)),
             None => ChildProc::spawn(&Spawn { argv, env: &env, stdin, stdout, stderr: Pipe::Inherit, remove: &[], keep: &keep, cwd: None }),
         };
         let mut child = match spawned {
@@ -488,10 +479,15 @@ impl Interp {
         self.sessions[s].state = State::Dead(reason);
     }
 
-    fn protocol_violation(&mut self, s: SessionId, what: &str, got: &[u8]) -> Flow {
-        let msg = vep::protocol_error(&self.tag(s), what, got);
+    /// Kill the worker, and the ProtocolError `msg` (9.11).
+    fn broke_protocol(&mut self, s: SessionId, msg: String, at: Span) -> Flow {
         self.kill_session(s, DeadReason::Protocol);
-        flow("ProtocolError", msg)
+        self.raise(flow("ProtocolError", msg), at)
+    }
+
+    fn protocol_violation(&mut self, s: SessionId, what: &str, got: &[u8], at: Span) -> Flow {
+        let msg = vep::protocol_error(&self.tag(s), what, got);
+        self.broke_protocol(s, msg, at)
     }
 
     /// The worker's stdout ended, or a write to it failed: an interrupt (not reported), a timer
@@ -550,10 +546,7 @@ impl Interp {
         let hello = loop {
             let line = match self.sessions[s].reader.as_mut().map(FrameReader::read_line) {
                 Some(Ok(Some(line))) => line,
-                Some(Err(ReadErr::TooLong)) => {
-                    self.kill_session(s, DeadReason::Protocol);
-                    return Err(self.raise(flow("ProtocolError", format!("frame from language '{tag}' exceeds 64 MiB")), at));
-                }
+                Some(Err(TooLong)) => return Err(self.broke_protocol(s, format!("frame from language '{tag}' exceeds 64 MiB"), at)),
                 _ => {
                     let flow = self.worker_gone(s, &startup, at);
                     return Err(self.raise(flow, at));
@@ -571,19 +564,13 @@ impl Interp {
                 Ok(h) => break h,
                 Err(what) => {
                     let t = serde_json::from_slice::<Json>(frame).ok().and_then(|j| j.get("t").and_then(Json::as_str).map(str::to_string));
-                    let flow = match t {
-                        Some(t) if t != "hello" => {
-                            self.kill_session(s, DeadReason::Protocol);
-                            flow("ProtocolError", format!("language '{tag}' sent '{t}' before hello"))
-                        }
+                    let msg = match t {
+                        Some(t) if t != "hello" => format!("language '{tag}' sent '{t}' before hello"),
                         // 9.3: `language 'py' speaks VEP/2; this V2 speaks VEP/1`.
-                        _ if what.starts_with("speaks VEP/") => {
-                            self.kill_session(s, DeadReason::Protocol);
-                            flow("ProtocolError", format!("language '{tag}' {what}"))
-                        }
-                        _ => self.protocol_violation(s, &what, frame),
+                        _ if what.starts_with("speaks VEP/") => format!("language '{tag}' {what}"),
+                        _ => vep::protocol_error(&tag, &what, frame),
                     };
-                    return Err(self.raise(flow, at));
+                    return Err(self.broke_protocol(s, msg, at));
                 }
             }
         };
@@ -620,7 +607,7 @@ impl Interp {
         if terminals.iter().any(Option::is_some) {
             process::TOLD_TERMINAL.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        let init = vep::init(0, &root, terminals);
+        let init = vep::init(&root, terminals);
         match self.exchange(s, init.into(), startup, at) {
             Ok(_) => {
                 self.sessions[s].state = State::Ready;
@@ -645,7 +632,7 @@ impl Interp {
     fn not_running(&self, s: SessionId) -> Option<Flow> {
         let tag = self.tag(s);
         let why = match &self.sessions[s].state {
-            State::Ready | State::Busy(_) => return None,
+            State::Ready => return None,
             State::Dead(DeadReason::SpawnFailed(e)) => return Some(flow(&e.kind, e.message.clone())),
             State::Dead(DeadReason::Exited { exit, during, at: place }) => {
                 let mut w = exit_phrase(exit.as_ref());
@@ -743,10 +730,7 @@ impl Interp {
         session.next_id += 1;
         let id = session.next_id;
         if let Part::Map(members) = &mut frame {
-            match members.iter_mut().find(|(k, _)| k == "id") {
-                Some((_, v)) => *v = json!(id).into(),
-                None => members.push(("id".into(), json!(id).into())),
-            }
+            members.push(("id".into(), json!(id).into()));
         }
         pending.id = id;
         if let Err(e) = self.send(s, &frame) {
@@ -760,24 +744,15 @@ impl Interp {
             return Err(self.raise(flow, at));
         }
         self.xdepth += 1;
-        let session = &mut self.sessions[s];
-        match session.state {
-            State::Busy(n) => session.state = State::Busy(n + 1),
-            State::Ready => session.state = State::Busy(1),
-            _ => {}
-        }
-        session.pending.push(pending);
+        self.sessions[s].pending.push(pending);
         let result = self.await_reply(s, id, at);
         self.xdepth -= 1;
         let session = &mut self.sessions[s];
         if let Some(i) = session.pending.iter().position(|p| p.id == id) {
             session.pending.truncate(i);
         }
-        if let State::Busy(n) = session.state {
-            session.state = if n <= 1 { State::Ready } else { State::Busy(n - 1) };
-            if n <= 1 {
-                session.sent_errors.clear();
-            }
+        if session.pending.is_empty() {
+            session.sent_errors.clear();
         }
         result
     }
@@ -822,15 +797,8 @@ impl Interp {
             };
             let line = match read {
                 Ok(Some(line)) => line,
-                Err(ReadErr::TooLong) => {
-                    let msg = format!("frame from language '{}' exceeds 64 MiB", self.tag(s));
-                    self.kill_session(s, DeadReason::Protocol);
-                    return Err(self.raise(flow("ProtocolError", msg), at));
-                }
-                Ok(None) | Err(ReadErr::Io) => {
-                    let flow = self.gone_now(s, at);
-                    return Err(self.raise(flow, at));
-                }
+                Err(TooLong) => return Err(self.broke_protocol(s, format!("frame from language '{}' exceeds 64 MiB", self.tag(s)), at)),
+                Ok(None) => return Err(self.gone_now(s, at)),
             };
             let caps = self.sessions[s].caps;
             let innermost = self.sessions[s].pending.last().map(|p| p.id);
@@ -846,16 +814,12 @@ impl Interp {
             }
             let frame = match vep::parse_frame(&line, caps) {
                 Ok(f) => f,
-                Err(what) => {
-                    let flow = self.protocol_violation(s, &what, &line);
-                    return Err(self.raise(flow, at));
-                }
+                Err(what) => return Err(self.protocol_violation(s, &what, &line, at)),
             };
             match frame {
                 Frame::Ret { id: r, .. } | Frame::Err { id: r, .. } if Some(r) != innermost || r != id => {
                     let what = format!("reply to request {r}, which is not the innermost pending request");
-                    let flow = self.protocol_violation(s, &what, &line);
-                    return Err(self.raise(flow, at));
+                    return Err(self.protocol_violation(s, &what, &line, at));
                 }
                 Frame::Ret { value, exports, missing, names, hint, .. } => {
                     let reply = self.wire(s).decode(&value).and_then(|value| {
@@ -866,10 +830,7 @@ impl Interp {
                     });
                     return match reply {
                         Ok(reply) => self.replied(reply, unwritten, at),
-                        Err(what) => {
-                            let flow = self.protocol_violation(s, &what, &line);
-                            Err(self.raise(flow, at))
-                        }
+                        Err(what) => Err(self.protocol_violation(s, &what, &line, at)),
                     };
                 }
                 Frame::Err { error: e, .. } => {
@@ -878,13 +839,10 @@ impl Interp {
                         self.out.discard();
                         self.out.lost.get_or_insert(lost.message.clone());
                     }
-                    return match self.foreign_error(s, &e, at) {
-                        Ok(err) => Err(self.raise(Flow::Error(err), at)),
-                        Err(what) => {
-                            let flow = self.protocol_violation(s, &what, &line);
-                            Err(self.raise(flow, at))
-                        }
-                    };
+                    return Err(match self.foreign_error_at(s, &e, 0, Some(at)) {
+                        Ok(err) => self.raise(Flow::Error(err), at),
+                        Err(what) => self.protocol_violation(s, &what, &line, at),
+                    });
                 }
                 Frame::Call { id: c, target, args, kwargs } => {
                     let mut wire = self.wire(s);
@@ -892,10 +850,7 @@ impl Interp {
                     let read = args.and_then(|args| Ok((args, kwargs.iter().map(|(k, v)| Ok((Rc::from(k.as_str()), wire.decode(v)?))).collect::<Result<Vec<_>, String>>()?)));
                     match read {
                         Ok((args, kwargs)) => self.serve_call(s, c, target, args, kwargs, at)?,
-                        Err(what) => {
-                            let flow = self.protocol_violation(s, &what, &line);
-                            return Err(self.raise(flow, at));
-                        }
+                        Err(what) => return Err(self.protocol_violation(s, &what, &line, at)),
                     }
                 }
                 Frame::Out { stream, text, error } => {
@@ -931,42 +886,25 @@ impl Interp {
             t.pause();
         }
         let given: (usize, Vec<Rc<str>>) = (pos.len(), named.iter().map(|(k, _)| k.clone()).collect());
-        let result = match target {
-            _ if self.xdepth >= MAX_XDEPTH => Err(depth_error()),
-            Target::Fn(n) => match self.sessions[s].callables.get(n) {
-                Some(f) => {
-                    if &*self.sessions[s].key == "js" {
-                        drop_js_extras(&f, &mut pos);
-                    }
-                    self.xdepth += 1;
-                    let r = self.call_value(&f, pos, named, at);
-                    self.xdepth -= 1;
-                    r
-                }
-                None => fail("ProtocolError", format!("unknown callable id {n}")),
-            },
-            Target::Route(n) => {
-                self.xdepth += 1;
-                let js = &*self.sessions[s].key == "js";
-                let r = match usize::try_from(n) {
-                    Ok(n) => self.call_route(n, pos, named, at, js),
-                    Err(_) => fail("ProtocolError", format!("unknown callable id {n}")),
-                };
-                self.xdepth -= 1;
-                r
-            }
+        self.xdepth += 1;
+        let callee = match target {
+            _ if self.xdepth > MAX_XDEPTH => Err(depth_error()),
+            Target::Fn(n) => self.sessions[s].callables.get(n).ok_or_else(|| flow("ProtocolError", format!("unknown callable id {n}"))),
+            Target::Route(n) => self.route_target(n as usize, at),
         };
-        if let Err(Flow::Exit(code)) = result {
-            return Err(Flow::Exit(code));
-        }
-        if let Err(Flow::Error(e)) = &result {
-            let callee = match target {
-                Target::Fn(n) => self.sessions[s].callables.get(n),
-                Target::Route(n) => usize::try_from(n).ok().and_then(|n| self.route_value(n)),
-            };
-            if let Some(f) = callee {
+        let result = callee.and_then(|f| {
+            if &*self.sessions[s].key == "js" {
+                drop_js_extras(&f, &mut pos);
+            }
+            let r = self.call_value(&f, pos, named, at);
+            if let Err(Flow::Error(e)) = &r {
                 fewer_args_hint(&f, &given, e);
             }
+            r
+        });
+        self.xdepth -= 1;
+        if let Err(Flow::Exit(code)) = result {
+            return Err(Flow::Exit(code));
         }
         // The session died inside the callback (a nested request to it failed): the callback's
         // error, or 8.2's "not running", goes on up (8.6).
@@ -975,31 +913,18 @@ impl Interp {
             let flow = self.not_running(s).expect("a dead session");
             return Err(self.raise(flow, at));
         }
-        let reply = match result {
-            Ok(v) => match self.wire(s).encode(&v, "the result") {
-                Ok(j) => vep::ret(c, j),
-                Err(Flow::Error(e)) => vep::err(c, self.error_payload(s, &e)),
-                Err(other) => return Err(other),
-            },
+        let reply = match result.and_then(|v| self.wire(s).encode(&v, "the result")) {
+            Ok(j) => vep::ret(c, j),
             Err(Flow::Error(e)) => vep::err(c, self.error_payload(s, &e)),
             Err(other) => return Err(other),
         };
-        if let Err(e) = self.send(s, &reply) {
-            let flow = match e {
-                WriteErr::TooBig(n) => {
-                    let msg = vep::too_big_message(&self.tag(s), n);
-                    let fallback = vep::err(c, json!({"type": vep::WIRE_CONVERT, "message": msg, "foreign_type": null, "trace": []}));
-                    match self.send(s, &fallback) {
-                        Ok(()) => {
-                            self.resume(s);
-                            return Ok(());
-                        }
-                        Err(_) => self.gone_now(s, at),
-                    }
-                }
-                WriteErr::Io => self.gone_now(s, at),
-            };
-            return Err(self.raise(flow, at));
+        let mut sent = self.send(s, &reply);
+        if let Err(WriteErr::TooBig(n)) = sent {
+            let msg = vep::too_big_message(&self.tag(s), n);
+            sent = self.send(s, &vep::err(c, json!({"type": vep::WIRE_CONVERT, "message": msg, "foreign_type": null, "trace": []})));
+        }
+        if sent.is_err() {
+            return Err(self.gone_now(s, at));
         }
         self.resume(s);
         Ok(())
@@ -1013,10 +938,11 @@ impl Interp {
 
     /// The innermost request's worker is gone.
     fn gone_now(&mut self, s: SessionId, at: Span) -> Flow {
-        match self.sessions[s].pending.pop() {
+        let flow = match self.sessions[s].pending.pop() {
             Some(pending) => self.worker_gone(s, &pending, at),
             None => self.not_running(s).unwrap_or_else(|| flow("LangCrashError", format!("language '{}' exited", self.tag(s)))),
-        }
+        };
+        self.raise(flow, at)
     }
 
     /// The `error` of an `err` answering a V2 error: its kind and message, and the error itself
@@ -1063,15 +989,6 @@ impl Interp {
         Ok((out, names))
     }
 
-    /// An `err` from the worker as a V2 error (9.6), with its chained causes. A V2 error that
-    /// went through the worker comes back as it was, location and trace included. Foreign
-    /// frames are mapped in roadmap 1.8; until then a foreign error sits at the V2 call site.
-    /// A worker's `err` as a V2 error raised at `at` (9.6): located at its innermost frame in a
-    /// block, with the foreign frames before V2's (12.6).
-    fn foreign_error(&mut self, s: SessionId, e: &Map<String, Json>, at: Span) -> Result<Rc<ErrorValue>, String> {
-        self.foreign_error_at(s, e, 0, Some(at))
-    }
-
     /// Whether the line at `span` starts with ( [ or ` and the code line above it ends as an
     /// expression can, so JavaScript, without a ; there, read the two as one (DOCS 4).
     fn joined_line(&self, span: Span) -> bool {
@@ -1083,6 +1000,9 @@ impl Interp {
         above.and_then(|l| l.chars().last()).is_some_and(|c| c.is_alphanumeric() || "_$)]'\"`".contains(c))
     }
 
+    /// An `err` from the worker as a V2 error (9.6), with its chained causes: located at its
+    /// innermost frame in a block, with the foreign frames before V2's (12.6). A V2 error that went
+    /// through the worker comes back as it was, location and trace included.
     /// `at`: the V2 call site, whose frames follow the foreign ones; `None` for a cause.
     fn foreign_error_at(&mut self, s: SessionId, e: &Map<String, Json>, depth: usize, at: Option<Span>) -> Result<Rc<ErrorValue>, String> {
         if let Some(tag) = e.get("v2").filter(|t| !t.is_null()) {
@@ -1192,7 +1112,7 @@ impl Interp {
         // The sessions whose output is still being read.
         let mut open: Vec<Ending> = Vec::new();
         for s in (0..self.sessions.len()).rev() {
-            if !matches!(self.sessions[s].state, State::Ready | State::Busy(_)) {
+            if !matches!(self.sessions[s].state, State::Ready) {
                 continue;
             }
             let session = &mut self.sessions[s];

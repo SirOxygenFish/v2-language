@@ -524,7 +524,7 @@ pub(crate) fn declare_lang(it: &mut Interp, tag: &str, entries: Vec<(&str, Value
         cfg.command[0] = program;
         cfg.program_from = Some(var);
     }
-    it.registry.declare(tag, cfg).or_else(refuse)?;
+    it.registry.declare(tag, cfg);
     Ok(Value::Null)
 }
 
@@ -683,10 +683,7 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
 /// (a folder `~old`) is a name (5.10).
 fn other_home(path: &str) -> Option<&str> {
     let name = path.split('/').next()?.strip_prefix('~').filter(|n| !n.is_empty())?;
-    let c = std::ffi::CString::new(name).ok()?;
-    // SAFETY: a NUL-terminated name; only whether an entry came back is looked at.
-    let found = unsafe { !libc::getpwnam(c.as_ptr()).is_null() };
-    found.then_some(name)
+    crate::engines::resolve::home_of(name).map(|_| name)
 }
 
 /// A command of the shell (`cd`, `export`), not a program on PATH: what to write instead (5.10).
@@ -1654,7 +1651,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let utf8 = std::env::var_os("PYTHONIOENCODING").is_none().then(|| (OsString::from("PYTHONIOENCODING"), OsString::from("utf-8")));
     // The program sees the name as written (`ls`), as from a shell (7.5).
     crate::build::packed::starting(crate::build::trial::EXEC, "".as_ref(), &mut Vec::new());
-    let ran = process::run_captured_as(&argv, Some(std::ffi::OsStr::new(name)), utf8.as_slice(), None, input);
+    let ran = process::run_captured_as(&argv, Some(std::ffi::OsStr::new(name)), None, utf8.as_slice(), None, input);
     // A signal that came while the program ran (its own `kill $PPID` too) ends the run here.
     stop_if_interrupted();
     let c = match ran {

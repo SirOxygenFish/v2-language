@@ -1,8 +1,7 @@
 //! EngineSpec and the built-in engine table (INTERNALS 7.1, 7.2).
 //!
-//! Phase 1 registers py, js and ts; c, cpp and rust join with their toolchains in Phase 2
-//! (ROADMAP rule 2): c from 2.3. Scanning profiles are not here: the lexer takes them from the static table
-//! in `syntax::scan` (3.8), which a test keeps in step with this one.
+//! Scanning profiles are not here: the lexer takes them from the static table in `syntax::scan`
+//! (3.8).
 
 use std::fmt;
 use std::rc::Rc;
@@ -20,7 +19,7 @@ impl fmt::Display for Version {
 impl Version {
     /// `3.11.6`, as the probe cache stores it.
     pub fn parse(s: &str) -> Option<Version> {
-        three_numbers(s)
+        up_to_three(s, 3)
     }
 
     /// How a minimum is written in messages: `3.10`, `22.13`.
@@ -49,16 +48,16 @@ pub enum VersionPattern {
     Rustc,
 }
 
-/// `(\d+)(?:\.(\d+))?(?:\.(\d+))?` at the start of `s`, a missing part 0; `need_dot`: the
-/// minor part is required (Generic's pattern).
-fn up_to_three(s: &str, need_dot: bool) -> Option<Version> {
+/// `(\d+)(?:\.(\d+))?(?:\.(\d+))?` at the start of `s`, a missing part 0; the first `needed`
+/// parts are required.
+fn up_to_three(s: &str, needed: usize) -> Option<Version> {
     let mut nums = [0u32; 3];
     let mut rest = s;
     for (i, slot) in nums.iter_mut().enumerate() {
         if i > 0 {
             match rest.strip_prefix('.') {
                 Some(r) if r.starts_with(|c: char| c.is_ascii_digit()) => rest = r,
-                _ if i == 1 && need_dot => return None,
+                _ if i < needed => return None,
                 _ => break,
             }
         }
@@ -72,49 +71,23 @@ fn up_to_three(s: &str, need_dot: bool) -> Option<Version> {
     Some(Version(nums[0], nums[1], nums[2]))
 }
 
-/// `(\d+)\.(\d+)\.(\d+)` at the start of `s`.
-fn three_numbers(s: &str) -> Option<Version> {
-    let mut parts = s.splitn(3, '.');
-    let mut num = |last: bool| -> Option<u32> {
-        let p = parts.next()?;
-        let digits: &str = if last { &p[..p.find(|c: char| !c.is_ascii_digit()).unwrap_or(p.len())] } else { p };
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse().ok()
-    };
-    Some(Version(num(false)?, num(false)?, num(true)?))
-}
-
 impl VersionPattern {
     pub fn find(self, output: &str) -> Option<Version> {
         match self {
-            VersionPattern::Python => output.match_indices("Python ").find_map(|(i, m)| three_numbers(&output[i + m.len()..])),
-            VersionPattern::Node => output.lines().find_map(|l| three_numbers(l.strip_prefix('v')?)),
+            VersionPattern::Python => output.match_indices("Python ").find_map(|(i, m)| up_to_three(&output[i + m.len()..], 3)),
+            VersionPattern::Node => output.lines().find_map(|l| up_to_three(l.strip_prefix('v')?, 3)),
             // Each digit run that doesn't continue an earlier one (`go1.22.1`'s `1`).
             VersionPattern::Generic => output
                 .char_indices()
                 .filter(|&(i, c)| c.is_ascii_digit() && !output[..i].ends_with(|p: char| p.is_ascii_digit() || p == '.'))
-                .find_map(|(i, _)| up_to_three(&output[i..], true)),
+                .find_map(|(i, _)| up_to_three(&output[i..], 2)),
             VersionPattern::Java => {
                 let first = output.lines().next()?;
                 let (_, rest) = first.split_once(' ')?;
-                up_to_three(rest, false)
+                up_to_three(rest, 1)
             }
             VersionPattern::Cc => VersionPattern::Generic.find(output.lines().next()?),
-            VersionPattern::Rustc => output.lines().find_map(|l| three_numbers(l.strip_prefix("release: ")?)),
-        }
-    }
-
-    /// Its name in the probe cache's spec hash (7.7).
-    pub fn name(self) -> &'static str {
-        match self {
-            VersionPattern::Python => "python",
-            VersionPattern::Node => "node",
-            VersionPattern::Generic => "generic",
-            VersionPattern::Java => "java",
-            VersionPattern::Cc => "cc",
-            VersionPattern::Rustc => "rustc",
+            VersionPattern::Rustc => output.lines().find_map(|l| up_to_three(l.strip_prefix("release: ")?, 3)),
         }
     }
 }
@@ -128,7 +101,7 @@ pub enum EngineKind {
     Compiled,
 }
 
-/// A built-in engine (7.1; the fields Phase 1 uses).
+/// An engine (7.1).
 #[derive(Debug)]
 pub struct EngineSpec {
     pub id: Rc<str>,
@@ -136,11 +109,10 @@ pub struct EngineSpec {
     /// A run engine's temp-file extension (7.2, 17.3).
     pub ext: Option<Rc<str>>,
     pub language: Rc<str>,
-    pub aliases: Vec<Rc<str>>,
     /// The engine whose session runs this one's units: `js` for ts, which has no process.
     pub session_of: Option<Rc<str>>,
-    /// argv prefixes tried in order; `[0]` is found on PATH (7.5).
-    pub candidates: Vec<Vec<Rc<str>>>,
+    /// The names looked for on PATH, in order (7.5).
+    pub candidates: Vec<Rc<str>>,
     /// Appended to a worker's argv; `{adapter}` is the adapter's path (8.3, 14.1).
     pub fixed_args: Vec<Rc<str>>,
     /// Added to the host's environment for probes and workers (7.7, 8.3).
@@ -166,7 +138,6 @@ fn spec(id: &str, language: &str, kind: EngineKind) -> EngineSpec {
         kind,
         ext: None,
         language: language.into(),
-        aliases: Vec::new(),
         session_of: None,
         candidates: Vec::new(),
         fixed_args: Vec::new(),
@@ -182,8 +153,7 @@ fn spec(id: &str, language: &str, kind: EngineKind) -> EngineSpec {
 pub fn builtins() -> Vec<EngineSpec> {
     vec![
         EngineSpec {
-            aliases: strs(&["python"]),
-            candidates: vec![strs(&["python3"]), strs(&["python"])],
+            candidates: strs(&["python3", "python"]),
             fixed_args: strs(&["-B", "-u", "{adapter}"]),
             env: vec![("PYTHONUTF8".into(), "1".into()), ("PYTHONIOENCODING".into(), "utf-8".into())],
             min_version: Some(Version(3, 10, 0)),
@@ -191,8 +161,7 @@ pub fn builtins() -> Vec<EngineSpec> {
             ..spec("py", "Python", EngineKind::Bridged)
         },
         EngineSpec {
-            aliases: strs(&["javascript"]),
-            candidates: vec![strs(&["node"])],
+            candidates: strs(&["node"]),
             // A .ts file that imports another, in a folder whose package.json has no "type", makes
             // Node advise "type": "module", which would break CommonJS files there (7.2).
             fixed_args: strs(&["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "{adapter}"]),
@@ -201,39 +170,37 @@ pub fn builtins() -> Vec<EngineSpec> {
             protocol_fds: true,
             ..spec("js", "JavaScript", EngineKind::Bridged)
         },
-        EngineSpec { aliases: strs(&["typescript"]), session_of: Some("js".into()), ..spec("ts", "TypeScript", EngineKind::Bridged) },
+        EngineSpec { session_of: Some("js".into()), ..spec("ts", "TypeScript", EngineKind::Bridged) },
         EngineSpec {
-            candidates: vec![strs(&["cc"]), strs(&["gcc"]), strs(&["clang"])],
+            candidates: strs(&["cc", "gcc", "clang"]),
             // gcc 7; clang's 5 when the probe says clang (`too_old_in`).
             min_version: Some(Version(7, 0, 0)),
             probe: Some((strs(&["--version"]), VersionPattern::Cc)),
             ..spec("c", "C", EngineKind::Compiled)
         },
         EngineSpec {
-            aliases: strs(&["cxx"]),
-            candidates: vec![strs(&["c++"]), strs(&["g++"]), strs(&["clang++"])],
+            candidates: strs(&["c++", "g++", "clang++"]),
             // As c: gcc 7, clang 5 (full C++17).
             min_version: Some(Version(7, 0, 0)),
             probe: Some((strs(&["--version"]), VersionPattern::Cc)),
             ..spec("cpp", "C++", EngineKind::Compiled)
         },
         EngineSpec {
-            aliases: strs(&["rs"]),
-            candidates: vec![strs(&["rustc"])],
+            candidates: strs(&["rustc"]),
             // Edition 2021.
             min_version: Some(Version(1, 56, 0)),
             probe: Some((strs(&["-vV"]), VersionPattern::Rustc)),
             ..spec("rust", "Rust", EngineKind::Compiled)
         },
         EngineSpec {
-            candidates: vec![strs(&["zig"])],
+            candidates: strs(&["zig"]),
             // `callconv(.c)` and `std.debug.FullPanic`, which the generated code uses (15.4).
             min_version: Some(Version(0, 14, 0)),
             probe: Some((strs(&["version"]), VersionPattern::Generic)),
             ..spec("zig", "Zig", EngineKind::Compiled)
         },
         EngineSpec {
-            candidates: vec![strs(&["go"])],
+            candidates: strs(&["go"]),
             // `GOTOOLCHAIN=local` and fast calls from C threads (15.7).
             min_version: Some(Version(1, 21, 0)),
             probe: Some((strs(&["version"]), VersionPattern::Generic)),
@@ -241,7 +208,7 @@ pub fn builtins() -> Vec<EngineSpec> {
         },
         EngineSpec {
             // `lua5.5` and `lua5.4` before `lua`, which some systems point at an older Lua.
-            candidates: vec![strs(&["lua5.5"]), strs(&["lua5.4"]), strs(&["lua"])],
+            candidates: strs(&["lua5.5", "lua5.4", "lua"]),
             fixed_args: strs(&["{adapter}"]),
             min_version: Some(Version(5, 4, 0)),
             probe: Some((strs(&["-v"]), VersionPattern::Generic)),
@@ -251,14 +218,14 @@ pub fn builtins() -> Vec<EngineSpec> {
         },
         EngineSpec {
             ext: Some("rb".into()),
-            candidates: vec![strs(&["ruby"])],
+            candidates: strs(&["ruby"]),
             fixed_args: strs(&["{file}"]),
             probe: Some((strs(&["--version"]), VersionPattern::Generic)),
             ..spec("ruby", "Ruby", EngineKind::Run)
         },
         EngineSpec {
             ext: Some("java".into()),
-            candidates: vec![strs(&["java"])],
+            candidates: strs(&["java"]),
             fixed_args: strs(&["{file}"]),
             min_version: Some(Version(11, 0, 0)),
             probe: Some((strs(&["--version"]), VersionPattern::Java)),
@@ -266,8 +233,7 @@ pub fn builtins() -> Vec<EngineSpec> {
         },
         EngineSpec {
             ext: Some("cs".into()),
-            aliases: strs(&["csharp"]),
-            candidates: vec![strs(&["dotnet"])],
+            candidates: strs(&["dotnet"]),
             fixed_args: strs(&["run", "{file}"]),
             min_version: Some(Version(10, 0, 0)),
             probe: Some((strs(&["--version"]), VersionPattern::Generic)),
@@ -341,18 +307,6 @@ pub fn check_custom_tag(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn toml_type(v: &toml::Value) -> &'static str {
-    match v {
-        toml::Value::String(_) => "string",
-        toml::Value::Integer(_) => "integer",
-        toml::Value::Float(_) => "float",
-        toml::Value::Boolean(_) => "boolean",
-        toml::Value::Datetime(_) => "datetime",
-        toml::Value::Array(_) => "array",
-        toml::Value::Table(_) => "table",
-    }
-}
-
 /// 17.1's validator, shared by `v2.toml` and the `lang` statement, which check the table's keys
 /// (`CUSTOM_KEYS`) themselves: which keys go together, and each value's type. The command V2 runs
 /// (`run`, else `build`, else `adapter`; a string split by `config::split_command` or a list)
@@ -379,7 +333,7 @@ pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<Custom
         match words {
             Some(w) if !w.is_empty() && w.iter().all(|w| !w.is_empty()) => Ok(w),
             Some(_) => Err(format!("'{key}' must be a non-empty command, without empty words")),
-            None => Err(format!("'{key}' must be a string or a list of strings, got {}", toml_type(&table[key]))),
+            None => Err(format!("'{key}' must be a string or a list of strings, got {}", table[key].type_str())),
         }
     };
     let command = words(kind.key())?;
@@ -409,14 +363,14 @@ pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<Custom
             }
             e.to_string()
         }
-        (Some(other), _) => return Err(format!("'ext' must be a string, got {}", toml_type(other))),
+        (Some(other), _) => return Err(format!("'ext' must be a string, got {}", other.type_str())),
     };
     let seconds = |key: &str| -> Result<Option<f64>, String> {
         let x = match table.get(key) {
             None => return Ok(None),
             Some(toml::Value::Integer(n)) => *n as f64,
             Some(toml::Value::Float(x)) => *x,
-            Some(other) => return Err(format!("'{key}' must be a non-negative number of seconds, got {}", toml_type(other))),
+            Some(other) => return Err(format!("'{key}' must be a non-negative number of seconds, got {}", other.type_str())),
         };
         if !x.is_finite() || x < 0.0 {
             return Err(format!("'{key}' must be a non-negative number of seconds, got {x}"));
@@ -506,30 +460,18 @@ pub fn node_needs_strip_flag(node: Version) -> bool {
 
 /// The install line of an `LangNotFoundError` message, for this system (7.8).
 pub fn install_hint(id: &str) -> String {
+    let (family, sudo) = this_linux();
     match id {
-        "py" => {
-            let (family, sudo) = this_linux();
-            format!("{} (or https://www.python.org/downloads/)", package_line(family, sudo, "python3", "python3", false))
-        }
-        "c" | "cpp" => {
-            let (family, sudo) = this_linux();
-            package_line(family, sudo, "build-essential", "gcc gcc-c++", false)
-        }
+        "py" => format!("{} (or https://www.python.org/downloads/)", package_line(family, sudo, "python3", "python3", false)),
+        "c" | "cpp" => package_line(family, sudo, "build-essential", "gcc gcc-c++", false),
         "rust" => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh".into(),
         // Debian and Ubuntu have no zig package; Fedora and Arch do (6.2, Linux only).
-        "zig" => match this_linux() {
-            (Family::Dnf, sudo) => format!("{sudo}dnf install zig (or https://ziglang.org/download/)"),
-            _ => "https://ziglang.org/download/ (unpack it and put its folder on PATH; Arch: pacman -S zig)".into(),
-        },
+        "zig" if family == Family::Dnf => format!("{sudo}dnf install zig (or https://ziglang.org/download/)"),
+        "zig" => "https://ziglang.org/download/ (unpack it and put its folder on PATH; Arch: pacman -S zig)".into(),
         // Debian's and Ubuntu 22.04's golang-go are older than 1.21; Fedora's is current (6.3).
-        "go" => match this_linux() {
-            (Family::Dnf, sudo) => format!("{sudo}dnf install golang (or https://go.dev/dl/)"),
-            _ => "https://go.dev/dl/ (unpack it and put its bin folder on PATH; Arch: pacman -S go)".into(),
-        },
-        "lua" => {
-            let (family, sudo) = this_linux();
-            format!("{} (or https://www.lua.org/download.html)", package_line(family, sudo, "lua5.4", "lua", false))
-        }
+        "go" if family == Family::Dnf => format!("{sudo}dnf install golang (or https://go.dev/dl/)"),
+        "go" => "https://go.dev/dl/ (unpack it and put its bin folder on PATH; Arch: pacman -S go)".into(),
+        "lua" => format!("{} (or https://www.lua.org/download.html)", package_line(family, sudo, "lua5.4", "lua", false)),
         _ => "https://nodejs.org/en/download (distro packages may be older than 22.13)".into(),
     }
 }
@@ -559,12 +501,8 @@ fn startup_names(id: &str) -> &'static [&'static str] {
 /// Of those, the ones the version probe reads too: Node checks `NODE_OPTIONS` before it answers
 /// `--version` (a bad option stops it), Python answers before it reads `PYTHONHOME` (7.8).
 pub fn probe_variables(id: &str) -> &'static [&'static str] {
-    match id {
-        "js" => &["NODE_OPTIONS"],
-        // `lua -v` prints its version, then runs LUA_INIT, whose error ends it with status 1.
-        "lua" => &["LUA_INIT_5_5", "LUA_INIT_5_4", "LUA_INIT"],
-        _ => &[],
-    }
+    // `lua -v` prints its version, then runs LUA_INIT, whose error ends it with status 1.
+    if id == "py" { &[] } else { startup_names(id) }
 }
 
 /// What doctor runs to see that the program really starts, when a startup variable or an
@@ -617,8 +555,7 @@ pub fn startup_vars_fix(set: &[(&str, String)]) -> String {
 /// memory limit (ulimit -v) of 585 MB is set for this shell, and Node.js reserves about 1 GB as
 /// it starts: raise it` (8.4, 19.2). A higher limit isn't why it failed: `None`.
 pub fn limit_fix(id: &str) -> Option<String> {
-    let limit = crate::address_limit();
-    limit_fix_at(id, limit)
+    limit_fix_at(id, crate::address_limit())
 }
 
 /// `limit_fix` under a limit of `bytes`. Node.js 22 starts in about 700 MB of address space,
@@ -695,9 +632,7 @@ mod tests {
         let java = specs.iter().find(|s| &*s.id == "java").unwrap();
         assert_eq!(java.min_version, Some(Version(11, 0, 0)));
         let py = &specs[0];
-        let first: Vec<&str> = py.candidates.iter().map(|c| &*c[0]).collect();
-        assert_eq!(&first[..2], ["python3", "python"]);
-        assert_eq!(py.candidates.len(), 2);
+        assert_eq!(py.candidates.join(" "), "python3 python");
         assert_eq!(py.min_version, Some(Version(3, 10, 0)));
         assert_eq!(specs[1].min_version, Some(Version(22, 13, 0)));
         assert_eq!(specs[2].session_of.as_deref(), Some("js"));
@@ -755,12 +690,9 @@ mod tests {
 
     #[test]
     fn tables_agree_with_scan_and_config() {
-        // The lexer's alias table and config's built-in tags must know every engine here.
+        // No engine here has another's alias as its tag, and config's built-in tags have each one.
         for spec in builtins() {
             assert_eq!(crate::syntax::scan::canonical_tag(&spec.id), &*spec.id);
-            for alias in &spec.aliases {
-                assert_eq!(crate::syntax::scan::canonical_tag(alias), &*spec.id, "{alias}");
-            }
             assert!(crate::config::BUILTIN_TAGS.contains(&&*spec.id), "{}", spec.id);
         }
     }

@@ -19,7 +19,7 @@ pub fn run_dir() -> Result<&'static Path, String> {
 /// Remove it, if this run made one (6.5's orderly end; the interrupt path removes it too).
 pub fn remove() {
     if let Some(Ok(dir)) = RUN_DIR.get() {
-        crate::engines::process::remove_run_dir(dir);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

@@ -30,7 +30,7 @@ pub(crate) fn preprocess(compiler: &[OsString], lines: &[std::rc::Rc<str>], dir:
     }
     // Diagnostics in English, whatever the user's locale (15.7).
     let env = [(OsString::from("LC_ALL"), OsString::from("C"))];
-    let done = crate::engines::process::run_captured_in(&argv, dir, &env, None, Some(input.into_bytes())).map_err(|e| (e.message, None))?;
+    let done = crate::engines::process::run_captured_as(&argv, None, Some(dir), &env, None, Some(input.into_bytes())).map_err(|e| (e.message, None))?;
     crate::engines::process::stop_if_interrupted();
     let out = String::from_utf8_lossy(&done.stdout).into_owned();
     if !done.status.success() {

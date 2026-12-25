@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -81,7 +81,7 @@ pub fn exit_now(code: i32) -> ! {
     }
     cursor_back();
     if let Some(dir) = &w.run_dir {
-        remove_run_dir(dir);
+        let _ = std::fs::remove_dir_all(dir);
     }
     hard_exit(code)
 }
@@ -104,7 +104,7 @@ fn die(w: &Watch) -> ! {
     // Once nothing draws on it any more.
     restore_terminal();
     if let Some(dir) = &w.run_dir {
-        remove_run_dir(dir);
+        let _ = std::fs::remove_dir_all(dir);
     }
     die_by_signal();
     hard_exit(EXIT_INTERRUPTED)
@@ -255,11 +255,6 @@ fn kill_session(sid: libc::pid_t) {
     }
 }
 
-/// Remove the run dir; errors are ignored (6.5, 20.3).
-pub fn remove_run_dir(dir: &std::path::Path) {
-    let _ = std::fs::remove_dir_all(dir);
-}
-
 /// `_exit`: no atexit handlers, no C stdio flushing.
 fn hard_exit(code: i32) -> ! {
     // SAFETY: `_exit` ends the process; nothing here relies on cleanup.
@@ -279,7 +274,7 @@ struct Timer {
     limit: Option<Duration>,
     used: Duration,
     running_since: Option<Instant>,
-    /// Paused by `pause` until `resume`, wherever it is in the stack.
+    /// Set and cleared by `set_paused`, wherever it is in the stack.
     paused: bool,
     fired: bool,
 }
@@ -317,16 +312,9 @@ impl TimerStack {
         self.sync(now);
     }
 
-    fn pause(&mut self, id: u64, now: Instant) {
+    fn set_paused(&mut self, id: u64, paused: bool, now: Instant) {
         if let Some(t) = self.stack.iter_mut().find(|t| t.id == id) {
-            t.paused = true;
-        }
-        self.sync(now);
-    }
-
-    fn resume(&mut self, id: u64, now: Instant) {
-        if let Some(t) = self.stack.iter_mut().find(|t| t.id == id) {
-            t.paused = false;
+            t.paused = paused;
         }
         self.sync(now);
     }
@@ -406,16 +394,12 @@ struct Shared {
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
-static SHARED: OnceLock<Shared> = OnceLock::new();
+static SHARED: LazyLock<Shared> = LazyLock::new(|| Shared { state: Mutex::new(Watch::default()), wake: Condvar::new(), thread: Mutex::new(None) });
 static THREAD_STARTED: OnceLock<bool> = OnceLock::new();
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn shared() -> &'static Shared {
-    SHARED.get_or_init(|| Shared { state: Mutex::new(Watch::default()), wake: Condvar::new(), thread: Mutex::new(None) })
-}
-
 fn lock() -> MutexGuard<'static, Watch> {
-    shared().state.lock().unwrap_or_else(|e| e.into_inner())
+    SHARED.state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Start the watchdog thread once; whether it is running.
@@ -423,7 +407,7 @@ fn ensure_thread() -> bool {
     *THREAD_STARTED.get_or_init(|| {
         match std::thread::Builder::new().name("v2-watchdog".into()).spawn(watch) {
             Ok(handle) => {
-                *shared().thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                *SHARED.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
                 true
             }
             Err(_) => false,
@@ -432,7 +416,6 @@ fn ensure_thread() -> bool {
 }
 
 fn watch() {
-    let s = shared();
     let mut w = lock();
     let mut last_exit_check = Instant::now();
     // When the watchdog last went to sleep, and for how long.
@@ -478,7 +461,7 @@ fn watch() {
         let slept = Instant::now();
         asked = Some((slept, wait));
         w.wake_at = Some(slept + wait);
-        w = match s.wake.wait_timeout(w, wait) {
+        w = match SHARED.wake.wait_timeout(w, wait) {
             Ok((guard, _)) => guard,
             Err(poisoned) => poisoned.into_inner().0,
         };
@@ -487,7 +470,7 @@ fn watch() {
 }
 
 fn wake() {
-    shared().wake.notify_all();
+    SHARED.wake.notify_all();
 }
 
 /// Ctrl+Z: every child's group stops, then v2 itself, as a shell's job would; when the job goes
@@ -537,7 +520,7 @@ impl Watchdog {
     pub fn stop(self) {
         lock().stop = true;
         wake();
-        let handle = shared().thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let handle = SHARED.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
             let _ = handle.join();
         }
@@ -570,14 +553,14 @@ pub fn push_timer(limit: Option<Duration>, kill: KillHandle) -> TimerGuard {
 impl TimerGuard {
     /// Stop counting, e.g. while V2 serves a call from the timed worker (8.5).
     pub fn pause(&self) {
-        lock().timers.pause(self.id, Instant::now());
+        lock().timers.set_paused(self.id, true, Instant::now());
     }
 
     pub fn resume(&self) {
         let sooner = {
             let mut w = lock();
             let now = Instant::now();
-            w.timers.resume(self.id, now);
+            w.timers.set_paused(self.id, false, now);
             w.due_sooner(now)
         };
         if sooner {
@@ -637,18 +620,11 @@ impl ForkLock {
     /// interrupt path must not stop or remove them), and a watchdog thread of its own ends it
     /// on an interrupt, stopping what it started, as it ends a run (6.5).
     pub fn in_copy(mut self) {
-        let w = &mut *self.0;
-        std::mem::forget(std::mem::take(&mut w.children));
-        std::mem::forget(std::mem::take(&mut w.kills));
-        w.timers = TimerStack::default();
-        w.fired.clear();
-        w.run_dir = None;
-        w.wake_at = None;
-        w.copies.clear();
+        *self.0 = Watch::default();
         drop(self);
         if THREAD_STARTED.get() == Some(&true) {
             if let Ok(handle) = spawn_helper(std::thread::Builder::new().name("v2-watchdog".into()), watch) {
-                *shared().thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                *SHARED.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
             }
         }
     }
@@ -665,7 +641,7 @@ pub fn set_run_dir(dir: PathBuf) {
 fn unregister(id: u64, kill: &KillHandle) {
     let mut w = lock();
     w.children.retain(|(c, _)| *c != id);
-    let timers: Vec<u64> = w.kills.iter().filter(|(_, k)| std::sync::Arc::ptr_eq(&k.0, &kill.0)).map(|(t, _)| *t).collect();
+    let timers: Vec<u64> = w.kills.iter().filter(|(_, k)| *k == kill).map(|(t, _)| *t).collect();
     for t in timers {
         w.kills.remove(&t);
         w.timers.pop(t, Instant::now());
@@ -810,19 +786,15 @@ fn default_sigchld() {
 
 /// What kills a child's tree, shared by the child and the watchdog (8.3, 8.5): the session
 /// leader's pid, which is its process group id.
-#[derive(Clone)]
-pub struct KillHandle(std::sync::Arc<KillInner>);
-
-struct KillInner {
-    pid: libc::pid_t,
-}
+#[derive(Clone, PartialEq)]
+pub struct KillHandle(libc::pid_t);
 
 impl KillHandle {
     /// Send `sig` to the child's process group, else to the child (6.5).
     fn signal_group(&self, sig: libc::c_int) {
         // SAFETY: plain signal calls; the leader is not reaped yet, so its pgid is not reused.
         unsafe {
-            let pid = self.0.pid;
+            let pid = self.0;
             if libc::kill(-pid, sig) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
                 libc::kill(pid, sig);
             }
@@ -833,7 +805,7 @@ impl KillHandle {
     pub fn kill_tree(&self) {
         self.signal_group(libc::SIGKILL);
         // One that only left the group (`setpgrp`, to keep Ctrl+C away) is still in the session.
-        kill_session(self.0.pid);
+        kill_session(self.0);
     }
 
     /// Whether the child itself has exited (not reaped; 8.3).
@@ -847,14 +819,15 @@ impl KillHandle {
         loop {
             // SAFETY: `info` is a zeroed siginfo_t that waitid fills in.
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let r = unsafe { libc::waitid(libc::P_PID, self.0.pid as libc::id_t, &mut info, flags) };
+            let r = unsafe { libc::waitid(libc::P_PID, self.0 as libc::id_t, &mut info, flags) };
             if r == -1 {
                 if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
                 return None;
             }
-            let (pid, status) = siginfo_pid_status(&info);
+            // SAFETY: waitid filled a SIGCHLD-shaped siginfo_t.
+            let (pid, status) = unsafe { (info.si_pid(), info.si_status()) };
             return match (pid, info.si_code) {
                 (0, _) => None,
                 (_, libc::CLD_EXITED) => Some(ExitInfo { code: Some(status), signal: None }),
@@ -863,11 +836,6 @@ impl KillHandle {
             };
         }
     }
-}
-
-fn siginfo_pid_status(info: &libc::siginfo_t) -> (libc::pid_t, i32) {
-    // SAFETY: waitid filled a SIGCHLD-shaped siginfo_t.
-    unsafe { (info.si_pid(), info.si_status()) }
 }
 
 /// A thread's CPU time, the time it was ready to run and waited for a CPU (the kernel adds a wait
@@ -902,7 +870,7 @@ pub struct SpawnError {
 }
 
 /// `program` is the path as given.
-fn spawn_error(program: &OsString, e: &std::io::Error) -> SpawnError {
+pub(super) fn spawn_error(program: &OsString, e: &std::io::Error) -> SpawnError {
     let reason = crate::syntax::span::os_message(e);
     SpawnError { message: format!("could not start '{}': {reason}", program.to_string_lossy()), reason, code: e.raw_os_error() }
 }
@@ -1054,7 +1022,7 @@ fn platform_spawn(cmd: &mut Command, keep: &[i32]) -> std::io::Result<(std::proc
     }
     let child = cmd.spawn()?;
     let pid = child.id() as libc::pid_t;
-    Ok((child, KillHandle(std::sync::Arc::new(KillInner { pid }))))
+    Ok((child, KillHandle(pid)))
 }
 
 /// A child's output after it ended: version probes (7.7), `exec` (5.10).
@@ -1190,26 +1158,12 @@ pub fn run_captured(
     limit: Option<Duration>,
     input: Option<Vec<u8>>,
 ) -> Result<Captured, SpawnError> {
-    run_captured_as(argv, None, env, limit, input)
+    run_captured_as(argv, None, None, env, limit, input)
 }
 
-/// `run_captured`, the program seeing `arg0` as its `argv[0]` (`ChildProc::spawn_as`).
+/// `run_captured`, the program seeing `arg0` as its `argv[0]` (`ChildProc::spawn_as`), in the
+/// folder `cwd`: a compiler in its build folder (15.7).
 pub fn run_captured_as(
-    argv: &[OsString],
-    arg0: Option<&std::ffi::OsStr>,
-    env: &[(OsString, OsString)],
-    limit: Option<Duration>,
-    input: Option<Vec<u8>>,
-) -> Result<Captured, SpawnError> {
-    run_captured_full(argv, arg0, None, env, limit, input)
-}
-
-/// `run_captured` in the folder `cwd`, stdin null: a compiler in its build folder (15.7).
-pub fn run_captured_in(argv: &[OsString], cwd: &Path, env: &[(OsString, OsString)], limit: Option<Duration>, input: Option<Vec<u8>>) -> Result<Captured, SpawnError> {
-    run_captured_full(argv, None, Some(cwd), env, limit, input)
-}
-
-fn run_captured_full(
     argv: &[OsString],
     arg0: Option<&std::ffi::OsStr>,
     cwd: Option<&Path>,
@@ -1296,11 +1250,14 @@ where
     with_interrupts_blocked(|| b.spawn(f))
 }
 
-/// SIGINT, SIGTERM, SIGHUP and SIGQUIT set `INTERRUPTED`, an async-signal-safe store. A signal
-/// ignored when v2 starts (`nohup`, background jobs of a shell without job control) stays
-/// ignored (6.5).
+/// SIGINT, SIGTERM, SIGHUP and SIGQUIT set `INTERRUPTED`, and Ctrl+Z `SUSPEND`, for the watchdog to
+/// stop the children with v2 (`suspend`): async-signal-safe stores. A signal ignored when v2 starts
+/// (`nohup`, background jobs of a shell without job control) stays ignored (6.5).
 fn install_interrupt_handler() {
     extern "C" fn on_signal(sig: libc::c_int) {
+        if sig == libc::SIGTSTP {
+            return SUSPEND.store(true, Ordering::SeqCst);
+        }
         let _ = SIGNALED.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
         INTERRUPTED.store(true, Ordering::SeqCst);
     }
@@ -1309,26 +1266,12 @@ fn install_interrupt_handler() {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
         libc::sigemptyset(&mut action.sa_mask);
-        for sig in INTERRUPTS {
+        for sig in INTERRUPTS.into_iter().chain([libc::SIGTSTP]) {
             let mut old: libc::sigaction = std::mem::zeroed();
             if libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN {
                 continue;
             }
             libc::sigaction(sig, &action, std::ptr::null_mut());
-        }
-    }
-    // Ctrl+Z: the watchdog stops the children with v2 (`suspend`); one that is ignored stays so.
-    extern "C" fn on_stop(_: libc::c_int) {
-        SUSPEND.store(true, Ordering::SeqCst);
-    }
-    // SAFETY: as above.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_stop as extern "C" fn(libc::c_int) as usize;
-        libc::sigemptyset(&mut action.sa_mask);
-        let mut old: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGTSTP, std::ptr::null(), &mut old) == 0 && old.sa_sigaction != libc::SIG_IGN {
-            libc::sigaction(libc::SIGTSTP, &action, std::ptr::null_mut());
         }
     }
 }
@@ -1354,6 +1297,12 @@ pub(crate) mod tests {
             .map(OsString::from);
         let argv = std::iter::once(exe.into_os_string()).chain(argv).collect();
         (argv, vec![("V2_HELPER".into(), role.into())])
+    }
+
+    /// A helper child playing `role`, stdin and stderr null.
+    fn start(role: &str, stdout: Pipe) -> ChildProc {
+        let (argv, env) = helper(role);
+        ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None }).expect("spawn")
     }
 
     /// A plain `Command` for a helper grandchild, the way user code would start one.
@@ -1412,12 +1361,19 @@ pub(crate) mod tests {
                 std::process::exit(arg.parse().unwrap());
             }
             "exit" => std::process::exit(arg.parse().unwrap()),
-            "chatty" => {
+            // 1 MiB to stdout and to stderr, "chatty_cat" before it reads stdin: every pipe must be
+            // serviced at once (8.3).
+            "chatty" | "chatty_cat" => {
                 let chunk = vec![b'x'; 64 * 1024];
                 let mut err = std::io::stderr();
                 for _ in 0..16 {
                     out.write_all(&chunk).unwrap();
                     err.write_all(&chunk).unwrap();
+                }
+                if role == "chatty_cat" {
+                    let mut input = Vec::new();
+                    std::io::stdin().read_to_end(&mut input).unwrap();
+                    write!(out, "<read {}>", input.len()).unwrap();
                 }
             }
             // Start a grandchild that writes `arg` after 1.5 s unless killed, then wait.
@@ -1426,19 +1382,6 @@ pub(crate) mod tests {
                 writeln!(out, "ready").unwrap();
                 out.flush().unwrap();
                 std::thread::sleep(Duration::from_secs(30));
-            }
-            // 1 MiB to stdout and to stderr before reading stdin: every pipe must be serviced
-            // at once (8.3).
-            "chatty_cat" => {
-                let chunk = vec![b'x'; 64 * 1024];
-                let mut err = std::io::stderr();
-                for _ in 0..16 {
-                    out.write_all(&chunk).unwrap();
-                    err.write_all(&chunk).unwrap();
-                }
-                let mut input = Vec::new();
-                std::io::stdin().read_to_end(&mut input).unwrap();
-                write!(out, "<read {}>", input.len()).unwrap();
             }
             // Start a grandchild that holds stdout and writes `arg` after 1.5 s, then exit.
             "orphan" => {
@@ -1459,8 +1402,7 @@ pub(crate) mod tests {
             }
             // A host killed with no exit path: its children must die with it (6.5, 8.3).
             "owner" => {
-                let (argv, env) = helper(&format!("late:{arg}"));
-                let _child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None }).unwrap();
+                let _child = start(&format!("late:{arg}"), Pipe::Null);
                 wait_for(&started(arg));
                 writeln!(out, "ready").unwrap();
                 out.flush().unwrap();
@@ -1469,8 +1411,7 @@ pub(crate) mod tests {
             // After an interrupt nothing more is started (6.5).
             "spawn_after_interrupt" => {
                 INTERRUPTED.store(true, Ordering::SeqCst);
-                let (argv, env) = helper(&format!("late:{arg}"));
-                let _ = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None });
+                start(&format!("late:{arg}"), Pipe::Null);
                 writeln!(out, "spawned").unwrap();
             }
             // Leave a grandchild holding stdout, then exit at once.
@@ -1490,9 +1431,8 @@ pub(crate) mod tests {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::env::set_current_dir(&dir).unwrap();
                 set_run_dir(dir.clone());
-                let (argv, env) = helper(&format!("grandchild:{marker}"));
                 // The child's cwd is the run dir (as a compiler's would be); the host's is not.
-                let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None }).unwrap();
+                let mut child = start(&format!("grandchild:{marker}"), Pipe::Piped);
                 std::env::set_current_dir(std::env::temp_dir()).unwrap();
                 wait_ready(&mut child.take_stdout().unwrap());
                 Watchdog::start();
@@ -1548,24 +1488,24 @@ pub(crate) mod tests {
         let t0 = Instant::now();
         let mut s = TimerStack::default();
         s.push(1, Some(Duration::from_millis(100)), t0);
-        s.pause(1, at(t0, 60));
+        s.set_paused(1, true, at(t0, 60));
         assert_eq!(s.expired(at(t0, 500)), None);
-        s.resume(1, at(t0, 500));
+        s.set_paused(1, false, at(t0, 500));
         assert_eq!(s.expired(at(t0, 539)), None);
         assert_eq!(s.expired(at(t0, 540)), Some(1));
         // An explicit pause outlasts a timer pushed and popped on top of it.
         let mut s = TimerStack::default();
         s.push(1, Some(Duration::from_millis(100)), t0);
-        s.pause(1, at(t0, 10));
+        s.set_paused(1, true, at(t0, 10));
         s.push(2, Some(Duration::from_secs(5)), at(t0, 10));
         s.pop(2, at(t0, 20));
         assert_eq!(s.expired(at(t0, 1_000)), None);
         // A buried timer resumed under another one runs only once it is on top again.
         let mut s = TimerStack::default();
         s.push(1, Some(Duration::from_millis(100)), t0);
-        s.pause(1, at(t0, 10));
+        s.set_paused(1, true, at(t0, 10));
         s.push(2, Some(Duration::from_secs(10)), at(t0, 10));
-        s.resume(1, at(t0, 20));
+        s.set_paused(1, false, at(t0, 20));
         s.pop(2, at(t0, 1_000));
         assert_eq!(s.expired(at(t0, 1_089)), None, "10 ms before the pause, 89 ms on top since");
         assert_eq!(s.expired(at(t0, 1_090)), Some(1));
@@ -1573,8 +1513,8 @@ pub(crate) mod tests {
         let mut s = TimerStack::default();
         s.push(1, Some(Duration::from_millis(100)), t0);
         s.push(2, Some(Duration::from_secs(10)), at(t0, 50));
-        s.pause(1, at(t0, 60));
-        s.resume(1, at(t0, 70));
+        s.set_paused(1, true, at(t0, 60));
+        s.set_paused(1, false, at(t0, 70));
         s.pop(2, at(t0, 1_000));
         assert_eq!(s.expired(at(t0, 1_049)), None);
         assert_eq!(s.expired(at(t0, 1_050)), Some(1), "its deadline is still enforced");
@@ -1603,9 +1543,7 @@ pub(crate) mod tests {
         let _serial = crate::engines::process::tests::serial();
         // A session reads its worker's stdout to EOF (8.5): when the worker exits but a
         // grandchild still holds the pipe, the watchdog's exited check kills the tree.
-        let (argv, env) = helper("holder");
-        let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
-            .expect("spawn");
+        let mut child = start("holder", Pipe::Piped);
         let timer = push_timer(None, child.kill_handle());
         let start = Instant::now();
         let mut out = child.take_stdout().unwrap();
@@ -1661,9 +1599,7 @@ pub(crate) mod tests {
         let dir = temp("reapdrop");
         let spawn = |name: &str| {
             let marker = dir.join(name);
-            let (argv, env) = helper(&format!("grandchild:{}", marker.display()));
-            let mut c = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
-                .expect("spawn");
+            let mut c = start(&format!("grandchild:{}", marker.display()), Pipe::Piped);
             wait_ready(&mut c.take_stdout().unwrap());
             (c, marker)
         };
@@ -1682,9 +1618,7 @@ pub(crate) mod tests {
     #[test]
     fn dropped_timers_and_reaped_children_leave_no_state() {
         let _serial = crate::engines::process::tests::serial();
-        let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
-            .expect("spawn");
+        let child = start("sleep:20000", Pipe::Null);
         let reg = child.reg;
         assert!(lock().children.iter().any(|(id, _)| *id == reg), "registered for the interrupt path");
         let timer = push_timer(Some(Duration::from_secs(60)), child.kill_handle());
@@ -1704,9 +1638,7 @@ pub(crate) mod tests {
     fn a_reaped_child_is_never_signalled() {
         let _serial = crate::engines::process::tests::serial();
         // A session reaps a dead worker while its request still holds the timer (8.5, 8.6).
-        let (argv, env) = helper("exit:0");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
-            .expect("spawn");
+        let child = start("exit:0", Pipe::Null);
         child.wait_exit();
         let timer = push_timer(Some(Duration::from_millis(200)), child.kill_handle());
         child.reap();
@@ -1719,9 +1651,7 @@ pub(crate) mod tests {
     #[test]
     fn a_paused_timer_fires_only_after_resume() {
         let _serial = crate::engines::process::tests::serial();
-        let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
-            .expect("spawn");
+        let child = start("sleep:20000", Pipe::Null);
         let timer = push_timer(Some(Duration::from_millis(300)), child.kill_handle());
         timer.pause();
         std::thread::sleep(Duration::from_millis(800));
@@ -1796,9 +1726,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_killed_child_reports_its_signal() {
-        let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
-            .expect("spawn");
+        let child = start("sleep:20000", Pipe::Null);
         child.kill_tree();
         let killed = ExitInfo { code: None, signal: Some(libc::SIGKILL) };
         assert_eq!(child.wait_exit(), Some(killed));

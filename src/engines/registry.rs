@@ -1,4 +1,4 @@
-//! Tag resolution (INTERNALS 7.1, 7.3). Custom engines (7.4, 17.1) join in roadmap Phase 3.
+//! Tag resolution (INTERNALS 7.1, 7.3).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -8,6 +8,7 @@ use super::resolve::{CacheMode, Lookup, NotFound, Origin, ProbeCache, Prober, Re
 use super::spec::{builtins, custom_spec, CustomCfg, EngineSpec};
 use crate::config::Config;
 use crate::runtime::error::{did_you_mean, fail, Exec};
+use crate::syntax::scan::{canonical_tag, ALIASES};
 
 type Resolution = Result<Rc<ResolvedEngine>, Rc<NotFound>>;
 
@@ -58,7 +59,8 @@ impl Registry {
 
     /// The id that a tag or alias names: `python` → `py`. Tags are case-sensitive (7.3).
     pub fn canonical(&self, tag: &str) -> Option<&Rc<EngineSpec>> {
-        self.specs.iter().find(|s| &*s.id == tag || s.aliases.iter().any(|a| &**a == tag))
+        let id = canonical_tag(tag);
+        self.specs.iter().find(|s| &*s.id == id)
     }
 
     /// Resolve an engine by id, once per run.
@@ -73,10 +75,7 @@ impl Registry {
             _ if spec.custom.is_some() => self.resolve_custom(spec),
             Some(host) => {
                 let host_spec = self.specs.iter().find(|s| s.id == *host).cloned().expect("a built-in session engine");
-                let js = self.resolve(&host_spec);
-                let mut cache = self.cache.borrow_mut();
-                let mut r = Resolver { cfg: &self.cfg, lookup: &self.lookup, prober: &*self.prober, cache: &mut cache };
-                r.resolve_ts(spec, js.as_deref().map_err(|e| &**e))
+                super::resolve::resolve_ts(spec, self.resolve(&host_spec).as_deref().map_err(|e| &**e))
             }
             None => {
                 let mut cache = self.cache.borrow_mut();
@@ -137,7 +136,7 @@ impl Registry {
             }
             let set_by = c.program_from.as_ref().map(|v| format!("set by {v}, ")).unwrap_or_default();
             let declared = format!("{} {}", if in_toml { "in" } else { "at" }, c.origin);
-            let message = format!("'{}' not found{} ({set_by}language declared {declared}){hint}", super::resolve::shown_program(program), if path_like { "" } else { " on PATH" });
+            let message = format!("'{}' not found{} ({set_by}language declared {declared}){hint}", crate::syntax::span::shown_path(program), if path_like { "" } else { " on PATH" });
             // Doctor's missing row: `-` in the other columns, the message in its note (19.2).
             return Err(NotFound { status: Status::Missing, message, command: None, from: None, skipped: Vec::new() });
         };
@@ -160,14 +159,10 @@ impl Registry {
         e.argv.iter().cloned().chain(rest).collect()
     }
 
-    /// A `lang` statement (17.2): a custom engine registered at run time. `Err` is the reason it
-    /// is refused, after `lang: `.
-    pub fn declare(&mut self, tag: &str, cfg: CustomCfg) -> Result<(), String> {
-        if let Some(why) = self.taken(tag) {
-            return Err(why);
-        }
+    /// A `lang` statement (17.2): a custom engine registered at run time, once `taken` says that
+    /// its tag is free.
+    pub fn declare(&mut self, tag: &str, cfg: CustomCfg) {
         self.specs.push(Rc::new(custom_spec(tag, cfg)));
-        Ok(())
     }
 
     /// Why a `lang` statement can't declare `tag` (17.2): a built-in tag or alias, or a tag
@@ -192,10 +187,7 @@ impl Registry {
         let Some(spec) = self.canonical(tag).cloned() else {
             return fail("UnknownLangError", self.unknown_message(tag));
         };
-        match self.resolve(&spec) {
-            Ok(e) => Ok(e),
-            Err(nf) => fail("LangNotFoundError", nf.message.clone()),
-        }
+        self.resolve(&spec).or_else(|nf| fail("LangNotFoundError", nf.message.clone()))
     }
 
     /// `unknown language '@pyhton' (did you mean '@py'?)`, or the list of known languages (7.3).
@@ -215,7 +207,7 @@ impl Registry {
         if let Some(declare) = shell_engine(tag) {
             return format!("unknown language '@{tag}': V2 has no built-in shell blocks: run a program with exec([\"git\", \"status\"]), or declare the shell first: {declare}");
         }
-        let names = self.specs.iter().flat_map(|s| std::iter::once(&s.id).chain(&s.aliases)).map(|n| &**n);
+        let names = self.specs.iter().flat_map(|s| std::iter::once(&*s.id).chain(ALIASES.iter().filter(|a| a.1 == &*s.id).map(|a| a.0)));
         match did_you_mean(tag, names).and_then(|n| self.canonical(n)) {
             Some(spec) => format!("unknown language '@{tag}' (did you mean '@{}'?)", spec.id),
             None => format!("unknown language '@{tag}' — known languages: {}; declare it in [lang.{tag}] in v2.toml, or with a lang statement", ids.join(", ")),

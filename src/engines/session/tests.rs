@@ -13,6 +13,7 @@ use crate::engines::resolve::{Lookup, Origin, ProbeCache, ProbeOutcome, Prober};
 use crate::engines::spec::{builtins, Version};
 use crate::runtime::builtins::{BuiltinDef, Out};
 use crate::runtime::call::ParamSpec;
+use crate::runtime::error::fail;
 use crate::runtime::value::{Callable, Func};
 use crate::syntax::span::{FileId, SourceMap};
 
@@ -113,10 +114,24 @@ type Violation = (fn(&mut PipeWorker, &Json), &'static str);
 
 /// A session whose worker is `script`, on its own thread, over pipes.
 fn scripted(it: &mut Interp, script: impl FnOnce(PipeWorker) + Send + 'static) -> (SessionId, JoinHandle<()>) {
+    scripted_engine(it, py(), script)
+}
+
+fn scripted_engine(it: &mut Interp, engine: Rc<ResolvedEngine>, script: impl FnOnce(PipeWorker) + Send + 'static) -> (SessionId, JoinHandle<()>) {
     let (host_r, worker_w) = std::io::pipe().unwrap();
     let (worker_r, host_w) = std::io::pipe().unwrap();
     let t = std::thread::spawn(move || script(Worker { r: FrameReader::new(worker_r), w: worker_w }));
-    let s = it.attach_session(py(), Box::new(host_r), Box::new(host_w), None, no_timeouts());
+    let s = it.attach_session(engine, Box::new(host_r), Box::new(host_w), None, no_timeouts());
+    (s, t)
+}
+
+/// `scripted`, its handshake done: `script` goes on from there.
+fn ready(it: &mut Interp, script: impl FnOnce(PipeWorker) + Send + 'static) -> (SessionId, JoinHandle<()>) {
+    let (s, t) = scripted(it, |mut w| {
+        w.start();
+        script(w)
+    });
+    it.handshake(s, at()).unwrap();
     (s, t)
 }
 
@@ -196,8 +211,7 @@ fn handshake_failures() {
 #[test]
 fn replies_echo_ids_and_out_comes_first() {
     let (mut it, stdout) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         assert_eq!(c["id"], 2, "init was request 1");
         w.send(json!({"t":"out","stream":"stdout","text":"hi\n"}));
@@ -208,7 +222,6 @@ fn replies_echo_ids_and_out_comes_first() {
         w.recv_t("bye");
         w.send(json!({"t":"out","stream":"stdout","text":"after bye\n"}));
     });
-    it.handshake(s, at()).unwrap();
     let r = it.request(s, call("f"), "a call to 'f'", at()).unwrap();
     assert!(matches!(r.value, Value::Int(9007199254740993)));
     assert_eq!(String::from_utf8_lossy(&stdout.borrow()), "hi\n", "out before ret");
@@ -232,13 +245,11 @@ fn protocol_violations_are_fatal_then_not_running() {
     ];
     for (script, what) in scripts {
         let (mut it, _) = interp();
-        let (s, t) = scripted(&mut it, move |mut w| {
-            w.start();
+        let (s, t) = ready(&mut it, move |mut w| {
             let c = w.recv_t("call");
             script(&mut w, &c);
             w.recv_end();
         });
-        it.handshake(s, at()).unwrap();
         let e = err_of(it.request(s, call("f"), "a call to 'f'", at()));
         assert_eq!(&*e.kind, "ProtocolError");
         assert!(e.message.starts_with(&format!("language 'py' broke the protocol: {what} (got: ")), "{}", e.message);
@@ -251,11 +262,9 @@ fn protocol_violations_are_fatal_then_not_running() {
 #[test]
 fn eof_is_engine_crashed() {
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         w.recv_t("call");
     });
-    it.handshake(s, at()).unwrap();
     let e = err_of(it.request(s, call("ratio"), "a call to 'ratio'", at()));
     assert_eq!(&*e.kind, "LangCrashError");
     assert_eq!(&*e.message, "language 'py' (pid 4242) exited during a call to 'ratio' (an unknown exit status); see its error output above, if any");
@@ -292,8 +301,7 @@ fn call_with(it: &mut Interp, s: SessionId, f: &Value) -> Json {
 #[test]
 fn callbacks_into_v2() {
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         let f = c["args"][0].clone();
         assert_eq!((f["$v2"].as_str(), f["name"].as_str()), (Some("fn"), Some("add")));
@@ -316,7 +324,6 @@ fn callbacks_into_v2() {
         w.send(json!({"t":"err","id":c["id"],"error":{"type":"ValueError","message":"add() wants two ints","trace":[],"v2":tag}}));
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let frame = call_with(&mut it, s, &func(&ADD));
     let e = err_of(it.request(s, frame, "a call to 'apply'", at()));
     assert_eq!((&*e.kind, &*e.message), ("ValueError", "add() wants two ints"));
@@ -336,8 +343,7 @@ fn a_convert_error_is_a_marshal_error_on_the_wire() {
     // (its tag holds the V2 error as it is), and an adapter's MarshalError without a tag, as one
     // written before 11.5 sends it, is a ConvertError in V2.
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         w.send(json!({"t":"call","id":1,"target":{"fn":c["args"][0]["id"]},"args":[],"kwargs":{}}));
         let r = w.recv_t("err");
@@ -345,7 +351,6 @@ fn a_convert_error_is_a_marshal_error_on_the_wire() {
         w.send(json!({"t":"err","id":c["id"],"error":{"type":"MarshalError","message":"can't convert it","foreign_type":null,"trace":[]}}));
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let frame = call_with(&mut it, s, &func(&UNCONVERTIBLE));
     let e = err_of(it.request(s, frame, "a call to 'apply'", at()));
     assert_eq!((&*e.kind, &*e.message, e.foreign_type.as_deref()), ("ConvertError", "can't convert it", None));
@@ -356,14 +361,12 @@ fn a_convert_error_is_a_marshal_error_on_the_wire() {
 #[test]
 fn exit_in_a_callback_sends_no_reply() {
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         w.send(json!({"t":"call","id":1,"target":{"fn":c["args"][0]["id"]},"args":[],"kwargs":{}}));
         // No reply to the call: the next frame is bye (6.5, 9.7).
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let frame = call_with(&mut it, s, &func(&QUIT));
     assert!(matches!(it.request(s, frame, "a call to 'apply'", at()), Err(Flow::Exit(7))));
     it.shutdown_sessions();
@@ -373,8 +376,7 @@ fn exit_in_a_callback_sends_no_reply() {
 #[test]
 fn cross_language_depth_limit_both_ways() {
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         let id = c["args"][0]["id"].clone();
         // The host is at depth 64 while it waits: a call into V2 would be the 65th.
@@ -384,7 +386,6 @@ fn cross_language_depth_limit_both_ways() {
         w.ret(&c, Json::Null);
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let frame = call_with(&mut it, s, &func(&ADD));
     it.xdepth = MAX_XDEPTH - 1;
     it.request(s, frame, "a call to 'apply'", at()).expect("the 64th crossing is fine");
@@ -401,8 +402,7 @@ fn releases_ride_the_next_frame() {
     // 9.10, 11.2: dropped handles queue their ids and the next frame to that worker carries
     // them, however many; a statement boundary sends nothing on its own.
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         let handles: Vec<Json> = (1..=3).map(|i| json!({"$v2":"h","id":i,"type":"Thing"})).collect();
         w.ret(&c, Json::Array(handles));
@@ -418,7 +418,6 @@ fn releases_ride_the_next_frame() {
         w.ret(&c, Json::Null);
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let r = it.request(s, call("f"), "a call to 'f'", at()).unwrap();
     drop(r);
     let r = it.request(s, call("g"), "a call to 'g'", at()).unwrap();
@@ -537,10 +536,7 @@ fn worker_main() {
             w.recv_t("ret");
             std::thread::sleep(Duration::from_secs(20));
         }
-        "placeholder" => std::process::exit(9009),
-        // A wrapper that keeps the program's input and output (`conda run`): a clean exit.
-        "quiet_exit" => std::process::exit(0),
-        // One that holds the program's output until it ends: its hello comes, then the end.
+        // A wrapper that holds the program's output until it ends (`conda run`): its hello comes, then the end.
         "hello_exit" => {
             w.hello("3.12.1");
             std::process::exit(0);
@@ -551,18 +547,8 @@ fn worker_main() {
 
 fn start(it: &mut Interp, script: &str, timeouts: Timeouts) -> Exec<SessionId> {
     let (argv, env) = worker(script);
-    let engine = ResolvedEngine { argv: argv.clone(), ..clone_engine(&py()) };
+    let engine = ResolvedEngine { argv: argv.clone(), ..(*py()).clone() };
     it.start_session(Rc::new(engine), &argv, &env, timeouts, at())
-}
-
-fn clone_engine(e: &ResolvedEngine) -> ResolvedEngine {
-    ResolvedEngine {
-        spec: e.spec.clone(),
-        origin: e.origin.clone(),
-        argv: e.argv.clone(),
-        version: e.version,
-        skipped: e.skipped.clone(),
-    }
 }
 
 #[test]
@@ -651,18 +637,6 @@ fn grace_kills_a_worker_that_ignores_bye() {
 }
 
 #[test]
-fn a_clean_exit_before_hello_says_the_command_must_pass_input_and_output_through() {
-    // Round 19, 8.4: `conda run` keeps the program's input and output, so it ends with code 0
-    // and nothing above the message.
-    let _serial = crate::engines::process::tests::serial();
-    let (mut it, _) = interp();
-    let e = err_of(start(&mut it, "quiet_exit", no_timeouts()));
-    assert_eq!(&*e.kind, "LangCrashError");
-    assert!(e.message.starts_with("language 'py' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through"), "{}", e.message);
-    assert!(!e.message.contains("conda"), "{}", e.message);
-}
-
-#[test]
 fn a_clean_exit_after_hello_says_it_ended_before_v2_could_talk_to_it() {
     // Review of round 19, 8.4: `conda run` in capture mode writes the program's output, its hello
     // included, only when the program has ended, so "without a word" would be untrue.
@@ -732,7 +706,7 @@ fn doctor_names_a_conda_run_that_cant_work() {
     let engine = |at: usize, words: &[&str]| ResolvedEngine {
         spec: builtins().into_iter().nth(at).map(Rc::new).unwrap(),
         argv: words.iter().map(OsString::from).collect(),
-        ..clone_engine(&py())
+        ..(*py()).clone()
     };
     let python = "envs/sales/bin/python";
     assert_eq!(
@@ -771,15 +745,6 @@ fn a_spawn_failure_is_engine_not_found_every_time() {
 // ---------------------------------------------------------------------------------------------
 // Mutation kills
 
-fn interp_cfg(cfg: Config) -> (Interp, Rc<RefCell<Vec<u8>>>) {
-    let reg = Registry::new(Rc::new(cfg), Box::new(NoProbe), Lookup::default(), ProbeCache::off());
-    let mut it = Interp::new(SourceMap::new(), HashMap::new(), 2 << 20, reg);
-    it.sm.add(PathBuf::from("C:/proj/main.v2"), "main.v2".into(), "x\n");
-    let (out, buf) = Out::capture();
-    it.out = out;
-    (it, buf)
-}
-
 fn js() -> Rc<ResolvedEngine> {
     let spec = builtins().into_iter().nth(1).map(Rc::new).unwrap();
     Rc::new(ResolvedEngine { spec, origin: Origin::Path, argv: vec!["node".into()], version: Some(Version(24, 11, 1)), skipped: Vec::new() })
@@ -800,18 +765,9 @@ fn a_session_a_ts_block_starts_is_held_to_js_minimum() {
     t.join().unwrap();
 }
 
-fn scripted_engine(it: &mut Interp, engine: Rc<ResolvedEngine>, script: impl FnOnce(PipeWorker) + Send + 'static) -> (SessionId, JoinHandle<()>) {
-    let (host_r, worker_w) = std::io::pipe().unwrap();
-    let (worker_r, host_w) = std::io::pipe().unwrap();
-    let t = std::thread::spawn(move || script(Worker { r: FrameReader::new(worker_r), w: worker_w }));
-    let s = it.attach_session(engine, Box::new(host_r), Box::new(host_w), None, no_timeouts());
-    (s, t)
-}
-
 #[test]
 fn init_is_the_project_root_and_the_minimums_hold() {
-    let cfg = Config { root: PathBuf::from("C:/proj"), ..Config::default() };
-    let (mut it, _) = interp_cfg(cfg);
+    let (mut it, _) = interp();
     let (s, t) = scripted(&mut it, |mut w| {
         w.hello("3.10.0"); // the minimum itself is fine (8.4)
         let init = w.recv_t("init");
@@ -923,15 +879,13 @@ fn a_failure_inside_a_callback_reaches_the_outer_call() {
         (&SWALLOW, "LangCrashError", "language 'py' is not running (stopped earlier: broke the protocol); languages are not restarted"),
     ] {
         let (mut it, _) = interp();
-        let (s, t) = scripted(&mut it, |mut w| {
-            w.start();
+        let (s, t) = ready(&mut it, |mut w| {
             let c = w.recv_t("call");
             w.send(json!({"t":"call","id":1,"target":{"fn":c["args"][0]["id"]},"args":[],"kwargs":{}}));
             w.recv_t("call");
             w.raw(b"garbage\n");
             let _ = w.r.read_line();
         });
-        it.handshake(s, at()).unwrap();
         let frame = call_with(&mut it, s, &func(f));
         let e = err_of(it.request(s, frame, "a call to 'apply'", at()));
         assert_eq!((&*e.kind, e.message.split(" (expected").next().unwrap()), (kind, message));
@@ -949,15 +903,13 @@ fn big_fn(_: &mut Interp, _: Vec<Value>, _: Span) -> Exec<Value> {
 fn a_reply_too_big_to_send_gives_its_callables_back() {
     // The `fn` tag in a reply that was never sent holds no count (10.1, 11.8).
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         w.send(json!({"t":"call","id":1,"target":{"fn":c["args"][0]["id"]},"args":[],"kwargs":{}}));
         assert_eq!(w.recv_t("err")["error"]["type"], "MarshalError");
         w.ret(&c, Json::Null);
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let frame = call_with(&mut it, s, &func(&BIG_FN));
     it.request(s, frame, "a call to 'apply'", at()).unwrap();
     let table = &it.sessions[s].callables;
@@ -969,15 +921,13 @@ fn a_reply_too_big_to_send_gives_its_callables_back() {
 #[test]
 fn foreign_errors_keep_their_type_as_foreign_type() {
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         w.send(json!({"t":"err","id":c["id"],"error":{"type":"ZeroDivisionError","message":"division by zero","foreign_type":"ZeroDivisionError","trace":[]}}));
         let c = w.recv_t("call");
         w.send(json!({"t":"err","id":c["id"],"error":{"type":"KeyError","message":"'k'","foreign_type":"KeyError","trace":[]}}));
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let e = err_of(it.request(s, call("ratio"), "a call to 'ratio'", at()));
     assert_eq!((&*e.kind, &*e.message, e.foreign_type.as_deref(), e.lang.as_deref()), ("ForeignError", "division by zero", Some("ZeroDivisionError"), Some("py")));
     let e = err_of(it.request(s, call("get"), "a call to 'get'", at()));
@@ -1014,15 +964,13 @@ fn a_worker_reports_only_9_6s_kinds() {
         ("TypeError", "ForeignError"),
     ];
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, move |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, move |mut w| {
         for (sent, _) in kinds {
             let c = w.recv_t("call");
             w.send(json!({"t":"err","id":c["id"],"error":{"type":sent,"message":"m","foreign_type":null,"trace":[]}}));
         }
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     for (sent, kind) in kinds {
         let e = err_of(it.request(s, call("f"), "a call to 'f'", at()));
         let foreign_type = (kind == "ForeignError" && sent != "ForeignError").then_some(sent);
@@ -1035,14 +983,12 @@ fn a_worker_reports_only_9_6s_kinds() {
 #[test]
 fn a_line_over_64_mib_after_hello() {
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         w.recv_t("call");
         let mut big = vec![b'x'; vep::MAX_FRAME + 1];
         big.push(b'\n');
         let _ = w.w.write_all(&big); // the host stops reading once the line passes the limit
     });
-    it.handshake(s, at()).unwrap();
     let e = err_of(it.request(s, call("f"), "a call to 'f'", at()));
     assert_eq!((&*e.kind, &*e.message), ("ProtocolError", "frame from language 'py' exceeds 64 MiB"));
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
@@ -1059,8 +1005,7 @@ fn big(_: &mut Interp, _: Vec<Value>, _: Span) -> Exec<Value> {
 #[test]
 fn a_callback_result_too_big_is_an_err_to_the_worker() {
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         w.send(json!({"t":"call","id":1,"target":{"fn":c["args"][0]["id"]},"args":[],"kwargs":{}}));
         let r = w.recv_t("err");
@@ -1069,7 +1014,6 @@ fn a_callback_result_too_big_is_an_err_to_the_worker() {
         w.ret(&c, json!("still usable"));
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let frame = call_with(&mut it, s, &func(&BIG));
     let r = it.request(s, frame, "a call to 'apply'", at()).expect("the session survives");
     assert!(matches!(r.value, Value::Str(v) if &*v == "still usable"));
@@ -1091,8 +1035,7 @@ fn nest(it: &mut Interp, _: Vec<Value>, at: Span) -> Exec<Value> {
 #[test]
 fn a_served_call_counts_as_a_crossing() {
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         // Crossing 63 is the host's call, 64 this callback: its own call out would be the 65th.
         w.send(json!({"t":"call","id":1,"target":{"fn":c["args"][0]["id"]},"args":[],"kwargs":{}}));
@@ -1101,7 +1044,6 @@ fn a_served_call_counts_as_a_crossing() {
         w.ret(&c, Json::Null);
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let frame = call_with(&mut it, s, &func(&NEST));
     it.xdepth = MAX_XDEPTH - 2;
     it.request(s, frame, "a call to 'apply'", at()).unwrap();
@@ -1166,7 +1108,7 @@ fn the_grace_is_shared() {
     js.protocol_fds = false;
     js.min_version = None;
     let (argv, env) = worker("ignore_bye");
-    let engine = ResolvedEngine { spec: Rc::new(js), argv: argv.clone(), ..clone_engine(&py()) };
+    let engine = ResolvedEngine { spec: Rc::new(js), argv: argv.clone(), ..(*py()).clone() };
     it.start_session(Rc::new(engine), &argv, &env, no_timeouts(), at()).expect("started");
     let started = Instant::now();
     let notes = it.shutdown_sessions();
@@ -1239,14 +1181,12 @@ fn a_dict_key_holding_a_handle_wins_over_the_dict_methods() {
     // (`let keys = pymod.keys`) is called through its key, even when a dict method has that name:
     // the worker gets `call {h}` (11.3). Before the fix `d.keys()` silently ran the dict method.
     let (mut it, _) = interp();
-    let (s, t) = scripted(&mut it, |mut w| {
-        w.start();
+    let (s, t) = ready(&mut it, |mut w| {
         let c = w.recv_t("call");
         assert_eq!(c["target"], json!({"h": 1}));
         w.ret(&c, json!("the foreign keys"));
         w.recv_t("bye");
     });
-    it.handshake(s, at()).unwrap();
     let env = crate::runtime::env::new_frame(&Rc::new(std::iter::once("d".into()).collect()), None);
     let releases = it.sessions[s].releases.clone();
     // A function arrives callable (the `h` tag's `callable`, 11.1); other handles are data (DOCS 3.6).

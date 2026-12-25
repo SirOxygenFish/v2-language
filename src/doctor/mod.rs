@@ -20,8 +20,7 @@ use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::env;
 use crate::runtime::interp::undeclared_text;
-use crate::syntax::ast::{EngineBlock, Stmt};
-use crate::syntax::scan::canonical_tag;
+use crate::syntax::ast::Stmt;
 use crate::syntax::{check as static_check, lexer, parser, resolve, Diag};
 
 /// A file being checked: its id, its canonical path, and the imports still to follow.
@@ -107,11 +106,6 @@ impl Checker {
         let all_builtins: Vec<Rc<str>> = BUILTINS.iter().map(|b| Rc::from(b.name)).collect();
         let builtin_names: HashSet<&str> = BUILTINS.iter().map(|b| b.name).collect();
         let is_builtin = |n: &str| builtin_names.contains(n);
-        let sm = &self.sm;
-        let block_name = |b: &EngineBlock| match &b.label {
-            Some(label) => format!("block '{}'", label.text),
-            None => format!("@{} block at {}:{}", canonical_tag(&b.tag.text), sm.file(b.span.file).display, b.span.line),
-        };
         let top = scope.top_names();
         let mut errors = Vec::new();
         for u in found {
@@ -123,7 +117,7 @@ impl Checker {
                 let own: HashSet<&Rc<str>> = u.own.iter().collect();
                 let later: Vec<(Rc<str>, u32, &'static str)> =
                     top.iter().filter(|(n, ..)| pending.contains(n) && !own.contains(n) && !(!u.assigning && is_builtin(n))).cloned().collect();
-                undeclared_text(&u.name, u.assigning, &u.own, &later, builtins, &|| scope.import_hint(&u.name, &block_name))
+                undeclared_text(&u.name, u.assigning, &u.own, &later, builtins, &|| scope.import_hint(&u.name, &self.sm))
             });
             errors.push((text, u.span));
         }

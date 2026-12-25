@@ -15,7 +15,8 @@ use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::Value;
 use crate::syntax::ast::{EngineBlock, EngineImport, UnitId};
-use crate::syntax::span::Span;
+use crate::syntax::scan::canonical_tag;
+use crate::syntax::span::{SourceMap, Span};
 
 /// An export of a loaded unit (12.2, 13.2): a Proxy for a function, else the constant copied at
 /// load.
@@ -242,22 +243,18 @@ fn mentions_read(body: &str, name: &str) -> bool {
     text.match_indices(name).any(|(i, _)| !text[..i].chars().next_back().is_some_and(part) && !text[i + name.len()..].chars().next().is_some_and(part))
 }
 
-/// `Interp::block_name`, for `v2 build`, which writes a NameError's hint about a block into the
-/// program (23.6).
-pub fn block_name(registry: &super::registry::Registry, sm: &crate::syntax::span::SourceMap, b: &EngineBlock) -> String {
+/// `block 'stats'`, or `@py block at main.v2:12` without a label; tags print canonical (12.1).
+pub(super) fn block_name(sm: &SourceMap, b: &EngineBlock) -> String {
     match &b.label {
         Some(label) => format!("block '{}'", label.text),
-        None => {
-            let tag = registry.canonical(&b.tag.text).map_or_else(|| b.tag.text.clone(), |s| s.id.clone());
-            format!("@{tag} block at {}:{}", sm.file(b.span.file).display, b.span.line)
-        }
+        None => format!("@{} block at {}:{}", canonical_tag(&b.tag.text), sm.file(b.span.file).display, b.span.line),
     }
 }
 
 impl Interp {
-    /// `block 'stats'`, or `@py block at main.v2:12` without a label; tags print canonical (12.1).
+    /// `block_name`, for a block of this run.
     pub fn block_name(&self, b: &EngineBlock) -> String {
-        block_name(&self.registry, &self.sm, b)
+        block_name(&self.sm, b)
     }
 
     /// A block is reached (12.1): a definition block loads on its first reach, and later reaches
@@ -298,12 +295,9 @@ impl Interp {
             }
             // A run engine has no session to wait for: its definition block fails here, on the
             // spec alone, with no probe, and stays failed (12.1 step 3, 12.7).
-            if let Some(spec) = self.registry.canonical(&b.tag.text).filter(|s| s.kind == crate::engines::spec::EngineKind::Run) {
-                let id = spec.id.clone();
-                if let Some(Flow::Error(e)) = self.run_directives(b, &id) {
-                    self.units.insert(b.unit_id, UnitState::Failed(e.clone()));
-                    return Err(Flow::Error(e));
-                }
+            if let Some(Err(Flow::Error(e))) = self.registry.canonical(&b.tag.text).map(|spec| self.run_directives(b, spec)) {
+                self.units.insert(b.unit_id, UnitState::Failed(e.clone()));
+                return Err(Flow::Error(e));
             }
             if let Some(key) = self.block_waits(b) {
                 self.units.insert(b.unit_id, UnitState::Waiting);
@@ -365,28 +359,22 @@ impl Interp {
         if self.reach_block(b)?.is_some() {
             return Ok(false);
         }
-        let before = match self.block_engine(b) {
-            Err(f) => Err(f),
-            Ok(engine) if engine.spec.kind == crate::engines::spec::EngineKind::Run => self.run_directives(b, &engine.spec.id).map_or(Ok(()), Err),
-            Ok(_) => Ok(()),
-        };
-        match before {
-            Ok(()) => Ok(true),
-            Err(f) => {
-                let frame = self.files[&b.unit_id.file].frame.clone();
-                self.unit_ran(b, &frame, Err(f)).map(|_| false)
-            }
+        if let Err(f) = self.block_engine(b).and_then(|engine| self.run_directives(b, &engine.spec)) {
+            let frame = self.files[&b.unit_id.file].frame.clone();
+            return self.unit_ran(b, &frame, Err(f)).map(|_| false);
         }
+        Ok(true)
     }
 
     /// 12.1 step 3 for a run engine's block: `@export` or an inner `@import` is an ImportError, at
-    /// the directive.
-    fn run_directives(&self, b: &EngineBlock, tag: &str) -> Option<Flow> {
-        if b.directives.exports.is_none() && b.directives.imports.is_empty() {
-            return None;
+    /// the directive, as it has no namespace to export from or import into.
+    fn run_directives(&self, b: &EngineBlock, spec: &crate::engines::spec::EngineSpec) -> Exec<()> {
+        let d = &b.directives;
+        if spec.kind != crate::engines::spec::EngineKind::Run || (d.exports.is_none() && d.imports.is_empty()) {
+            return Ok(());
         }
-        let span = b.directives.exports.as_ref().and_then(|e| e.at).or_else(|| b.directives.imports.first().map(|i| self.selector_span(&i.selector))).unwrap_or(b.tag.span);
-        Some(self.raise(flow("ImportError", format!("@{tag} blocks cannot @export or @import — '{tag}' is a run language")), span))
+        let span = d.exports.as_ref().and_then(|e| e.at).or_else(|| d.imports.first().map(|i| self.selector_span(&i.selector))).unwrap_or(b.tag.span);
+        self.fail_at("ImportError", format!("@{0} blocks cannot @export or @import — '{0}' is a run language", spec.id), span)
     }
 
     /// A compiled engine's tag (ch. 15): its blocks have no session and no line.
@@ -415,7 +403,7 @@ impl Interp {
 
     /// The line `b` joins instead of running now (12.7).
     fn block_waits(&self, b: &EngineBlock) -> Option<Rc<str>> {
-        if !self.files[&b.unit_id.file].block_may_wait(b.unit_id) || self.line.loading == Some(b.unit_id) {
+        if !self.files[&b.unit_id.file].waiting.contains(&b.unit_id) || self.line.loading == Some(b.unit_id) {
             return None;
         }
         self.engine_key(&b.tag.text).filter(|key| !self.running(key))
@@ -494,18 +482,11 @@ impl Interp {
         // (15.1); compiled blocks take no args (4.4).
         if let Some(spec) = self.registry.canonical(&b.tag.text).filter(|s| s.kind == crate::engines::spec::EngineKind::Compiled) {
             let tag = crate::build::compiled_tag(&spec.id);
-            let _ = need;
             return self.run_compiled(b, tag, want_value);
         }
         let engine = self.block_engine(b)?;
-        let runs = engine.spec.kind == crate::engines::spec::EngineKind::Run;
-        if runs {
-            // 12.1 step 3, after the tag is resolved and before the args: a run engine has no
-            // namespace to export from or import into.
-            if let Some(flow) = self.run_directives(b, &engine.spec.id) {
-                return Err(flow);
-            }
-        }
+        // 12.1 step 3, after the tag is resolved and before the args.
+        self.run_directives(b, &engine.spec)?;
         let mut args = Vec::with_capacity(b.args.len());
         for (i, (name, expr)) in b.args.iter().enumerate() {
             let value = match &mut given {
@@ -514,7 +495,7 @@ impl Interp {
             };
             args.push((name.text.clone(), value, expr.span));
         }
-        if runs {
+        if engine.spec.kind == crate::engines::spec::EngineKind::Run {
             let value = self.run_engine_block(&engine, b, &args, want_value, at)?;
             return Ok((value, Vec::new()));
         }
@@ -627,18 +608,12 @@ impl Interp {
                     (self.registry.run_command(&engine), Vec::new())
                 } else {
                     let (file, text) = crate::adapters::for_session(&key).expect("a built-in language with an adapter");
-                    let mut adapter = match crate::adapters::materialize(file, text) {
-                        Ok(path) => path,
-                        Err(msg) => return Err(self.raise(flow("IOError", msg), at)),
-                    };
+                    let mut adapter = crate::adapters::materialize(file, text);
                     // Python starts from boot.py, which runs py.py's code from the cache (14.1).
                     if &*key == "py" {
-                        adapter = match crate::adapters::materialize("boot.py", &crate::adapters::py_boot()) {
-                            Ok(path) => path,
-                            Err(msg) => return Err(self.raise(flow("IOError", msg), at)),
-                        };
+                        adapter = adapter.and_then(|_| crate::adapters::materialize("boot.py", &crate::adapters::py_boot()));
                     }
-                    worker_command(&engine, &adapter)
+                    worker_command(&engine, &adapter.map_err(|msg| self.raise(flow("IOError", msg), at))?)
                 };
                 let timeouts = self.timeouts(&key);
                 match self.start_session(engine, &argv, &env, timeouts, at) {
@@ -668,7 +643,7 @@ impl Interp {
 
     /// `[lang.<key>] startup_timeout` (default 30 s) and `call_timeout` (default none); 0 is
     /// none (18.2).
-    fn timeouts(&self, key: &str) -> Timeouts {
+    pub(crate) fn timeouts(&self, key: &str) -> Timeouts {
         let limit = |secs: f64| Duration::try_from_secs_f64(secs).ok().filter(|d| !d.is_zero());
         // A custom engine's timeouts live in its spec (17.1): a `lang` statement's has no table.
         if let Some(c) = self.registry.canonical(key).and_then(|spec| spec.custom.clone()) {

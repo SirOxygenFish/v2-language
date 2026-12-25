@@ -106,7 +106,7 @@ impl Adapter {
     }
 
     /// A request: its frame sent with the next id, then frames read up to its reply. `out` frames
-    /// are collected; a `release` is noted; a worker `call` goes to `serve`.
+    /// are collected; a `release` is passed over; a worker `call` goes to `serve`.
     fn request(&mut self, mut frame: Value, serve: &mut dyn FnMut(&Value) -> Value) -> Result<Reply, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -128,7 +128,7 @@ impl Adapter {
                     }
                     reply.out.push((stream.to_string(), text.to_string()));
                 }
-                "release" => reply.released.extend(f["fn"].as_array().cloned().unwrap_or_default()),
+                "release" => {}
                 "call" => {
                     let answer = serve(&f);
                     reply.calls.push(f);
@@ -139,11 +139,7 @@ impl Adapter {
         }
     }
 
-    fn close_stdin(&mut self) {
-        self.stdin = None;
-    }
-
-    /// The exit status within `limit`, else `None` (the adapter is then killed).
+    /// The exit status within `limit`, else `None` (dropping the adapter then kills it).
     fn wait(&mut self, limit: Duration) -> Option<i32> {
         let end = std::time::Instant::now() + limit;
         while std::time::Instant::now() < end {
@@ -152,8 +148,6 @@ impl Adapter {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
         None
     }
 }
@@ -170,7 +164,6 @@ struct Reply {
     frame: Value,
     out: Vec<(String, String)>,
     calls: Vec<Value>,
-    released: Vec<Value>,
 }
 
 impl Reply {
@@ -495,7 +488,7 @@ fn short(v: &Value) -> String {
 fn eof(kit: &mut Kit, argv: &[String]) -> Result<(), String> {
     let mut a = Adapter::start(argv)?;
     let _ = a.lines.recv_timeout(WAIT);
-    a.close_stdin();
+    a.stdin = None;
     let status = a.wait(Duration::from_secs(5));
     kit.check("EOF on stdin: the adapter exits with 0", need(status == Some(0), || format!("status {status:?}")));
     Ok(())
@@ -503,19 +496,17 @@ fn eof(kit: &mut Kit, argv: &[String]) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(sep) = args.iter().position(|a| a == "--") else {
-        eprintln!("usage: vep_check KIT.json -- COMMAND [ARG ...]");
-        std::process::exit(100);
+    let (kit_file, argv) = match &args[..] {
+        [kit, sep, argv @ ..] if kit != "--" && sep == "--" && !argv.is_empty() => (kit, argv),
+        _ => {
+            eprintln!("usage: vep_check KIT.json -- COMMAND [ARG ...]");
+            std::process::exit(100);
+        }
     };
-    let (kit_file, argv) = (&args[..sep], &args[sep + 1..]);
-    if kit_file.len() != 1 || argv.is_empty() {
-        eprintln!("usage: vep_check KIT.json -- COMMAND [ARG ...]");
-        std::process::exit(100);
-    }
-    let snippets: Map<String, Value> = match std::fs::read_to_string(&kit_file[0]).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+    let snippets: Map<String, Value> = match std::fs::read_to_string(kit_file).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("vep_check: {}: {e}", kit_file[0]);
+            eprintln!("vep_check: {kit_file}: {e}");
             std::process::exit(100);
         }
     };

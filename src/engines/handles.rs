@@ -202,8 +202,11 @@ impl Interp {
     }
 
     /// The TypeError of any operation on a native pointer (16.6).
-    fn native_op<T>(&self, h: &HandleRef, at: Span) -> Option<Exec<T>> {
-        h.is_native().then(|| fail("TypeError", NATIVE_OPS).map_err(|f| self.raise(f, at)))
+    fn native_op(&self, h: &HandleRef, at: Span) -> Exec<()> {
+        if h.is_native() {
+            return self.fail_at("TypeError", NATIVE_OPS, at);
+        }
+        Ok(())
     }
 
     /// `h.name` (11.3).
@@ -211,9 +214,7 @@ impl Interp {
         if let Some(to) = &h.pointee {
             return self.typed(crate::ffi::mem::get_field(h, to, name), at);
         }
-        if let Some(r) = self.native_op(h, at) {
-            return r;
-        }
+        self.native_op(h, at)?;
         let what = format!("reading '{name}' of {}", h.text());
         self.handle_op(h, "getattr", vec![("name", json!(name).into())], &what, at)
     }
@@ -223,9 +224,7 @@ impl Interp {
         if let Some(to) = &h.pointee {
             return self.typed(crate::ffi::mem::set_field(h, to, name, v), at);
         }
-        if let Some(r) = self.native_op(h, at) {
-            return r;
-        }
+        self.native_op(h, at)?;
         let value = self.encode_for(h, v, "value", at)?;
         let what = format!("setting '{name}' of {}", h.text());
         self.handle_op(h, "setattr", vec![("name", json!(name).into()), ("value", value)], &what, at)?;
@@ -237,9 +236,7 @@ impl Interp {
         if let Some(to) = &h.pointee {
             return self.typed(crate::ffi::mem::get_item(h, to, k), at);
         }
-        if let Some(r) = self.native_op(h, at) {
-            return r;
-        }
+        self.native_op(h, at)?;
         let key = self.encode_for(h, k, "key", at)?;
         let what = format!("indexing {}", h.text());
         self.handle_op(h, "getitem", vec![("key", key)], &what, at)
@@ -250,9 +247,7 @@ impl Interp {
         if let Some(to) = &h.pointee {
             return self.typed(crate::ffi::mem::set_item(h, to, k, v), at);
         }
-        if let Some(r) = self.native_op(h, at) {
-            return r;
-        }
+        self.native_op(h, at)?;
         let key = self.encode_for(h, k, "key", at)?;
         let value = match self.encode_for(h, v, "value", at) {
             Ok(j) => j,
@@ -268,9 +263,7 @@ impl Interp {
 
     /// `len(h)` (11.3).
     pub fn handle_len(&mut self, h: &HandleRef, at: Span) -> Exec<i64> {
-        if let Some(r) = self.native_op(h, at) {
-            return r;
-        }
+        self.native_op(h, at)?;
         let what = format!("len() of {}", h.text());
         match self.handle_op(h, "len", Vec::new(), &what, at)? {
             Value::Int(n) => Ok(n),
@@ -302,9 +295,7 @@ impl Interp {
 
     /// `h(args)`, or `h.method(args)` in one round trip (9.5, 11.3).
     pub fn handle_call(&mut self, h: &HandleRef, method: Option<&str>, pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, at: Span) -> Exec<Value> {
-        if let Some(r) = self.native_op(h, at) {
-            return r;
-        }
+        self.native_op(h, at)?;
         let target = match method {
             Some(m) => json!({"h": h.id, "method": m}),
             None => json!({"h": h.id}),
@@ -355,21 +346,12 @@ impl Interp {
     /// `pairs`: the loop has two variables, so a Python object with an `items()` method gives
     /// keys and values (11.4).
     pub fn handle_iter(&mut self, h: &HandleRef, pairs: bool, at: Span) -> Exec<(Rc<HandleRef>, bool)> {
-        if let Some(r) = self.native_op(h, at) {
-            return r;
-        }
+        self.native_op(h, at)?;
         let what = format!("iterating {}", h.text());
         let fields = if pairs { vec![("pairs", json!(true).into())] } else { Vec::new() };
         // An async generator has no plain iterator: its language collects it (11.4).
         let reply = self.handle_op(h, "iter", fields, &what, at).map_err(|f| f.hint(async_iter_hint(h)))?;
-        let parts = match &reply {
-            Value::Dict(d) => {
-                let d = d.borrow();
-                (d.get("it").cloned(), d.get("mapping").cloned())
-            }
-            _ => (None, None),
-        };
-        match parts {
+        match two(&reply, "it", "mapping") {
             (Some(Value::Handle(it)), Some(Value::Bool(mapping))) => Ok((it, mapping)),
             _ => fail("ProtocolError", format!("language '{}' answered iter without an iterator handle", h.tag)).map_err(|f| self.raise(f, at)),
         }
@@ -379,18 +361,18 @@ impl Interp {
     pub fn handle_next(&mut self, it: &HandleRef, at: Span) -> Exec<(Vec<Value>, bool)> {
         let what = format!("iterating {}", it.text());
         let reply = self.handle_op(it, "next", vec![("n", json!(NEXT_BATCH).into())], &what, at)?;
-        let parts = match &reply {
-            Value::Dict(d) => {
-                let d = d.borrow();
-                (d.get("items").cloned(), d.get("done").cloned())
-            }
-            _ => (None, None),
-        };
-        match parts {
+        match two(&reply, "items", "done") {
             (Some(Value::List(items)), Some(Value::Bool(done))) => Ok((items.borrow().clone(), done)),
             _ => fail("ProtocolError", format!("language '{}' answered next without items", it.tag)).map_err(|f| self.raise(f, at)),
         }
     }
+}
+
+/// Two members of an `iter` or `next` reply (11.4).
+fn two(reply: &Value, a: &str, b: &str) -> (Option<Value>, Option<Value>) {
+    let Value::Dict(d) = reply else { return (None, None) };
+    let d = d.borrow();
+    (d.get(a).cloned(), d.get(b).cloned())
 }
 
 /// What to write for `for x in h` over an async generator, which `for` can't step through.

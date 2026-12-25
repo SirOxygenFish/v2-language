@@ -313,7 +313,7 @@ A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl
 
 ### 7.7 Version probes and the probe cache
 
-A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 10 s, or a longer `startup_timeout`. Only usable results are cached, in `~/.v2/cache/toolchains.json` (`{"format": 1, "entries"}`), keyed by sha256 of argv, path, size, mtime and a spec hash (for a venv's python also its `pyvenv.cfg` and the Python that names); rustup's proxy, which picks a toolchain by folder, is never cached; doctor re-probes.
+A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 10 s, or a longer `startup_timeout`. Only usable results are cached, in `~/.v2/cache/toolchains.json` (`{"format": 1, "entries"}`), keyed by sha256 of argv, path, size, mtime, V2's version and the engine's spec (for a venv's python also its `pyvenv.cfg` and the Python that names); rustup's proxy, which picks a toolchain by folder, is never cached; doctor re-probes.
 
 ### 7.8 LangNotFoundError messages
 
@@ -327,11 +327,11 @@ A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 1
 
 ### 8.1 Session
 
-`Session` (`Interp.sessions`, indexed by `SessionId`, never removed): state, child, protocol reader (`process::UntilExit`) and writer, `hello` and caps, the pending stack (innermost last), release queue, callable table, timeouts, sent errors (9.6). `State`: `Handshaking | Ready | Busy(n) | Closing | Closed | Dead(reason)`; reasons `SpawnFailed`, `StartupTimeout`, `CallTimeout`, `Protocol`, `Exited`.
+`Session` (`Interp.sessions`, indexed by `SessionId`, never removed): state, child, protocol reader (`process::UntilExit`) and writer, `hello` and caps, the pending stack (innermost last), release queue, callable table, timeouts, sent errors (9.6). `State`: `Handshaking | Ready | Closing | Closed | Dead(reason)`; reasons `SpawnFailed`, `StartupTimeout`, `CallTimeout`, `Protocol`, `Exited`.
 
 ### 8.2 State machine
 
-First need spawns (never `has_lang`); the `init` reply makes it Ready; requests nest as Busy(n); EOF, exit, timeout or a protocol error make it Dead; program exit, Closing then Closed. Dead is final: every use raises `LangCrashError: language 'py' is not running (stopped earlier: <why>); languages are not restarted`, and SpawnFailed re-raises its `LangNotFoundError`. Its releases are dropped; its blocks stay `Loaded`.
+First need spawns (never `has_lang`); the `init` reply makes it Ready; requests nest on the pending stack; EOF, exit, timeout or a protocol error make it Dead; program exit, Closing then Closed. Dead is final: every use raises `LangCrashError: language 'py' is not running (stopped earlier: <why>); languages are not restarted`, and SpawnFailed re-raises its `LangNotFoundError`. Its releases are dropped; its blocks stay `Loaded`.
 
 ### 8.3 Spawning and child processes
 

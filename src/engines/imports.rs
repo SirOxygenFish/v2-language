@@ -9,14 +9,14 @@ use std::rc::Rc;
 use serde_json::{json, Value as Json};
 
 use super::session::SessionId;
-use super::units::{wire_unit, Export, UnitState, Waiting};
+use super::units::{block_name, wire_unit, Export, UnitState, Waiting};
 use crate::runtime::env::{chain, declare, own, scope_declares, Env};
 use crate::runtime::error::{did_you_mean, fail, flow, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::{Callable, Func, Value};
 use crate::syntax::scan::canonical_tag;
 use crate::syntax::ast::*;
-use crate::syntax::span::{absolute_clean, FileId, Span};
+use crate::syntax::span::{absolute_clean, FileId, SourceMap, Span};
 
 /// The blocks a waiting `@import`'s statement saw, for what it finds later (12.7).
 type Seen<'a> = Option<&'a [UnitId]>;
@@ -32,7 +32,7 @@ pub struct FileScope {
     /// (`let`, `const`, …), for a use before that line (5.9).
     top: HashMap<Rc<str>, (Span, &'static str)>,
     /// The definition blocks that may wait for their language (12.7).
-    waiting: HashSet<UnitId>,
+    pub(super) waiting: HashSet<UnitId>,
     /// The blocks that are statements of the file itself, not inside an `if`, a loop or a function.
     top_blocks: HashSet<UnitId>,
     /// The `@import` statements that may, by span start (13.4).
@@ -119,35 +119,26 @@ impl FileScope {
     }
 
     /// A NameError's hint (5.9): a block of the file exports `name`, or `name` is a block's label,
-    /// so the `@import` that would bring it in is missing. `block_name` says which block.
-    pub(crate) fn import_hint(&self, name: &str, block_name: &dyn Fn(&EngineBlock) -> String) -> Option<String> {
+    /// so the `@import` that would bring it in is missing.
+    pub(crate) fn import_hint(&self, name: &str, sm: &SourceMap) -> Option<String> {
         let bodies = &self.bodies;
         let exporter = bodies.iter().find(|b| b.directives.exports.as_ref().is_some_and(|x| x.items.iter().any(|i| &*i.text == name)));
-        if let Some(b) = exporter {
-            let from = match &b.label {
-                Some(l) => l.text.to_string(),
-                None => format!("@{}", canonical_tag(&b.tag.text)),
-            };
-            return Some(format!("{} exports it: add import {{ {name} }} from {from}", block_name(b)));
-        }
-        if bodies.iter().any(|b| b.label.as_ref().is_some_and(|l| &*l.text == name)) {
+        if exporter.is_none() && bodies.iter().any(|b| b.label.as_ref().is_some_and(|l| &*l.text == name)) {
             return Some(format!("it is a block's label: bring the block's names in with import {{ … }} from {name}"));
         }
         // `@py { def double(x): ... }`, then `double(4)`: defined at a block's top level, so V2
         // can have it once the block exports it.
-        let b = bodies.iter().find(|b| defines(b, name))?;
+        let b = exporter.or_else(|| bodies.iter().find(|b| defines(b, name)))?;
         let from = match &b.label {
             Some(l) => l.text.to_string(),
             None => format!("@{}", canonical_tag(&b.tag.text)),
         };
-        Some(match b.directives.exports.as_ref().filter(|x| x.star.is_some() && !name.starts_with('_')) {
-            Some(_) => format!("{} exports it: add import {{ {name} }} from {from}", block_name(b)),
-            None => format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then import {{ {name} }} from {from}", block_name(b)),
+        let star = b.directives.exports.as_ref().is_some_and(|x| x.star.is_some() && !name.starts_with('_'));
+        Some(if exporter.is_some() || star {
+            format!("{} exports it: add import {{ {name} }} from {from}", block_name(sm, b))
+        } else {
+            format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then import {{ {name} }} from {from}", block_name(sm, b))
         })
-    }
-
-    pub(crate) fn block_may_wait(&self, id: UnitId) -> bool {
-        self.waiting.contains(&id)
     }
 }
 
@@ -216,75 +207,28 @@ fn nested(body: &Body, what: &str, out: &mut Walk) {
 }
 
 fn stmt(s: &Stmt, out: &mut Walk) {
-    match &s.kind {
-        StmtKind::Let(_, Some(e)) | StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Return(Some(e)) => expr(e, out),
-        StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| expr(e, out)),
-        StmtKind::Let(_, None)
-        | StmtKind::Import { .. }
-        | StmtKind::Return(None)
-        | StmtKind::Break
-        | StmtKind::Continue
-        | StmtKind::EngineImport(_)
-        | StmtKind::Extern(_) => {}
-        StmtKind::Assign { target, value, .. } => {
-            match target {
-                Target::Name(n, _) => out.other_use(&n.text),
-                Target::Member(o, _) => expr(o, out),
-                Target::Index(o, i, _) => {
-                    expr(o, out);
-                    expr(i, out);
-                }
-            }
-            expr(value, out);
-        }
-        StmtKind::If { arms, else_ } => {
-            for (cond, body) in arms {
-                expr(cond, out);
-                nested(body, "if", out);
-            }
-            if let Some(b) = else_ {
-                nested(b, "if", out);
-            }
-        }
-        StmtKind::While { cond, body } => {
-            expr(cond, out);
-            nested(body, "while loop", out);
-        }
-        StmtKind::For { iter, body, .. } => {
-            match iter {
-                ForIter::Value(e) => expr(e, out),
-                ForIter::Range(a, b) => {
-                    expr(a, out);
-                    expr(b, out);
-                }
-            }
-            nested(body, "for loop", out);
-        }
-        StmtKind::Try { body, catch, finally } => {
-            nested(body, "try", out);
-            if let Some((_, b)) = catch {
-                nested(b, "try", out);
-            }
-            if let Some(b) = finally {
-                nested(b, "try", out);
-            }
-        }
-        StmtKind::Func(f) => func(f, out),
-        StmtKind::Block(b) => block(b, out),
+    let what = match &s.kind {
+        StmtKind::Func(f) => return func(f, out),
+        StmtKind::Block(b) => return block(b, out),
+        StmtKind::If { .. } => "if",
+        StmtKind::While { .. } => "while loop",
+        StmtKind::For { .. } => "for loop",
+        // Of the others only `try` has bodies.
+        _ => "try",
+    };
+    if let StmtKind::Assign { target: Target::Name(n, _), .. } = &s.kind {
+        out.other_use(&n.text);
     }
+    s.parts(&mut |p| match p {
+        Part::Expr(e) => expr(e, out),
+        Part::Body(b) => nested(b, what, out),
+    });
 }
 
 fn func(f: &FuncDecl, out: &mut Walk) {
-    for (_, d) in &f.params {
-        if let Some(d) = d {
-            expr(d, out);
-        }
-    }
+    f.params.iter().filter_map(|(_, d)| d.as_ref()).for_each(|d| expr(d, out));
     match &f.body {
-        FuncBody::Block(b) => match &f.name {
-            Some(n) => nested(b, &format!("function {}", n.text), out),
-            None => nested(b, "function", out),
-        },
+        FuncBody::Block(b) => nested(b, &f.name.as_ref().map_or_else(|| "function".to_string(), |n| format!("function {}", n.text)), out),
         FuncBody::Expr(e) => expr(e, out),
     }
 }
@@ -305,28 +249,17 @@ fn block(b: &Rc<EngineBlock>, out: &mut Walk) {
 fn expr(e: &Expr, out: &mut Walk) {
     match &e.kind {
         ExprKind::Name(n, _) => out.other_use(n),
-        ExprKind::Member { obj, optional, .. } => match &obj.kind {
-            ExprKind::Name(n, _) if !optional => {
-                out.not_called.insert(n.clone());
-            }
-            _ => expr(obj, out),
-        },
-        ExprKind::Call { callee, args, .. } => {
-            match &callee.kind {
-                ExprKind::Name(n, _) => {
-                    out.not_member.insert(n.clone());
-                }
-                _ => expr(callee, out),
-            }
-            for a in args {
-                match a {
-                    Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => expr(x, out),
-                }
-            }
-        }
         ExprKind::Func(f) => func(f, out),
         ExprKind::Block(b) => block(b, out),
-        _ => e.children(|x| expr(x, out)),
+        kind => e.children(|x| match (kind, &x.kind) {
+            (ExprKind::Member { optional: false, .. }, ExprKind::Name(n, _)) => {
+                out.not_called.insert(n.clone());
+            }
+            (ExprKind::Call { callee, .. }, ExprKind::Name(n, _)) if std::ptr::eq(&**callee, x) => {
+                out.not_member.insert(n.clone());
+            }
+            _ => expr(x, out),
+        }),
     }
 }
 
@@ -387,13 +320,10 @@ fn constant_error(name: &str) -> Flow {
     import_error(format!("'{name}' is a constant — pass it in as a block arg"))
 }
 
-/// `a`, `a and b`, `a, b and c` (13.3's lists of blocks and advice).
+/// `a and b`, `a, b and c` (13.3's lists of blocks and advice).
 fn join(items: &[String], last: &str) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [init @ .., end] => format!("{} {last} {end}", init.join(", ")),
-    }
+    let (end, init) = items.split_last().expect("two blocks at least");
+    format!("{} {last} {end}", init.join(", "))
 }
 
 fn find<'e>(exports: &'e [Export], name: &str) -> Option<&'e Export> {
@@ -403,8 +333,6 @@ fn find<'e>(exports: &'e [Export], name: &str) -> Option<&'e Export> {
 /// The import list's (name, local name, span).
 type Item = (Rc<str>, Rc<str>, Span);
 
-/// A package that isn't installed (Python's `No module named 'x'`, Node's `Cannot find module
-/// 'x'`): the hint says how to install it (7). V2 installs nothing itself.
 /// `'chunk' is not exported by 'js."lodash/chunk"'`: and when the name is the package's own last
 /// part, the form for a module that is one function (`module.exports = function`) (13.5).
 fn not_exported(name: &str, text: &str, names: &[Rc<str>]) -> String {
@@ -539,9 +467,7 @@ fn pip_for(engine: &crate::engines::resolve::ResolvedEngine, active: Option<Path
 /// The conda environment a python is in (an activated one found on PATH): its prefix, which
 /// holds `conda-meta`, above `bin/python`.
 fn conda_prefix(python: &Path) -> Option<PathBuf> {
-    let dir = python.parent()?;
-    let prefix = dir.parent()?;
-    prefix.join("conda-meta").is_dir().then(|| prefix.to_path_buf())
+    python.parent()?.parent().filter(|p| p.join("conda-meta").is_dir()).map(Path::to_path_buf)
 }
 
 /// After "install it for the Python V2 uses": a command that works for `argv`, the Python V2 was
@@ -596,10 +522,8 @@ fn pypi_name(name: &str) -> &str {
 /// without pip. That package, then the venv made again. `run`: its python, as pasted.
 fn no_ensurepip_line(venv: &Path, run: &str, name: &str) -> String {
     let dir = crate::cli::shell_word(&venv.display().to_string());
-    let first = {
-        let sudo = crate::engines::spec::this_linux().1;
-        format!(" (on Debian and Ubuntu: {}): then ", crate::engines::spec::package_line(crate::engines::spec::Family::Apt, sudo, "python3-venv", "python3", false))
-    };
+    let sudo = crate::engines::spec::this_linux().1;
+    let first = format!(" (on Debian and Ubuntu: {}): then ", crate::engines::spec::package_line(crate::engines::spec::Family::Apt, sudo, "python3-venv", "python3", false));
     // With the Python it was made from, else python3 when PATH has it (7.6).
     let maker = crate::engines::resolve::venv_maker(Some(venv), &crate::engines::resolve::Lookup::from_env());
     let make = crate::engines::resolve::with_maker(maker, ", ", &format!("--clear {dir}"));
@@ -1171,7 +1095,6 @@ fn named_items(items: &[ImportItem]) -> Vec<Item> {
 }
 
 impl Interp {
-    /// The selector as written, for messages (13.1).
     /// Where a selector is written: the caret for its own errors (2.2).
     pub(crate) fn selector_span(&self, sel: &Selector) -> Span {
         match sel {
@@ -1258,22 +1181,6 @@ impl Interp {
         None
     }
 
-    /// `print(summe)` after the loop whose body declared `summe` (5.9): `FileScope::declared_inside`.
-    pub(crate) fn declared_inside(&self, file: FileId, name: &str, at: Span) -> Option<String> {
-        self.files.get(&file)?.declared_inside(name, at)
-    }
-
-    /// The file's top-level names with their line and how they are declared, for a
-    /// did-you-mean that includes the ones further on (5.9).
-    pub(crate) fn top_names(&self, file: FileId) -> Vec<(Rc<str>, u32, &'static str)> {
-        self.files.get(&file).map_or_else(Vec::new, FileScope::top_names)
-    }
-
-    /// A NameError's hint about blocks (5.9): `FileScope::import_hint`.
-    pub(crate) fn import_hint(&self, file: FileId, name: &str) -> Option<String> {
-        self.files.get(&file)?.import_hint(name, &|b| self.block_name(b))
-    }
-
     /// 13.3: what follows already fails for `name` whatever loads now: its provider is neither
     /// loaded nor waiting (not reached, failed, loading), and no waiting `*` block could take
     /// its place. Nothing starts for that error.
@@ -1288,15 +1195,10 @@ impl Interp {
         (!star_waits).then_some(b)
     }
 
+    /// The selector as written, for messages (13.1).
     fn selector_text(&self, sel: &Selector) -> String {
-        let (first, last) = match sel {
-            Selector::Union { tag } => (tag.span, tag.span),
-            Selector::Exact { tag, label } => (tag.span, label.span),
-            Selector::Label { label } => (label.span, label.span),
-            Selector::Module { lang, path } => (lang.span, path.last().map_or(lang.span, |p| p.span)),
-            Selector::V2 { span } => (*span, *span),
-        };
-        self.sm.file(first.file).text[first.lo as usize..last.hi as usize].to_string()
+        let at = self.selector_span(sel);
+        self.sm.file(at.file).text[at.lo as usize..at.hi as usize].to_string()
     }
 
     /// The session key of a tag (`ts` runs on `js`), or `None` for an unknown tag (13.1).
@@ -1420,13 +1322,7 @@ impl Interp {
             })
             .collect();
         let advice = if hits.iter().all(|b| b.label.is_some()) {
-            let picks: Vec<String> = hits
-                .iter()
-                .map(|b| {
-                    let tag = self.registry.canonical(&b.tag.text).map_or_else(|| b.tag.text.clone(), |s| s.id.clone());
-                    format!("@{tag}.{}", b.label.as_ref().map_or("", |l| &l.text))
-                })
-                .collect();
+            let picks: Vec<String> = hits.iter().map(|b| format!("@{}.{}", canonical_tag(&b.tag.text), b.label.as_ref().map_or("", |l| &l.text))).collect();
             format!("use {}", join(&picks, "or"))
         } else {
             "label the blocks to choose one".into()
@@ -1753,10 +1649,8 @@ impl Interp {
     fn not_exported_error(&self, file: FileId, name: &str, sel: &Selector, have: &Have) -> Flow {
         let text = self.selector_text(sel);
         let dir = self.sm.folder(file);
-        let module = match sel {
-            Selector::Module { path, .. } => path.iter().map(|n| &*n.text).collect::<Vec<_>>().join("."),
-            _ => String::new(),
-        };
+        let Selector::Module { path, .. } = sel else { unreachable!("a module selector") };
+        let module = path.iter().map(|n| &*n.text).collect::<Vec<_>>().join(".");
         let worker = || have.hint.as_ref().filter(|_| did_you_mean(name, have.names.iter().map(|n| &**n)).is_none()).map(|h| h.to_string());
         let hint = shadowed_hint(&text, &dir).or_else(|| ts_type_hint(name, &module, &dir)).or_else(worker);
         import_error(not_exported(name, &text, &have.names)).hint(hint)
@@ -1859,11 +1753,10 @@ impl Interp {
                         }
                         // A name only a not yet loaded `*` block might provide gets a route (13.7).
                         let known = self.loaded(&hit).is_some() || self.provides(&hit, &name, None);
+                        let r = self.route(b.unit_id, i, &name, pending(&name));
                         if known && self.engine_key(&hit.tag.text).as_deref() == Some(key) {
-                            let r = self.route(b.unit_id, i, &name, pending(&name));
                             entries.push(json!({"as": &*alias, "unit": wire_unit(hit.unit_id), "name": &*name, "route": r}));
                         } else {
-                            let r = self.route(b.unit_id, i, &name, pending(&name));
                             entries.push(json!({"as": &*alias, "route": r}));
                         }
                     }
@@ -1873,13 +1766,9 @@ impl Interp {
         Ok(entries)
     }
 
-    /// A worker's `call {"route": n}` (13.6), or a call of a route stub passed back to V2.
-    /// `js`: the caller is JavaScript, whose extra arguments a V2 function ignores (DOCS 8.2).
-    pub(crate) fn call_route(&mut self, n: usize, mut pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, at: Span, js: bool) -> Exec<Value> {
+    /// A call of a route stub passed back to V2, or of a built program's route (13.6).
+    pub(crate) fn call_route(&mut self, n: usize, pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, at: Span) -> Exec<Value> {
         let f = self.route_target(n, at)?;
-        if js {
-            crate::engines::session::drop_js_extras(&f, &mut pos);
-        }
         self.call_value(&f, pos, named, at)
     }
 
@@ -1913,16 +1802,6 @@ impl Interp {
             }
         };
         Ok(f)
-    }
-
-    /// What route `n` calls now, if it is settled (a target, or a V2 function's current value),
-    /// without resolving it: for the hint of a call that failed (session.rs `fewer_args_hint`).
-    pub(crate) fn route_value(&self, n: usize) -> Option<Value> {
-        match self.routes.get(n)? {
-            Route::Target(f) => Some(f.clone()),
-            Route::V2 { file, name } => self.top_value(*file, name).map(|(v, _)| v),
-            Route::Pending { .. } => None,
-        }
     }
 
     /// A `Pending` route's target, found now (13.6); not loaded yet and constants give 13.7's
@@ -2044,10 +1923,10 @@ mod tests {
         std::fs::write(d.join("comp.jsx"), "").unwrap();
         std::fs::write(d.join("view.tsx"), "").unwrap();
         assert_eq!(
-            missing_package_hint("Cannot find module 'comp.jsx'", &site_at(&d), None).as_deref(),
+            missing_package_hint("Cannot find module 'comp.jsx'", &site(&d), None).as_deref(),
             Some("your own comp.jsx is imported by its path from the .v2 file's folder: import { … } from js.\"./comp.jsx\" (js.\"comp.jsx\", without ./, names an npm package)")
         );
-        assert!(missing_package_hint("Cannot find module 'view.tsx'", &site_at(&d), None).unwrap().contains("from ts.\"./view.tsx\""));
+        assert!(missing_package_hint("Cannot find module 'view.tsx'", &site(&d), None).unwrap().contains("from ts.\"./view.tsx\""));
         assert_eq!(hint("Cannot find module 'helpers'", &js), own);
         // What was written: `js."helpers.js"`, quoted.
         assert_eq!(hint("Cannot find module 'helpers.js'", &js), own.replace("js.helpers,", "js.\"helpers.js\","));
@@ -2274,7 +2153,6 @@ mod tests {
         // No version in pyvenv.cfg: the python3.X folders there.
         std::fs::write(venv.join("pyvenv.cfg"), format!("home = {}\n", home.display())).unwrap();
         assert_eq!(hint(), remake);
-    
         // Its Python has ensurepip: that first.
         std::fs::create_dir_all(stdlib.join("ensurepip")).unwrap();
         let ensurepip = format!("{head}, whose venv has no pip: {p} -m ensurepip, then {p} -m pip install tabulate");
@@ -2293,8 +2171,7 @@ mod tests {
         let sp = venv.join("lib").join("python3.12").join("site-packages");
         std::fs::create_dir_all(sp.join("tabulate-0.9.0.dist-info")).unwrap();
         std::fs::write(sp.join("tabulate.py"), "").unwrap();
-        let unset = "unset V2_LANG_PY";
-        let note = format!("V2_LANG_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, {unset}", venv.display());
+        let note = format!("V2_LANG_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, unset V2_LANG_PY", venv.display());
         let unused = (venv.clone(), note.clone());
         let pip = "if 'tabulate' isn't misspelled, install it for the Python V2 uses: C:\\py\\python.exe -m pip install tabulate".to_string();
         let message = "No module named 'tabulate'";
@@ -2426,18 +2303,13 @@ mod tests {
         assert_eq!(ts_import_hint("The requested module './x.js' does not provide an export named 'y'"), None);
     }
 
-    /// A Site for a .v2 file in `dir`, outside any project (the merge of round 18's js and py work).
-    fn site_at(dir: &Path) -> Site<'_> {
-        Site { dir, file: "x.v2", root: dir, toml: false }
-    }
-
     #[test]
     fn a_yarn_plug_n_play_project_is_named_in_the_hint() {
         // Round 18: Yarn's PnP keeps packages out of node_modules, so `npm install` isn't the fix.
         let d = temp("pnp");
         std::fs::write(d.join("package.json"), "{}").unwrap();
         std::fs::create_dir_all(d.join("sub")).unwrap();
-        let npm = missing_package_hint("Cannot find module 'lodash'", &site_at(&d.join("sub")), None).unwrap();
+        let npm = missing_package_hint("Cannot find module 'lodash'", &site(&d.join("sub")), None).unwrap();
         assert!(npm.starts_with("if 'lodash' isn't misspelled, install it with npm install lodash"), "{npm}");
         std::fs::write(d.join(".pnp.cjs"), "").unwrap();
         let want = format!(
@@ -2445,12 +2317,12 @@ mod tests {
             d.join(".pnp.cjs").display()
         );
         for dir in [d.clone(), d.join("sub")] {
-            assert_eq!(missing_package_hint("Cannot find module 'lodash'", &site_at(&dir), None).as_deref(), Some(&*want));
+            assert_eq!(missing_package_hint("Cannot find module 'lodash'", &site(&dir), None).as_deref(), Some(&*want));
         }
         // A file of the script's own still gets its hint, and a local path its own.
         std::fs::write(d.join("helpers.js"), "").unwrap();
-        assert!(missing_package_hint("Cannot find module 'helpers'", &site_at(&d), None).unwrap().starts_with("your own helpers.js"));
-        assert_eq!(missing_package_hint("Cannot find module './x.js'", &site_at(&d), None).as_deref(), Some("a local file is found from the .v2 file's folder: check the path"));
+        assert!(missing_package_hint("Cannot find module 'helpers'", &site(&d), None).unwrap().starts_with("your own helpers.js"));
+        assert_eq!(missing_package_hint("Cannot find module './x.js'", &site(&d), None).as_deref(), Some("a local file is found from the .v2 file's folder: check the path"));
     }
 
     #[test]
@@ -2461,7 +2333,7 @@ mod tests {
         let d = temp("own-folders");
         std::fs::create_dir_all(d.join("lib")).unwrap();
         std::fs::write(d.join("lib").join("math.ts"), "").unwrap();
-        let import = |spec: &str| missing_package_hint(&format!("Cannot find module '{spec}'"), &site_at(&d), None).unwrap();
+        let import = |spec: &str| missing_package_hint(&format!("Cannot find module '{spec}'"), &site(&d), None).unwrap();
         assert_eq!(import("lib/math"), "your own lib/math.ts is imported by its path from the .v2 file's folder: import { … } from ts.\"./lib/math.ts\" (js.\"lib/math\", without ./, names an npm package)");
         assert_eq!(import("lib/math.ts"), "your own lib/math.ts is imported by its path from the .v2 file's folder: import { … } from ts.\"./lib/math.ts\" (js.\"lib/math.ts\", without ./, names an npm package)");
         assert_eq!(import("lib/mathh"), "lib is a folder of your own, whose files are imported by their paths from the .v2 file's folder, as in js.\"./lib/mathh\" (js.\"lib/mathh\", without ./, names an npm package)");
@@ -2557,7 +2429,7 @@ mod tests {
         assert_eq!(keys, ["@lib/*", "~/*", "utils", "*"]);
         let hint = |key: &str| format!("\"{key}\" is a \"paths\" alias in {}, and Node doesn't read tsconfig paths: import by a relative path, or use package.json \"imports\" (#alias)", base.display());
         // The .v2 file's own @import, which names the whole specifier.
-        let missing = |spec: &str| missing_package_hint(&format!("Cannot find module '{spec}'"), &site_at(&d.join("src")), None).unwrap();
+        let missing = |spec: &str| missing_package_hint(&format!("Cannot find module '{spec}'"), &site(&d.join("src")), None).unwrap();
         assert_eq!(missing("@lib/math"), hint("@lib/*"));
         assert_eq!(missing("~/x/y"), hint("~/*"));
         assert_eq!(missing("utils"), hint("utils"));
