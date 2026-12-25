@@ -888,13 +888,17 @@ impl Interp {
             Some(c) => vec![c.program.clone()],
             None => program.to_vec(),
         };
-        // C++'s own headers are named as programs are, <string> say: the .v2 folder (V2's `-I`, the first) without those in it.
-        let view = tmp.join("include");
+        // C++'s own headers are named as programs are, <string> say: for those in `<>`, the .v2 folder (V2's `-I`, the
+        // first) without the programs in it. One in quotes is the user's: `"../x.h"` starts at the folder itself.
+        // (No `#include` begins with this name, which stands beside the unit and so is found before all others.)
+        let view = tmp.join(".v2-links");
         let dir = tail.iter().find_map(|a| a.strip_prefix("-I")).filter(|d| lang == Lang::Cpp && links_to_all_but_programs(Path::new(d), &view));
-        argv.extend(tail.iter().map(|a| match dir {
-            Some(d) if a.strip_prefix("-I") == Some(d) => OsString::from(format!("-I{}", view.display())),
-            _ => OsString::from(a.replace("{src}", gen.file).replace("{out}", name).replace("{pkg}", &pkg)),
-        }));
+        for a in tail {
+            match dir {
+                Some(d) if a.strip_prefix("-I") == Some(d) => argv.extend(["-iquote".into(), d.into(), OsString::from(format!("-I{}", view.display()))]),
+                _ => argv.push(a.replace("{src}", gen.file).replace("{out}", name).replace("{pkg}", &pkg).into()),
+            }
+        }
         // Diagnostics in English, whatever the user's locale (15.7).
         let mut env = vec![(OsString::from("LC_ALL"), OsString::from("C"))];
         let target = root.join("cargo");

@@ -7354,19 +7354,27 @@ fn c_blocks_find_files_next_to_the_script_and_the_v2_toml() {
 #[test]
 fn a_program_beside_a_cpp_block_isnt_taken_for_a_header() {
     needs!("cpp");
-    let src = "@cpp {\n    #include <string>\n    #include <by_name.h>\n    #include \"by_path.h\"\n    int size(const std::string& s) { return s.size() + HUNDRED + TEN; }\n    @export { size }\n}\n\
-               import { size } from @cpp\ntry { print(size(\"abc\")) } catch e { print(e.data[\"output\"]) }\n";
-    let home = TempHome::new();
-    std::fs::copy("/bin/true", home.0.join("string")).unwrap();
-    std::fs::create_dir(home.0.join("sub")).unwrap();
-    for (name, text) in [("a.v2", src), ("by_name.h", "#define HUNDRED 100\n"), ("by_path.h", "#include \"sub/ten.h\"\n"), ("sub/ten.h", "#define TEN 10\n")] {
-        std::fs::write(home.0.join(name), text).unwrap();
-    }
-    let (code, stdout, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "113\n"), "{stderr}");
-    std::fs::write(home.0.join("by_path.h"), "#error no good\n").unwrap();
-    let (_, stdout, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
-    assert!(stdout.contains(&format!("{}/by_path.h:1:2: error: #error no good\n", home.0.display())), "{stdout}{stderr}");
+    let src = "@cpp {\n    #include <string>\n    #include <by_name.h>\n    #include \"by_path.h\"\n    #include \"include/one.h\"\n    #include \"../common/far.h\"\n    \
+               int size(const std::string& s) { return s.size() + HUNDRED + TEN + ONE + FAR; }\n    const char* where() { return HERE; }\n    @export { size, where }\n}\n\
+               import { size, where } from @cpp\ntry { print(size(\"abc\"), where()) } catch e { print(e.data[\"output\"]) }\n";
+    // `include/one.h` isn't the one beside the script, and what lies above the folder is found from it, not from V2's.
+    let files = [
+        ("p/a.v2", src),
+        ("p/by_name.h", "#define HUNDRED 100\n"),
+        ("p/by_path.h", "#include \"sub/ten.h\"\n#include \"../common/far.h\"\ninline const char* here() { return __FILE__; }\n#define HERE here()\n"),
+        ("p/sub/ten.h", "#include \"../by_name.h\"\n#define TEN 10\n"),
+        ("p/one.h", "#define ONE 9\n"),
+        ("p/include/one.h", "#define ONE 1\n"),
+        ("common/far.h", "#pragma once\n#define FAR 1000\n"),
+    ];
+    let home = home_with(&files);
+    let p = home.0.join("p");
+    std::fs::copy("/bin/true", p.join("string")).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["p/a.v2"], &[]);
+    assert_eq!((code, stdout), (Some(0), format!("1114 {}/by_path.h\n", p.display())), "{stderr}");
+    std::fs::write(p.join("by_path.h"), "#error no good\n").unwrap();
+    let (_, stdout, stderr) = run_in_home(&home.0, &["p/a.v2"], &[]);
+    assert!(stdout.contains(&format!("{}/by_path.h:1:2: error: #error no good\n", p.display())), "{stdout}{stderr}");
 }
 
 #[test]
