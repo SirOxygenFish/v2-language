@@ -161,6 +161,7 @@ struct Loop {
     continues: Vec<usize>,
 }
 
+#[derive(Default)]
 struct Compiler {
     /// The function scope's registers (none for a loop region).
     fn_len: u16,
@@ -239,30 +240,8 @@ impl Compiler {
         if nlocals > 30_000 {
             return Err(Why::Unsupported("too many locals"));
         }
-        Ok(Compiler {
-            fn_len,
-            region: false,
-            framed: false,
-            in_frame: Vec::new(),
-            ops: Vec::new(),
-            sites: Vec::new(),
-            plans: Vec::new(),
-            plan_ids: HashMap::new(),
-            consts: Vec::new(),
-            keys: Vec::new(),
-            shapes: Vec::new(),
-            handlers: Vec::new(),
-            scopes: Vec::new(),
-            open: Vec::new(),
-            live: Vec::new(),
-            loops: Vec::new(),
-            next_local: 0,
-            nlocals: nlocals as u16,
-            next_temp: nlocals as u16,
-            max_temp: nlocals as u16,
-            label: 0,
-            loops_seen: false,
-        })
+        let nlocals = nlocals as u16;
+        Ok(Compiler { fn_len, nlocals, next_temp: nlocals, max_temp: nlocals, ..Compiler::default() })
     }
 
     fn add_scope(&mut self, layout: &Layout) -> Result<u16, Why> {
@@ -496,16 +475,16 @@ impl Compiler {
         }
     }
 
-    /// A literal's items evaluated into the registers from `first` on. (An error drops those so far as the walker's
-    /// vector or map drops them: in order.)
-    fn items<'e>(&mut self, first: u16, items: impl Iterator<Item = &'e Expr>) -> Result<(), Why> {
+    /// A literal's items or a call's arguments evaluated into the registers from `first` on, counted in `live`. (An
+    /// error drops a literal's so far as the walker's vector or map drops them: in order.)
+    fn items<'e>(&mut self, first: u16, live: Live, items: impl Iterator<Item = &'e Expr>) -> Result<(), Why> {
         self.next_temp = first;
-        self.live.push(Live::Items { first, n: 0 });
+        self.live.push(live);
         for (i, x) in items.enumerate() {
             let t = self.value(x)?;
             debug_assert_eq!(t, first + i as u16);
             self.pop_live();
-            if let Some(Live::Items { n, .. }) = self.live.last_mut() {
+            if let Some(Live::Items { n, .. } | Live::Field { n, .. } | Live::Method { n, .. } | Live::CallNamed { n, .. } | Live::Call { n, .. }) = self.live.last_mut() {
                 *n += 1;
             }
         }
@@ -556,20 +535,8 @@ impl Compiler {
             ExprKind::Int(n) => {
                 self.emit(Op::Int { dst, v: *n });
             }
-            ExprKind::Null => {
-                let k = self.konst(Value::Null);
-                self.emit(Op::Lit { dst, k });
-            }
-            ExprKind::Bool(b) => {
-                let k = self.konst(Value::Bool(*b));
-                self.emit(Op::Lit { dst, k });
-            }
-            ExprKind::Float(x) => {
-                let k = self.konst(Value::Float(*x));
-                self.emit(Op::Lit { dst, k });
-            }
-            ExprKind::Str(s) => {
-                let k = self.konst(Value::Str(s.clone().into()));
+            ExprKind::Null | ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_) => {
+                let k = self.konst(super::vm::literal(e).expect("a literal"));
                 self.emit(Op::Lit { dst, k });
             }
             ExprKind::Bytes(b) => {
@@ -643,8 +610,7 @@ impl Compiler {
                 self.pop_live();
                 self.pop_live();
                 self.emit(Op::Move { dst, src: t });
-                let end = self.here();
-                self.patch(j, end);
+                self.land([j]);
             }
             ExprKind::Coalesce(a, b) => {
                 self.into(a, dst)?;
@@ -652,8 +618,7 @@ impl Compiler {
                 let j = self.emit(Op::JumpIfNotNull { c: dst, to: 0 });
                 self.emit(Op::Clear { r: dst });
                 self.into(b, dst)?;
-                let end = self.here();
-                self.patch(j, end);
+                self.land([j]);
             }
             ExprKind::Ternary(c, a, b) => {
                 let mut no = Vec::new();
@@ -661,13 +626,9 @@ impl Compiler {
                 self.into(a, dst)?;
                 self.next_temp = dst + 1;
                 let skip = self.emit(Op::Jump { to: 0 });
-                let other = self.here();
-                for j in no {
-                    self.patch(j, other);
-                }
+                self.land(no);
                 self.into(b, dst)?;
-                let end = self.here();
-                self.patch(skip, end);
+                self.land([skip]);
             }
             ExprKind::Call { .. } | ExprKind::Index { .. } | ExprKind::Slice { .. } | ExprKind::Member { .. } | ExprKind::OptChain(_) => {
                 // A chain's end: a `?.` that met null in it jumps here, null its value (5.5).
@@ -677,21 +638,18 @@ impl Compiler {
                 };
                 let mut exits = Vec::new();
                 self.chain(x, dst, &mut exits)?;
-                let end = self.here();
-                for j in exits {
-                    self.patch(j, end);
-                }
+                self.land(exits);
             }
             ExprKind::List(items) => {
                 let n = u16::try_from(items.len()).map_err(|_| UNSUPPORTED_EXPR)?;
-                self.items(dst + 1, items.iter())?;
+                self.items(dst + 1, Live::Items { first: dst + 1, n: 0 }, items.iter())?;
                 self.emit(Op::MakeList { dst, first: dst + 1, n });
             }
             ExprKind::Dict(entries) => {
                 let constant = |(k, _): &(DictKey, Expr)| if let DictKey::Str(text, _) = k { Some(text.clone()) } else { None };
                 match entries.iter().map(constant).collect::<Option<_>>().and_then(Keys::new) {
                     Some(keys) => {
-                        self.items(dst + 1, entries.iter().map(|(_, x)| x))?;
+                        self.items(dst + 1, Live::Items { first: dst + 1, n: 0 }, entries.iter().map(|(_, x)| x))?;
                         self.emit(Op::MakeDictK { dst, first: dst + 1, shape: self.shapes.len() as u32 });
                         self.shapes.push(keys);
                     }
@@ -799,24 +757,13 @@ impl Compiler {
                         let f = self.alloc()?;
                         self.emit(Op::PrepMethod { o: dst, plain: false, field: true, site });
                         self.pop_live();
-                        self.live.push(Live::Field { o: dst, n: 0 });
-                        for (i, a) in args.iter().enumerate() {
-                            let Arg::Pos(x) = a else { unreachable!("all by position") };
-                            let t = self.value(x)?;
-                            debug_assert_eq!(t, f + 1 + i as u16);
-                            self.pop_live();
-                            if let Some(Live::Field { n, .. }) = self.live.last_mut() {
-                                *n += 1;
-                            }
-                        }
-                        self.pop_live();
+                        self.items(f + 1, Live::Field { o: dst, n: 0 }, args.iter().map(Arg::value))?;
                         self.live.push(Live::Temp(dst));
                         let site = self.site(name.span, Node::Expr(e));
                         self.pop_live();
                         let j = self.emit(Op::CallField { o: dst, argc, to: 0, site });
                         self.emit(Op::Call { dst, f, argc, site });
-                        let end = self.here();
-                        self.patch(j, end);
+                        self.land([j]);
                         self.next_temp = dst + 1;
                         return Ok(());
                     }
@@ -834,17 +781,7 @@ impl Compiler {
                         self.next_temp = dst + 1;
                         return Ok(());
                     }
-                    self.live.push(Live::Method { o: dst, n: 0, npos, plain });
-                    for (i, a) in args.iter().enumerate() {
-                        let (Arg::Pos(x) | Arg::Named(_, x)) = a else { unreachable!("checked above") };
-                        let t = self.value(x)?;
-                        debug_assert_eq!(t, dst + 1 + i as u16);
-                        self.pop_live();
-                        if let Some(Live::Method { n, .. }) = self.live.last_mut() {
-                            *n += 1;
-                        }
-                    }
-                    self.pop_live();
+                    self.items(dst + 1, Live::Method { o: dst, n: 0, npos, plain }, args.iter().map(Arg::value))?;
                     let site = self.site(name.span, Node::Expr(e));
                     self.emit(Op::CallMethod { o: dst, argc, npos, plain, site });
                     self.next_temp = dst + 1;
@@ -869,17 +806,7 @@ impl Compiler {
                     let site = self.site(at, Node::Expr(e));
                     self.emit(Op::PrepNamed { f: dst, site });
                     self.pop_live();
-                    self.live.push(Live::CallNamed { f: dst, n: 0, npos, site });
-                    for (i, a) in args.iter().enumerate() {
-                        let (Arg::Pos(x) | Arg::Named(_, x)) = a else { unreachable!("no spread here") };
-                        let t = self.value(x)?;
-                        debug_assert_eq!(t, dst + 1 + i as u16);
-                        self.pop_live();
-                        if let Some(Live::CallNamed { n, .. }) = self.live.last_mut() {
-                            *n += 1;
-                        }
-                    }
-                    self.pop_live();
+                    self.items(dst + 1, Live::CallNamed { f: dst, n: 0, npos, site }, args.iter().map(Arg::value))?;
                     let site = self.site(at, Node::Expr(e));
                     self.emit(Op::CallNamed { dst, f: dst, argc, npos, site });
                     self.next_temp = dst + 1;
@@ -904,16 +831,7 @@ impl Compiler {
                 if let Some(&Op::BuiltinGet { dst: d, index }) = self.ops.last() {
                     if d == dst && (self.label as usize) < self.ops.len() {
                         self.ops.pop();
-                        self.live.push(Live::Items { first: dst + 1, n: 0 });
-                        for a in args {
-                            let Arg::Pos(x) = a else { unreachable!("checked above") };
-                            self.value(x)?;
-                            self.pop_live();
-                            if let Some(Live::Items { n, .. }) = self.live.last_mut() {
-                                *n += 1;
-                            }
-                        }
-                        self.pop_live();
+                        self.items(dst + 1, Live::Items { first: dst + 1, n: 0 }, args.iter().map(Arg::value))?;
                         let site = self.site(at, Node::Expr(e));
                         self.emit(Op::CallBuiltin { dst, index, argc, site });
                         self.next_temp = dst + 1;
@@ -932,17 +850,7 @@ impl Compiler {
                     }
                 }
                 self.pop_live();
-                self.live.push(Live::Call { f: dst, n: 0, argc });
-                for (i, a) in args.iter().enumerate() {
-                    let Arg::Pos(x) = a else { unreachable!("checked above") };
-                    let t = self.value(x)?;
-                    debug_assert_eq!(t, dst + 1 + i as u16);
-                    self.pop_live();
-                    if let Some(Live::Call { n, .. }) = self.live.last_mut() {
-                        *n += 1;
-                    }
-                }
-                self.pop_live();
+                self.items(dst + 1, Live::Call { f: dst, n: 0, argc }, args.iter().map(Arg::value))?;
                 let site = self.site(at, Node::Expr(e));
                 self.emit(Op::Call { dst, f: dst, argc, site });
             }
@@ -1009,10 +917,7 @@ impl Compiler {
                 let mut past = Vec::new();
                 self.branch(a, alone, &mut past)?;
                 self.branch(b, when, out)?;
-                let end = self.here();
-                for j in past {
-                    self.patch(j, end);
-                }
+                self.land(past);
                 return Ok(());
             }
             // Only null equals null (`ops::eq`), so this can't fail.
@@ -1030,8 +935,7 @@ impl Compiler {
         let j = self.jump_unless(cond)?;
         if when {
             out.push(self.emit(Op::Jump { to: 0 }));
-            let end = self.here();
-            self.patch(j, end);
+            self.land([j]);
         } else {
             out.push(j);
         }
@@ -1081,6 +985,14 @@ impl Compiler {
         self.pop_live();
         self.next_temp = t;
         Ok(self.emit(Op::JumpIfNot { c: t, to: 0 }))
+    }
+
+    /// `jumps` lead here.
+    fn land(&mut self, jumps: impl IntoIterator<Item = usize>) {
+        let here = self.here();
+        for j in jumps {
+            self.patch(j, here);
+        }
     }
 
     fn patch(&mut self, at: usize, target: u32) {
@@ -1146,11 +1058,6 @@ impl Compiler {
             self.scopes[scope.id as usize].2[name.slot as usize] = true;
         }
         r
-    }
-
-    /// Whether the declared local `loc` names is a constant.
-    fn decl_const(&self, loc: Loc) -> bool {
-        matches!(self.place(loc), Place::Reg(r) if self.is_const(r))
     }
 
     /// Whether the local in register `r` is a constant.
@@ -1233,44 +1140,28 @@ impl Compiler {
             }
             StmtKind::Let(name, value) => self.declaration(name, value.as_ref(), false)?,
             StmtKind::Const(name, value) => self.declaration(name, Some(value), true)?,
-            StmtKind::Assign { target: Target::Name(n, loc), op: None, value } => match self.place(*loc) {
-                Place::Reg(_) if self.decl_const(*loc) => {
-                    // The value, then the walker's error (`write` refuses a constant).
-                    let t = self.value(value)?;
-                    self.pop_live();
-                    let site = self.site(n.span, Node::Name(n));
-                    self.emit(Op::ConstSet { src: t, site });
-                    self.next_temp = t;
-                }
-                Place::Reg(r) => {
-                    let t = self.value(value)?;
-                    self.pop_live();
-                    if !self.retarget(t, r) {
-                        self.emit(Op::Set { r, src: t });
+            StmtKind::Assign { target: Target::Name(n, loc), op: None, value } => {
+                let src = self.value(value)?;
+                self.pop_live();
+                match self.place(*loc) {
+                    Place::Reg(r) if !self.is_const(r) => {
+                        if !self.retarget(src, r) {
+                            self.emit(Op::Set { r, src });
+                        }
                     }
-                    self.next_temp = t;
+                    place => {
+                        let site = self.site(n.span, Node::Name(n));
+                        self.emit(match place {
+                            // After the value, the walker's error (`write` refuses a constant).
+                            Place::Reg(_) => Op::ConstSet { src, site },
+                            Place::Env { hops, index } => Op::EnvSet { hops, index, src, site },
+                            Place::Builtin(_) | Place::ByName => Op::NameSet { src, site },
+                        });
+                    }
                 }
-                Place::Env { hops, index } => {
-                    let t = self.value(value)?;
-                    self.pop_live();
-                    let site = self.site(n.span, Node::Name(n));
-                    self.emit(Op::EnvSet { hops, index, src: t, site });
-                    self.next_temp = t;
-                }
-                Place::Builtin(_) | Place::ByName => {
-                    let t = self.value(value)?;
-                    self.pop_live();
-                    let site = self.site(n.span, Node::Name(n));
-                    self.emit(Op::NameSet { src: t, site });
-                    self.next_temp = t;
-                }
-            },
+                self.next_temp = src;
+            }
             StmtKind::Assign { target: Target::Name(_, loc), op: Some((op, op_span)), value } => match self.place(*loc) {
-                Place::Reg(_) if self.decl_const(*loc) => {
-                    self.walker_value(value)?;
-                    let site = self.site(s.span, Node::Stmt(s));
-                    self.emit(Op::WalkerStmt { site });
-                }
                 Place::Reg(r) if !self.is_const(r) && Self::imm(value).is_some() => {
                     let site = self.site(*op_span, Node::None);
                     self.emit(Op::CompoundI { op: *op, r, imm: Self::imm(value).expect("checked"), site });
@@ -1313,7 +1204,7 @@ impl Compiler {
                     self.emit(Op::CompoundStore { old: o, hops, index, site });
                     self.next_temp = o;
                 }
-                // A builtin or a name by name: as the walker runs the statement.
+                // A constant, a builtin or a name by name: as the walker runs the statement.
                 _ => {
                     self.walker_value(value)?;
                     let site = self.site(s.span, Node::Stmt(s));
@@ -1371,18 +1262,12 @@ impl Compiler {
                     self.branch(cond, false, &mut no)?;
                     self.body(b)?;
                     ends.push(self.emit(Op::Jump { to: 0 }));
-                    let next = self.here();
-                    for j in no {
-                        self.patch(j, next);
-                    }
+                    self.land(no);
                 }
                 if let Some(b) = else_ {
                     self.body(b)?;
                 }
-                let end = self.here();
-                for j in ends {
-                    self.patch(j, end);
-                }
+                self.land(ends);
             }
             StmtKind::While { cond, body } => {
                 self.loops_seen = true;
@@ -1394,21 +1279,13 @@ impl Compiler {
                 self.loops.push(Loop { outer, body: self.live.len(), breaks: Vec::new(), continues: Vec::new() });
                 self.stmts(&body.stmts)?;
                 let lp = self.loops.pop().expect("this loop");
-                let cont = self.here();
+                self.land(lp.continues);
                 if let Some(s) = scope {
                     self.close_scope(s);
                 }
                 self.emit(Op::Jump { to: top });
-                let end = self.here();
-                for j in no {
-                    self.patch(j, end);
-                }
-                for j in lp.continues {
-                    self.patch(j, cont);
-                }
-                for j in lp.breaks {
-                    self.patch(j, end);
-                }
+                self.land(no);
+                self.land(lp.breaks);
             }
             StmtKind::For { first, second: None, iter: ForIter::Range(a, b), body } => {
                 self.loops_seen = true;
@@ -1427,18 +1304,12 @@ impl Compiler {
                 self.loops.push(Loop { outer, body: self.live.len(), breaks: Vec::new(), continues: Vec::new() });
                 self.stmts(&body.stmts)?;
                 let lp = self.loops.pop().expect("this loop");
-                let cont = self.here();
+                self.land(lp.continues);
                 self.close_scope(scope);
                 self.emit(Op::Inc { r: lo });
                 self.emit(Op::Jump { to: head });
-                let end = self.here();
-                self.patch(top, end);
-                for j in lp.continues {
-                    self.patch(j, cont);
-                }
-                for j in lp.breaks {
-                    self.patch(j, end);
-                }
+                self.land([top]);
+                self.land(lp.breaks);
                 // The bounds, ints, let go of.
                 self.pop_live();
                 self.pop_live();
@@ -1458,24 +1329,13 @@ impl Compiler {
                         let n = u16::try_from(args.len()).map_err(|_| UNSUPPORTED_EXPR)?;
                         let f = self.value(callee)?;
                         let not_range = self.emit(Op::IsRange { r: f, to: 0 });
-                        self.live.push(Live::Items { first: f + 1, n: 0 });
-                        for (i, a) in args.iter().enumerate() {
-                            let Arg::Pos(x) = a else { unreachable!("checked above") };
-                            let t = self.value(x)?;
-                            debug_assert_eq!(t, f + 1 + i as u16);
-                            self.pop_live();
-                            if let Some(Live::Items { n, .. }) = self.live.last_mut() {
-                                *n += 1;
-                            }
-                        }
-                        self.pop_live();
+                        self.items(f + 1, Live::Items { first: f + 1, n: 0 }, args.iter().map(Arg::value))?;
                         let site = self.site(e.span, Node::Expr(e));
                         self.emit(Op::IterRange { first: f + 1, n, site });
                         self.pop_live();
                         self.emit(Op::Clear { r: f });
                         to_loop = Some(self.emit(Op::Jump { to: 0 }));
-                        let other = self.here();
-                        self.patch(not_range, other);
+                        self.land([not_range]);
                         // Not the builtin: its value goes, and the call is evaluated as written.
                         self.emit(Op::Clear { r: f });
                         self.next_temp = start;
@@ -1485,10 +1345,7 @@ impl Compiler {
                 self.pop_live();
                 let site = self.site(e.span, Node::Stmt(s));
                 self.emit(Op::IterStart { src: t, site });
-                if let Some(j) = to_loop {
-                    let here = self.here();
-                    self.patch(j, here);
-                }
+                self.land(to_loop);
                 self.live.push(Live::Iter);
                 self.next_temp = start;
                 // The variables' next values, then the loop's own copies of them.
@@ -1513,21 +1370,15 @@ impl Compiler {
                 self.loops.push(Loop { outer, body: self.live.len(), breaks: Vec::new(), continues: Vec::new() });
                 self.stmts(&body.stmts)?;
                 let lp = self.loops.pop().expect("this loop");
-                let cont = self.here();
+                self.land(lp.continues);
                 self.close_scope(scope);
                 for k in keep..keep + 3 {
                     self.emit(Op::Clear { r: k });
                 }
                 self.pop_live();
                 self.emit(Op::Jump { to: top });
-                let end = self.here();
-                self.patch(next, end);
-                for j in lp.continues {
-                    self.patch(j, cont);
-                }
-                for j in lp.breaks {
-                    self.patch(j, end);
-                }
+                self.land([next]);
+                self.land(lp.breaks);
                 self.emit(Op::IterEnd);
                 self.pop_live();
                 self.next_temp = start;
@@ -1541,31 +1392,18 @@ impl Compiler {
                 self.emit(Op::Ret { src });
             }
             StmtKind::Return(value) => {
-                let t = match value {
-                    Some(e) => Some(self.value(e)?),
-                    None => None,
-                };
+                let t = value.as_ref().map(|e| self.value(e)).transpose()?;
                 if t.is_some() {
                     self.pop_live();
                 }
                 self.cleanup_to(0, t)?;
-                if self.region {
+                self.emit(match t {
                     // Out of the loop as the walker's return, to the walker running it.
-                    self.emit(Op::ReturnOut { src: t.unwrap_or(NONE) });
-                    if let Some(src) = t {
-                        self.next_temp = src;
-                    }
-                    return Ok(());
-                }
-                match t {
-                    Some(src) => {
-                        self.emit(Op::Ret { src });
-                        self.next_temp = src;
-                    }
-                    None => {
-                        self.emit(Op::RetNull);
-                    }
-                }
+                    _ if self.region => Op::ReturnOut { src: t.unwrap_or(NONE) },
+                    Some(src) => Op::Ret { src },
+                    None => Op::RetNull,
+                });
+                self.next_temp = t.unwrap_or(self.next_temp);
             }
             StmtKind::Break | StmtKind::Continue => {
                 let lp = self.loops.last().ok_or(Why::Unsupported("a break outside a loop"))?;
@@ -1654,10 +1492,7 @@ impl Compiler {
                 self.pop_live();
                 let site = self.site(s.span, Node::None);
                 self.emit(Op::Rethrow { r: perr, site });
-                let end = self.here();
-                for j in ends {
-                    self.patch(j, end);
-                }
+                self.land(ends);
                 self.next_temp = perr;
             }
         }
@@ -1694,15 +1529,8 @@ impl Compiler {
     fn finish(self) -> Result<Code, Why> {
         // One at least: machine code returns a null in the first.
         let nregs = self.max_temp.max(1);
-        let n = self.ops.len() as u32;
-        for op in self.ops.iter() {
-            let to = match *op {
-                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to),
-                _ => None,
-            };
-            if to.is_some_and(|t| t >= n) {
-                return Err(Why::Unsupported("a jump out of the code"));
-            }
+        if self.ops.iter().any(|op| super::machine::jump_target(op).is_some_and(|to| to >= self.ops.len())) {
+            return Err(Why::Unsupported("a jump out of the code"));
         }
         let scopes = self.scopes.into_iter().map(|(first, layout, consts)| ScopeInfo { first, layout, consts: consts.into_boxed_slice() }).collect();
         Ok(Code {

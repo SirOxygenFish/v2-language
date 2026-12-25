@@ -152,11 +152,13 @@ impl WeakStr {
     }
 }
 
+/// The kinds' names, by a value's place in `Value` (`type(x)`).
+const KIND_NAMES: [&str; 11] = ["null", "bool", "int", "float", "str", "bytes", "list", "dict", "func", "handle", "error"];
+
 thread_local! {
     /// The strings of one ASCII character, each made once (`Str::char`): as values, for machine code.
     static CHARS: [Value; 128] = std::array::from_fn(|i| Value::str(&(i as u8 as char).to_string()));
-    /// The kinds' names, by a value's place in `Value` (`type(x)`).
-    static KINDS: [Value; 11] = ["null", "bool", "int", "float", "str", "bytes", "list", "dict", "func", "handle", "error"].map(Value::str);
+    static KINDS: [Value; 11] = KIND_NAMES.map(Value::str);
 }
 
 impl Str {
@@ -925,19 +927,7 @@ impl Value {
 
     /// The name `type()` returns (5.1).
     pub fn type_name(&self) -> &'static str {
-        match self {
-            Value::Null => "null",
-            Value::Bool(_) => "bool",
-            Value::Int(_) => "int",
-            Value::Float(_) => "float",
-            Value::Str(_) => "str",
-            Value::Bytes(_) => "bytes",
-            Value::List(_) => "list",
-            Value::Dict(_) => "dict",
-            Value::Func(_) => "func",
-            Value::Handle(_) => "handle",
-            Value::Error(_) => "error",
-        }
+        KIND_NAMES[self.kind_number() as usize]
     }
 
     /// The type name as a message says it: `an int`, `a str`, `null`.
@@ -995,8 +985,6 @@ pub fn push_int(out: &mut String, n: i64) {
 pub fn float_str(x: f64) -> String {
     if x.is_nan() {
         "nan".into()
-    } else if x.is_infinite() {
-        if x > 0.0 { "inf".into() } else { "-inf".into() }
     } else {
         format!("{x:?}")
     }
@@ -1055,6 +1043,13 @@ pub fn quoted(s: &str, out: &mut String) {
     out.push('"');
 }
 
+/// `s` as a V2 string literal.
+pub fn quoted_text(s: &str) -> String {
+    let mut out = String::new();
+    quoted(s, &mut out);
+    out
+}
+
 /// Scalars as `str()` would print them inside a container; containers only by size (tests and
 /// `ErrorValue`'s `Debug`).
 impl fmt::Debug for Value {
@@ -1064,11 +1059,7 @@ impl fmt::Debug for Value {
             Value::Bool(b) => write!(f, "{b}"),
             Value::Int(n) => write!(f, "{n}"),
             Value::Float(x) => write!(f, "{}", float_str(*x)),
-            Value::Str(s) => {
-                let mut out = String::new();
-                quoted(s, &mut out);
-                write!(f, "{out}")
-            }
+            Value::Str(s) => write!(f, "{}", quoted_text(s)),
             Value::Bytes(b) => write!(f, "{}", bytes_repr(b)),
             Value::List(l) => write!(f, "<list of {}>", l.try_borrow().map_or(0, |l| l.len())),
             Value::Dict(d) => write!(f, "<dict of {}>", d.try_borrow().map_or(0, |d| d.len())),

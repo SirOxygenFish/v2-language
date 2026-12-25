@@ -1279,15 +1279,8 @@ struct GoUnit {
 /// A copy of an error kept from the Go library's build, without its place, which `raise` sets
 /// where its block is reached: the same message and line, that reach's frames (15.4).
 fn unplaced(e: &ErrorValue) -> ErrorValue {
-    let mut n = ErrorValue::with_data(e.kind.clone(), e.message.clone(), e.data.clone());
-    n.lang = e.lang.clone();
-    n.foreign_type = e.foreign_type.clone();
-    n.cause = e.cause.clone();
-    for (from, to) in [(&e.hint, &n.hint), (&e.detail, &n.detail)] {
-        if let Some(t) = from.get() {
-            let _ = to.set(t.clone());
-        }
-    }
+    let mut n = e.clone();
+    (n.span, n.trace) = Default::default();
     n
 }
 

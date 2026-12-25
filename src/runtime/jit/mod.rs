@@ -685,27 +685,15 @@ pub fn enter() -> Option<unsafe extern "C" fn(*mut u8, *const u8) -> i64> {
 }
 
 /// Debug builds: `V2_TEST_JIT_ALL` makes machine code for every code and enters it from Rust,
-/// whatever its ops weigh (`machine::make_on`), so tests run every op through machine code (22.2).
+/// whatever its ops weigh (`machine::make`), so tests run every op through machine code (22.2).
 pub fn all() -> bool {
-    #[cfg(debug_assertions)]
-    {
-        static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ALL.get_or_init(|| std::env::var_os("V2_TEST_JIT_ALL").is_some())
-    }
-    #[cfg(not(debug_assertions))]
-    false
+    cfg!(debug_assertions) && std::env::var_os("V2_TEST_JIT_ALL").is_some()
 }
 
 /// Debug builds: `V2_TEST_NO_JIT` makes no machine code, so one binary runs a program both ways
 /// (22.2).
 pub fn off() -> bool {
-    #[cfg(debug_assertions)]
-    {
-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *OFF.get_or_init(|| std::env::var_os("V2_TEST_NO_JIT").is_some())
-    }
-    #[cfg(not(debug_assertions))]
-    false
+    cfg!(debug_assertions) && std::env::var_os("V2_TEST_NO_JIT").is_some()
 }
 
 #[cfg(test)]

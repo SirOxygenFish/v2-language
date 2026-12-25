@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::call::NativeFn;
 use crate::engines::session::MAX_XDEPTH;
 use crate::runtime::env::{declare, Env};
-use crate::runtime::error::{ErrorValue, Exec, Flow};
+use crate::runtime::error::{flow, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::{Callable, DictMap, Value};
 use crate::syntax::ast::Extern;
@@ -49,16 +49,7 @@ impl Interp {
     fn bind_extern(&mut self, x: &Extern) -> Exec<Vec<Rc<NativeFn>>> {
         let script = &self.sm.file(x.lib.span.file).path;
         let dir = script.parent().unwrap_or(script).to_path_buf();
-        let lib = match super::lib::load(&x.lib.text, &dir) {
-            Ok(lib) => lib,
-            Err(e) => {
-                let err = ErrorValue::new("LibraryError", e.message);
-                if let Some(h) = e.hint {
-                    let _ = err.hint.set(h.into());
-                }
-                return Err(self.raise(Flow::Error(Rc::new(err)), x.lib.span));
-            }
-        };
+        let lib = super::lib::load(&x.lib.text, &dir).map_err(|e| self.raise(flow("LibraryError", e.message).hint(e.hint), x.lib.span))?;
         let (header, decls, spans) = if x.preproc.is_empty() {
             (Vec::new(), x.decls.clone(), x.decl_spans.clone())
         } else {
@@ -84,7 +75,7 @@ impl Interp {
         if let Some((_, at)) = missing.first() {
             let names: Vec<&str> = missing.iter().map(|(n, _)| *n).collect();
             let msg = format!("not found in library '{}' ({}): {}", x.lib.text, lib.shown, names.join(", "));
-            return Err(self.raise(Flow::Error(Rc::new(ErrorValue::new("LibraryError", msg))), *at));
+            return self.fail_at("LibraryError", msg, *at);
         }
         Ok(found)
     }
@@ -126,11 +117,7 @@ impl Interp {
 
 /// A header that can't be read: a LibraryError at `span`.
 fn header_error(it: &Interp, message: String, hint: Option<String>, span: Span) -> Flow {
-    let err = ErrorValue::new("LibraryError", message);
-    if let Some(h) = hint {
-        let _ = err.hint.set(h.into());
-    }
-    it.raise(Flow::Error(Rc::new(err)), span)
+    it.raise(flow("LibraryError", message).hint(hint), span)
 }
 
 impl Interp {

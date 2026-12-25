@@ -7407,6 +7407,7 @@ fn links_on_the_way_that_lead_nowhere_or_in_a_loop_say_so() {
     std::os::unix::fs::symlink(d.join("loop1"), d.join("loop2")).unwrap();
     let main = "try { import \"./sub/broken/lib.v2\" as a } catch e { print(e.message + \" | \" + e.hint) }\n\
                 try { import \"./loop1/lib.v2\" as b } catch e { print(e.message + \" | \" + e.hint) }\n\
+                try { import \"./sub/broken/\" as c } catch e { print(e.message + \" | \" + e.hint) }\n\
                 for p in [\"sub/broken/new.txt\", \"loop1/x.txt\"] {\n    try { write_file(p, \"x\") } catch e { print(e.message + \" | \" + e.hint) }\n}\n\
                 try { make_dir(\"sub/broken\") } catch e { print(e.message + \" | \" + e.hint) }\n";
     std::fs::write(d.join("main.v2"), main).unwrap();
@@ -7418,6 +7419,7 @@ fn links_on_the_way_that_lead_nowhere_or_in_a_loop_say_so() {
     let want = [
         format!("cannot import './sub/broken/lib.v2': 'sub/broken' {to_gone} | {fix}"),
         format!("cannot import './loop1/lib.v2': {in_loop}"),
+        format!("cannot import './sub/broken/': 'sub/broken' {to_gone} | {fix}"),
         format!("cannot write 'sub/broken/new.txt': 'sub/broken' {to_gone} | {fix}"),
         format!("cannot write 'loop1/x.txt': {in_loop}"),
         format!("cannot create 'sub/broken': it {to_gone} | {fix}"),
@@ -7425,8 +7427,8 @@ fn links_on_the_way_that_lead_nowhere_or_in_a_loop_say_so() {
     let (code, stdout, stderr) = run(&["main.v2"]);
     assert_eq!((code, stdout), (Some(0), want.join("\n") + "\n"), "{stderr}");
     let (code, stdout, stderr) = run(&["check", "main.v2"]);
-    assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 1 file, 2 errors\n"), "{stderr}");
-    for (line, w) in want[..2].iter().enumerate() {
+    assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 1 file, 3 errors\n"), "{stderr}");
+    for (line, w) in want[..3].iter().enumerate() {
         let (message, hint) = w.split_once(" | ").unwrap();
         assert!(stderr.contains(&format!("main.v2:{}:7: ImportError: {message}\n", line + 1)), "{stderr}");
         assert!(stderr.contains(&format!("\n  hint: {hint}\n")), "{stderr}");

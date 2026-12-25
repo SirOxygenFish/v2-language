@@ -9,7 +9,7 @@ use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 
 use crate::runtime::error::{type_error, value_error, Exec, Flow};
-use crate::runtime::value::{float_str, quoted, Dict, DictMap, List, Value};
+use crate::runtime::value::{float_str, quoted_text, Dict, DictMap, List, Value};
 
 /// Past this many nested brackets the codec refuses input and values (10.1).
 pub const MAX_JSON_DEPTH: usize = 1_000;
@@ -576,11 +576,7 @@ fn not_json<T>(v: &Value, path: &[Step]) -> Exec<T> {
         // An error value, the one other kind that comes here.
         _ => "an error isn't data: store its fields, as in {type: e.type, message: e.message}",
     };
-    let err = not_json_hint::<T>(&what, path, "");
-    if let Err(Flow::Error(e)) = &err {
-        let _ = e.hint.set(hint.into());
-    }
-    err
+    not_json_hint(&what, path, "").map_err(|f| f.hint(Some(hint)))
 }
 
 /// A handle, which isn't JSON: `to_data` first, or the block for a type it can't convert. Out of
@@ -601,11 +597,7 @@ fn not_json_hint<T>(what: &str, path: &[Step], hint: &str) -> Exec<T> {
     for p in path {
         match p {
             Step::Index(i) => at.push_str(&format!("[{i}]")),
-            Step::Key(k) => {
-                at.push('[');
-                quoted(k, &mut at);
-                at.push(']');
-            }
+            Step::Key(k) => at.push_str(&format!("[{}]", quoted_text(k))),
         }
     }
     let at = if at.is_empty() { at } else { format!(" at {at}") };

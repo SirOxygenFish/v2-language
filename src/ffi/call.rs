@@ -868,7 +868,7 @@ fn slot_error(text: &str, lang: &str) -> Inner {
     let line = parts.next().and_then(|l| l.parse().ok()).unwrap_or(0);
     let message = parts.next().unwrap_or_default();
     if let Some(kind) = ty.strip_prefix("V2:") {
-        return Inner::Flow(crate::runtime::error::Flow::Error(Rc::new(crate::runtime::error::ErrorValue::new(kind, message))));
+        return Inner::Flow(crate::runtime::error::flow(kind, message));
     }
     let mut e = crate::runtime::error::ErrorValue::new("ForeignError", message);
     e.lang = Some(lang.into());

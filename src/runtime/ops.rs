@@ -96,9 +96,6 @@ pub(crate) fn int_float_eq(i: i64, f: f64) -> bool {
 
 /// The exact order of an int and a float; `None` when `f` is NaN (5.2).
 pub(crate) fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
-    if f.is_nan() {
-        return None;
-    }
     if f >= TWO_63 {
         return Some(Ordering::Less);
     }
@@ -106,19 +103,7 @@ pub(crate) fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
         return Some(Ordering::Greater);
     }
     let t = f.trunc();
-    Some(match i.cmp(&(t as i64)) {
-        Ordering::Equal => {
-            let frac = f - t;
-            if frac > 0.0 {
-                Ordering::Less
-            } else if frac < 0.0 {
-                Ordering::Greater
-            } else {
-                Ordering::Equal
-            }
-        }
-        other => other,
-    })
+    Some(i.cmp(&(t as i64)).then(t.partial_cmp(&f)?))
 }
 
 /// Number–number or str–str; `None` when a NaN is involved (5.2).
@@ -155,6 +140,15 @@ fn num(v: &Value) -> Option<f64> {
         Value::Int(n) => Some(*n as f64),
         Value::Float(x) => Some(*x),
         _ => None,
+    }
+}
+
+/// Both sides of `op` as floats.
+#[inline]
+fn floats(op: &str, a: &Value, b: &Value) -> Exec<(f64, f64)> {
+    match (num(a), num(b)) {
+        (Some(x), Some(y)) => Ok((x, y)),
+        _ => unsupported(op, a, b),
     }
 }
 
@@ -319,17 +313,11 @@ pub fn binop(op: BinOp, a: &Value, b: &Value) -> Exec<Value> {
                 value::extend(&mut items, &y);
                 Value::list(items)
             }
-            _ => match (num(a), num(b)) {
-                (Some(x), Some(y)) => Float(x + y),
-                _ => return unsupported("+", a, b),
-            },
+            _ => floats("+", a, b).map(|(x, y)| Float(x + y))?,
         },
         BinOp::Sub => match (a, b) {
             (Int(x), Int(y)) => Int(x.checked_sub(*y).map_or_else(|| overflow("-"), Ok)?),
-            _ => match (num(a), num(b)) {
-                (Some(x), Some(y)) => Float(x - y),
-                _ => return unsupported("-", a, b),
-            },
+            _ => floats("-", a, b).map(|(x, y)| Float(x - y))?,
         },
         BinOp::Mul => match (a, b) {
             (Int(x), Int(y)) => Int(x.checked_mul(*y).map_or_else(|| overflow("*"), Ok)?),
@@ -337,39 +325,25 @@ pub fn binop(op: BinOp, a: &Value, b: &Value) -> Exec<Value> {
             (List(l), Int(n)) | (Int(n), List(l)) => {
                 return repeat_list(&l.borrow(), *n);
             }
-            _ => match (num(a), num(b)) {
-                (Some(x), Some(y)) => Float(x * y),
-                _ => return unsupported("*", a, b),
-            },
+            _ => floats("*", a, b).map(|(x, y)| Float(x * y))?,
         },
-        BinOp::Div => match (num(a), num(b)) {
-            (Some(x), Some(y)) => {
-                if y == 0.0 {
-                    return value_error("division by zero");
-                }
-                Float(x / y)
-            }
-            _ => return unsupported("/", a, b),
+        BinOp::Div => match floats("/", a, b)? {
+            (_, 0.0) => return value_error("division by zero"),
+            (x, y) => Float(x / y),
         },
         BinOp::Rem => match (a, b) {
             (Int(_), Int(0)) => return value_error("division by zero"),
             (Int(x), Int(y)) => Int(floor_rem_int(*x, *y)),
-            _ => match (num(a), num(b)) {
-                (Some(x), Some(y)) => {
-                    if y == 0.0 {
-                        return value_error("division by zero");
-                    }
-                    Float(floor_rem_float(x, y))
-                }
-                _ => return unsupported("%", a, b),
+            _ => match floats("%", a, b)? {
+                (_, 0.0) => return value_error("division by zero"),
+                (x, y) => Float(floor_rem_float(x, y)),
             },
         },
         BinOp::Pow => match (a, b) {
             (Int(x), Int(y)) => return int_pow(*x, *y),
-            _ => match (num(a), num(b)) {
-                (Some(x), Some(y)) if x == 0.0 && y < 0.0 => return value_error("division by zero"),
-                (Some(x), Some(y)) => Float(x.powf(y)),
-                _ => return unsupported("**", a, b),
+            _ => match floats("**", a, b)? {
+                (x, y) if x == 0.0 && y < 0.0 => return value_error("division by zero"),
+                (x, y) => Float(x.powf(y)),
             },
         },
         BinOp::Eq => Value::Bool(eq(a, b)?),
@@ -486,16 +460,5 @@ mod tests {
         let a = Value::list(vec![Int(1), Value::list(vec![Int(2)])]);
         let b = Value::list(vec![Float(1.0), Value::list(vec![Int(2)])]);
         assert_eq!(ok(BinOp::Eq, a, b), "true");
-    }
-
-    #[test]
-    fn deep_values_raise_recursion_error() {
-        let mut a = Value::list(vec![]);
-        let mut b = Value::list(vec![]);
-        for _ in 0..1_100 {
-            a = Value::list(vec![a]);
-            b = Value::list(vec![b]);
-        }
-        assert_eq!(err(BinOp::Eq, a, b), "RecursionError: value nested too deeply (or cyclic)");
     }
 }

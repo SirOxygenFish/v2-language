@@ -724,7 +724,7 @@ impl ExitInfo {
         }
     }
 
-    fn from_status(status: std::process::ExitStatus) -> ExitInfo {
+    pub(crate) fn from_status(status: std::process::ExitStatus) -> ExitInfo {
         let signal = std::os::unix::process::ExitStatusExt::signal(&status);
         ExitInfo { code: status.code(), signal }
     }

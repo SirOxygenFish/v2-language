@@ -1316,11 +1316,7 @@ fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc
     let mut sites = Sites::default();
     for id in 0..it.sm.files().len() as u32 {
         let file = FileId(id);
-        let Ok(mut program) = crate::syntax::lexer::lex(&it.sm, file).and_then(|toks| crate::syntax::parser::parse_program(&it.sm, toks)) else { continue };
-        if !crate::syntax::check::check(&program).is_empty() {
-            continue;
-        }
-        crate::syntax::resolve::resolve(&mut program);
+        let Ok(program) = crate::runtime::module::parse(&it.sm, file) else { continue };
         let frame = crate::runtime::env::new_frame(&crate::syntax::resolve::module_layout(&program), None);
         let scope = crate::engines::imports::FileScope::new(&program, frame, it.sm.file(file).path == entry);
         for b in &scope.bodies {
@@ -1455,7 +1451,7 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
             match view {
                 Some(view) => match it.registry.resolve_custom(&view) {
                     Ok(engine) => it.built_custom(&b, &engine).map(|p| Some((unit_entry(b.unit_id), p))),
-                    Err(nf) => Err(it.raise(Flow::Error(Rc::new(ErrorValue::new("LangNotFoundError", nf.message))), at)),
+                    Err(nf) => it.fail_at("LangNotFoundError", nf.message, at),
                 },
                 None => {
                     tags.push(b.tag.text.clone());

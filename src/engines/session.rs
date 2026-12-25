@@ -753,11 +753,7 @@ impl Interp {
             let flow = match e {
                 WriteErr::TooBig(n) => {
                     let message = vep::too_big_message(&self.tag(s), n);
-                    let flow = flow("ConvertError", message.clone());
-                    if let (Flow::Error(e), Some(hint)) = (&flow, marshal_hint(&message, &self.tag(s))) {
-                        let _ = e.hint.set(hint.into());
-                    }
-                    flow
+                    flow("ConvertError", message.clone()).hint(marshal_hint(&message, &self.tag(s)))
                 }
                 WriteErr::Io => self.worker_gone(s, &pending, at),
             };
@@ -1031,15 +1027,8 @@ impl Interp {
             // Data or a cause that can't cross is left out of what the worker gets; type, message,
             // location and trace still go, and the `ref` brings the whole error home.
             Err(_) => {
-                let mut bare = ErrorValue::with_data(e.kind.clone(), e.message.clone(), Value::Null);
-                bare.lang = e.lang.clone();
-                bare.foreign_type = e.foreign_type.clone();
-                if let Some(span) = e.span.get() {
-                    let _ = bare.span.set(*span);
-                }
-                if let Some(trace) = e.trace.get() {
-                    let _ = bare.trace.set(trace.clone());
-                }
+                let mut bare = ErrorValue::clone(e);
+                (bare.data, bare.cause) = (Value::Null, Value::Null);
                 self.wire(s).encode_passing(&Value::Error(Rc::new(bare)), "the error").unwrap_or(Json::Null)
             }
         };

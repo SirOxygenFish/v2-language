@@ -85,18 +85,11 @@ fn guard<T>(st: &mut St, failed: T, body: impl FnOnce(&mut St) -> T) -> T {
 
 /// A code's machine code, or `None`: machine code is off (a layout the stencils
 /// can't read, `V2_TEST_NO_JIT`) or it couldn't be made.
-pub(super) fn make(code: &Code) -> Option<jit::Machine> {
-    if jit::off() {
-        return None;
-    }
-    make_on(code)
-}
-
 /// Every code gets machine code: each op has a stencil, or a call to its own helper (`helpers!`),
 /// which costs what the VM's dispatch of it does (measured 2026-12-22). A run from Rust enters it
 /// when it loops or makes calls, where machine code stays a while (`Machine::entered`).
-fn make_on(code: &Code) -> Option<jit::Machine> {
-    if !layout_ok() {
+pub(super) fn make(code: &Code) -> Option<jit::Machine> {
+    if jit::off() || !layout_ok() {
         return None;
     }
     let mut pieces: Vec<Piece> = code.ops.iter().enumerate().map(|(pc, op)| piece(code, pc, op)).collect();
@@ -120,7 +113,7 @@ fn layout_ok() -> bool {
 }
 
 /// Where an op may jump to.
-fn jump_target(op: &Op) -> Option<usize> {
+pub(super) fn jump_target(op: &Op) -> Option<usize> {
     match *op {
         Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to as usize),
         _ => None,
@@ -715,7 +708,7 @@ fn resume(st: &mut St, mut at: Resume) -> *const u8 {
     // SAFETY: as in `step`.
     let interp = unsafe { &mut *st.interp };
     loop {
-        if interp.activations_len() == st.floor {
+        if interp.vm.depth() == st.floor {
             // SAFETY: the code and frame chain are held by their owners (5.12).
             let (code, captured) = unsafe { (&*at.code, &*at.captured) };
             st.result = Some(interp.vm_loop(code, at.base, captured, at.pc));
@@ -898,7 +891,7 @@ extern "C" fn ret(st: &mut St, pc: u64) -> *const u8 {
             Op::Ret { src } | Op::RetFramed { src } => src,
             _ => NONE,
         };
-        if interp.activations_len() != st.floor {
+        if interp.vm.depth() != st.floor {
             let next = interp.machine_return(code, st.base, src, st.captured);
             // SAFETY: as in `step`.
             return match unsafe { &*next.code }.machine.as_ref() {
@@ -909,20 +902,7 @@ extern "C" fn ret(st: &mut St, pc: u64) -> *const u8 {
                 None => left(resume(st, next)),
             };
         }
-        let v = if src == NONE {
-            Value::Null
-        } else {
-            match interp.peek_reg_int(st.base, src) {
-                Some(n) => {
-                    if src >= code.nlocals {
-                        interp.forget_reg(st.base + src as usize);
-                    }
-                    Value::Int(n)
-                }
-                None => interp.get(code, st.base, src),
-            }
-        };
-        st.result = Some(Ok(v));
+        st.result = Some(Ok(interp.returned(code, st.base, src)));
         // Address 1: the result is set.
         std::ptr::dangling::<u8>()
     })
@@ -1009,7 +989,7 @@ extern "C" fn call(st: &mut St, pc: u64, cache: *mut Cache, after: *const u8) ->
                 }
             }
             // SAFETY: the activation just pushed is below 5.9's limit (`jit::rets`' size).
-            unsafe { *st.rets.add((*st.interp).activations_len() - 1) = after };
+            unsafe { *st.rets.add((*st.interp).vm.depth() - 1) = after };
             m.ran();
             go(st, next);
             m.entry(0)
@@ -1148,14 +1128,14 @@ impl Interp {
             }
         };
         self.end_call();
-        self.leave_window(base);
+        self.vm.top = base;
         end
     }
 
     /// The state of a run of machine code that starts in `code`, in the window at `base`.
     #[inline(always)]
     fn machine_state(&mut self, code: &Code, base: usize, captured: &Env) -> St {
-        let floor = self.activations_len();
+        let floor = self.vm.depth();
         let stack_used = self.stack_base.saturating_sub(super::stack_here());
         let calls_at = self.calls.len();
         // `enter_compiled`'s two checks: under 10,000 calls, and the stack they would take.

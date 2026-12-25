@@ -1,4 +1,5 @@
-//! The tree-walking interpreter (INTERNALS ch. 5, 6).
+//! The runtime of a program that isn't built: the walker, the bytecode VM and its machine code, the builtins
+//! (INTERNALS ch. 5, 6).
 
 pub mod builtins;
 pub mod call;

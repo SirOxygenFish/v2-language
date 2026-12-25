@@ -53,13 +53,6 @@ impl Names {
     pub fn hollow(&self) -> bool {
         !self.keeps
     }
-
-    /// These names and `name` after them, its slot kept.
-    pub fn with(&self, name: Rc<str>) -> Names {
-        let names = self.names.iter().cloned().chain(std::iter::once(name)).collect();
-        let kept = self.kept.iter().copied().chain(std::iter::once(true)).collect();
-        Names { names, kept, keeps: true }
-    }
 }
 
 impl std::ops::Deref for Names {
@@ -298,6 +291,11 @@ impl Arg {
             Arg::Named(n, _) => Some(&n.text),
             _ => None,
         }
+    }
+
+    pub fn value(&self) -> &Expr {
+        let (Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x)) = self;
+        x
     }
 }
 

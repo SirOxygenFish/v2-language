@@ -10,7 +10,7 @@ use serde_json::{json, Value as Json};
 
 use super::session::SessionId;
 use super::units::{wire_unit, Export, UnitState, Waiting};
-use crate::runtime::env::{declare, own_value, Env};
+use crate::runtime::env::{chain, declare, own, scope_declares, Env};
 use crate::runtime::error::{did_you_mean, fail, flow, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::{Callable, Func, Value};
@@ -1251,9 +1251,8 @@ impl Interp {
     /// A name whose scope declares it, but further on (5.9): `'y' is used before its let on line
     /// 3`. `env` is where the lookup started.
     pub(crate) fn declared_later(&self, file: FileId, name: &str, env: &Env) -> Option<String> {
-        let mut cur = Some(env);
-        while let Some(f) = cur {
-            if crate::runtime::env::scope_declares(f, name) {
+        for f in chain(env) {
+            if scope_declares(f, name) {
                 let scope = self.files.get(&file)?;
                 if Rc::ptr_eq(f, &scope.frame) {
                     let (at, how) = scope.top.get(name)?;
@@ -1261,7 +1260,6 @@ impl Interp {
                 }
                 return Some(format!("'{name}' is used before it is declared: its declaration comes later"));
             }
-            cur = f.parent.as_ref();
         }
         None
     }
@@ -1340,9 +1338,7 @@ impl Interp {
                 ImportItems::Module(_) => None,
             };
             // The path as a literal again: `"..\\lib.v2"` for a backslash.
-            let mut literal = String::new();
-            crate::runtime::value::quoted(path, &mut literal);
-            let module = format!("{a} is a V2 module (import {literal} as {a})");
+            let module = format!("{a} is a V2 module (import {} as {a})", crate::runtime::value::quoted_text(path));
             let hint = if block {
                 // A block's code reaches V2's names only through `from v2` (13.7).
                 let name = first.as_deref().unwrap_or("name");
@@ -1528,9 +1524,7 @@ impl Interp {
         if self.carried {
             return crate::build::carried::top(&self.sm, file, name);
         }
-        let frame = &self.files.get(&file)?.frame;
-        let value = own_value(frame, name)?;
-        Some((value, crate::runtime::env::own_const(frame, name).is_some()))
+        own(&self.files.get(&file)?.frame, name)
     }
 
     /// The line `imp` joins instead of running now: it is eligible (13.4), its language isn't
@@ -1768,7 +1762,6 @@ impl Interp {
     /// name is a TypeScript type, or the worker's (a dual package's), unless a name is near.
     fn not_exported_error(&self, file: FileId, name: &str, sel: &Selector, have: &Have) -> Flow {
         let text = self.selector_text(sel);
-        let f = import_error(not_exported(name, &text, &have.names));
         let dir = self.sm.folder(file);
         let module = match sel {
             Selector::Module { path, .. } => path.iter().map(|n| &*n.text).collect::<Vec<_>>().join("."),
@@ -1776,10 +1769,7 @@ impl Interp {
         };
         let worker = || have.hint.as_ref().filter(|_| did_you_mean(name, have.names.iter().map(|n| &**n)).is_none()).map(|h| h.to_string());
         let hint = shadowed_hint(&text, &dir).or_else(|| ts_type_hint(name, &module, &dir)).or_else(worker);
-        if let (Flow::Error(e), Some(hint)) = (&f, hint) {
-            let _ = e.hint.set(hint.into());
-        }
-        f
+        import_error(not_exported(name, &text, &have.names)).hint(hint)
     }
 
     /// The route for one item of an inner `@import`; a later load of the importer resets it (13.6).
@@ -1851,17 +1841,14 @@ impl Interp {
                         };
                         if !e.func {
                             // A package's object (zod's `z`): the block's language imports it itself.
-                            let f = constant_error(&name);
-                            if let Flow::Error(err) = &f {
-                                let module = path.iter().map(|n| &*n.text).collect::<Vec<_>>().join(".");
-                                let own = match key {
-                                    "py" => format!("from {module} import {name}"),
-                                    "lua" => format!("local {name} = require(\"{}\").{name}", module.trim_matches('"')),
-                                    _ => format!("const {{ {name} }} = require(\"{}\")", module.trim_matches('"')),
-                                };
-                                let _ = err.hint.set(format!("a block imports only functions; in the block, import the package the language's own way: {own}").into());
-                            }
-                            return Err(self.raise(f, span));
+                            let module = path.iter().map(|n| &*n.text).collect::<Vec<_>>().join(".");
+                            let own = match key {
+                                "py" => format!("from {module} import {name}"),
+                                "lua" => format!("local {name} = require(\"{}\").{name}", module.trim_matches('"')),
+                                _ => format!("const {{ {name} }} = require(\"{}\")", module.trim_matches('"')),
+                            };
+                            let hint = format!("a block imports only functions; in the block, import the package the language's own way: {own}");
+                            return Err(self.raise(constant_error(&name).hint(Some(hint)), span));
                         }
                         let Value::Func(f) = &e.value else { unreachable!("a func export is a Proxy") };
                         let Callable::Proxy { unit, .. } = &**f else { unreachable!("a module export is a Proxy") };

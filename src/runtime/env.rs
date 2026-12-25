@@ -14,8 +14,8 @@ use crate::syntax::ast::Layout;
 pub type Env = Rc<Frame>;
 
 pub struct Frame {
-    /// The names of `slots`. Only `@import` in a test's hand-made frame adds to it.
-    layout: RefCell<Layout>,
+    /// The names of `slots`.
+    layout: Layout,
     /// `None`: not declared yet.
     slots: RefCell<Vec<Option<Slot>>>,
     pub parent: Option<Env>,
@@ -114,8 +114,8 @@ pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
     if let Some(mut env) = POOL.with(|p| p.borrow_mut().pop()) {
         let born = COUNTS.with(|c| c.ticks.get());
         let f = Rc::get_mut(&mut env).expect("a pooled frame has no other holder");
-        if !Rc::ptr_eq(f.layout.get_mut(), layout) {
-            *f.layout.get_mut() = layout.clone();
+        if !Rc::ptr_eq(&f.layout, layout) {
+            f.layout = layout.clone();
         }
         let slots = f.slots.get_mut();
         if slots.len() != layout.len() {
@@ -131,19 +131,7 @@ pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
     }
     let mut slots = SPARE.with(|s| s.borrow_mut().pop()).unwrap_or_default();
     slots.resize_with(layout.len(), || None);
-    Rc::new(Frame {
-        layout: RefCell::new(layout.clone()),
-        slots: RefCell::new(slots),
-        parent: parent.cloned(),
-        closures: Cell::new(0),
-        remembered: Cell::new(false),
-        queued: Cell::new(false),
-        weight: Cell::new(0),
-        checked: Cell::new(0),
-        born: Cell::new(COUNTS.with(|c| c.ticks.get())),
-        window: Cell::new(0),
-        me: UnsafeCell::new(MaybeUninit::uninit()),
-    })
+    borrowed(layout, slots, parent)
 }
 
 impl Drop for Frame {
@@ -169,15 +157,13 @@ pub fn declare_at(env: &Env, index: u32, value: Value, is_const: bool) {
 /// Declare `name` in `env` itself, by name: what the resolver leaves to the statement (13.4).
 /// Redeclaration is a static error (4.5), so this replaces.
 pub fn declare(env: &Env, name: Rc<str>, value: Value, is_const: bool) {
-    let found = env.layout.borrow().iter().position(|n| *n == name);
-    let index = found.unwrap_or_else(|| {
-        let mut layout = env.layout.borrow_mut();
-        let extended: Layout = Rc::new(layout.with(name));
-        *layout = extended;
-        env.slots.borrow_mut().push(None);
-        layout.len() - 1
-    });
+    let index = env.layout.iter().position(|n| *n == name).expect("the resolver lists what a statement declares");
     declare_at(env, index as u32, value, is_const);
+}
+
+/// `env`, then the frames above it.
+pub fn chain(env: &Env) -> impl Iterator<Item = &Env> {
+    std::iter::successors(Some(env), |f| f.parent.as_ref())
 }
 
 /// The frame `hops` up from `env`.
@@ -337,60 +323,39 @@ pub fn grow(target: &mut Value, old: Str, piece: &str) -> Result<(), Str> {
 
 /// Whether `f`'s scope declares `name`, by now or later (a `let` that hasn't run yet, 5.9).
 pub fn scope_declares(f: &Frame, name: &str) -> bool {
-    f.layout.borrow().iter().any(|n| &**n == name)
+    f.layout.iter().any(|n| &**n == name)
 }
 
 /// Where `name` is declared by now in `f` itself.
 fn position(f: &Frame, name: &str) -> Option<usize> {
-    let index = f.layout.borrow().iter().position(|n| &**n == name)?;
+    let index = f.layout.iter().position(|n| &**n == name)?;
     f.slots.borrow()[index].is_some().then_some(index)
 }
 
-/// The value of `name` in `env` itself.
-/// A name's value in this frame, if its slot is a constant one.
-pub fn own_const(env: &Env, name: &str) -> Option<Value> {
-    position(env, name).and_then(|i| env.slots.borrow()[i].as_ref().filter(|slot| slot.is_const).map(|slot| slot.value.clone()))
-}
-
-pub fn own_value(env: &Env, name: &str) -> Option<Value> {
-    position(env, name).and_then(|i| env.slots.borrow()[i].as_ref().map(|slot| slot.value.clone()))
+/// The value of `name` in `env` itself, and whether it is a constant.
+pub fn own(env: &Env, name: &str) -> Option<(Value, bool)> {
+    let i = position(env, name)?;
+    env.slots.borrow()[i].as_ref().map(|slot| (slot.value.clone(), slot.is_const))
 }
 
 /// By name, innermost frame first, skipping what isn't declared yet.
 pub fn lookup(env: &Env, name: &str) -> Option<Value> {
-    let mut cur = Some(env);
-    while let Some(f) = cur {
-        if let Some(v) = own_value(f, name) {
-            return Some(v);
-        }
-        cur = f.parent.as_ref();
-    }
-    None
+    chain(env).find_map(|f| Some(own(f, name)?.0))
 }
 
 /// By name, as `lookup` finds it.
 pub fn assign(env: &Env, name: &str, value: Value) -> Result<(), AssignError> {
-    let mut cur = Some(env);
-    while let Some(f) = cur {
-        if let Some(index) = position(f, name) {
-            if f.parent.is_none() {
-                return Err(AssignError::Builtin);
-            }
-            return match write(f, 0, index as u32, value) {
-                Ok(()) => Ok(()),
-                Err(_) => Err(AssignError::Const),
-            };
-        }
-        cur = f.parent.as_ref();
+    let Some((f, index)) = chain(env).find_map(|f| Some((f, position(f, name)?))) else { return Err(AssignError::NotDeclared) };
+    if f.parent.is_none() {
+        return Err(AssignError::Builtin);
     }
-    Err(AssignError::NotDeclared)
+    write(f, 0, index as u32, value).map_err(|_| AssignError::Const)
 }
 
 /// The frame's bindings in layout order, without what was never declared.
 pub fn bindings(env: &Env) -> Vec<(Rc<str>, Value)> {
-    let layout = env.layout.borrow();
     let slots = env.slots.borrow();
-    layout.iter().zip(slots.iter()).filter_map(|(name, slot)| slot.as_ref().map(|s| (name.clone(), s.value.clone()))).collect()
+    env.layout.iter().zip(slots.iter()).filter_map(|(name, slot)| slot.as_ref().map(|s| (name.clone(), s.value.clone()))).collect()
 }
 
 /// Every visible name, innermost frame first, each frame in declaration order (the did-you-mean
@@ -398,17 +363,14 @@ pub fn bindings(env: &Env) -> Vec<(Rc<str>, Value)> {
 /// has no parent). A name not declared yet isn't visible.
 pub fn visible_names_split(env: &Env) -> (Vec<Rc<str>>, Vec<Rc<str>>) {
     let (mut own, mut builtins) = (Vec::new(), Vec::new());
-    let mut cur = Some(env);
-    while let Some(f) = cur {
-        let layout = f.layout.borrow();
+    for f in chain(env) {
         let slots = f.slots.borrow();
-        let names = layout.iter().zip(slots.iter()).filter(|(_, slot)| slot.is_some()).map(|(name, _)| name.clone());
+        let names = f.layout.iter().zip(slots.iter()).filter(|(_, slot)| slot.is_some()).map(|(name, _)| name.clone());
         if f.parent.is_some() {
             own.extend(names);
         } else {
             builtins.extend(names);
         }
-        cur = f.parent.as_ref();
     }
     (own, builtins)
 }
@@ -506,8 +468,7 @@ pub fn closure_dropped(env: &Env) {
 
 #[inline(never)]
 fn closure_dropped_checked(env: &Env) {
-    let mut frame = Some(env);
-    while let Some(f) = frame {
+    for f in chain(env) {
         if f.remembered.get() && !f.queued.get() && !leaf(f) {
             let queued = GC.try_with(|g| g.try_borrow_mut().map(|mut g| g.recheck.push(Rc::downgrade(f))).is_ok());
             if queued == Ok(true) {
@@ -515,7 +476,6 @@ fn closure_dropped_checked(env: &Env) {
                 f.queued.set(true);
             }
         }
-        frame = f.parent.as_ref();
     }
 }
 
@@ -604,14 +564,14 @@ fn leave_checked(env: Env, ticks: u32) {
 /// Whether nothing made in the scope uses its names (`Names::hollow`). A walk sees no slots in such a
 /// frame and doesn't count it as work, so compiled code may leave it out (`stand_in`).
 fn hollow(env: &Env) -> bool {
-    env.layout.borrow().hollow()
+    env.layout.hollow()
 }
 
 /// What a function made in a scope that compiled code gave no frame, as it is `hollow`, has for that
 /// frame (5.12): not counted as made (the scope's registers are), and nothing to leave.
 pub fn stand_in(parent: &Env) -> Env {
     thread_local!(static NONE: Layout = Layout::default());
-    NONE.with(|none| borrowed(none, Vec::new(), parent))
+    NONE.with(|none| borrowed(none, Vec::new(), Some(parent)))
 }
 
 /// Whether no value in the frame leads to another: at a glance, so not when it holds a long list or
@@ -650,9 +610,8 @@ fn weight_of_leaf(env: &Env) -> Option<usize> {
 /// its scope use. A slot cleared so reads as not declared, which only those functions could ask.
 fn trim(env: &Env) {
     let gone: Vec<Slot> = {
-        let layout = env.layout.borrow();
         let mut slots = env.slots.borrow_mut();
-        slots.iter_mut().enumerate().filter(|(i, _)| !layout.kept(*i)).filter_map(|(_, s)| s.take()).collect()
+        slots.iter_mut().enumerate().filter(|(i, _)| !env.layout.kept(*i)).filter_map(|(_, s)| s.take()).collect()
     };
     drop(gone);
 }
@@ -761,11 +720,11 @@ pub fn put_values_not_in(env: &Env, all: &mut [Option<Value>], base: usize, cons
 
 /// A frame holding `slots` for a moment, not counted as made: what a compiled scope looks like to
 /// code that needs a real one (5.6's `NameError` hints). `unborrow` gives the slots back.
-pub fn borrowed(layout: &Layout, slots: Vec<Option<Slot>>, parent: &Env) -> Env {
+pub fn borrowed(layout: &Layout, slots: Vec<Option<Slot>>, parent: Option<&Env>) -> Env {
     Rc::new(Frame {
-        layout: RefCell::new(layout.clone()),
+        layout: layout.clone(),
         slots: RefCell::new(slots),
-        parent: Some(parent.clone()),
+        parent: parent.cloned(),
         closures: Cell::new(0),
         remembered: Cell::new(false),
         queued: Cell::new(false),
@@ -784,8 +743,9 @@ pub fn unborrow(env: &Env) -> Vec<Option<Slot>> {
 
 /// A frame being left: kept emptied for `new_frame` when nothing else holds it (a closure over it
 /// would) or can find it (no weak handle: the collector's lists) and the collector isn't keeping
-/// it; else dropped. Its values go first, then its parent, as when it is dropped.
-fn pool(mut env: Env) {
+/// it; else dropped. Its values go first, then its parent, as when it is dropped. It counts no frame
+/// left: a loop's shared frame was left by its `end_iteration`s.
+pub fn pool(mut env: Env) {
     if env.remembered.get() || env.queued.get() || Rc::weak_count(&env) != 0 {
         return;
     }
@@ -844,12 +804,6 @@ pub fn end_iteration(env: &Env) {
     if due {
         collect();
     }
-}
-
-/// A loop's shared frame after its last iteration, already left (`end_iteration`): kept for
-/// `new_frame` without counting another frame left.
-pub fn release_shared(env: Env) {
-    pool(env);
 }
 
 /// Check the remembered frames a closure has let go of, each once the frames left since its
@@ -1086,14 +1040,7 @@ fn weight(v: &Value) -> Option<(usize, usize)> {
 
 /// Whether `f` is a frame below `seed`'s: its own nested calls and bodies.
 fn below(f: &Frame, seed: usize) -> bool {
-    let mut p = f.parent.as_ref();
-    while let Some(frame) = p {
-        if Rc::as_ptr(frame) as usize == seed {
-            return true;
-        }
-        p = frame.parent.as_ref();
-    }
-    false
+    f.parent.as_ref().is_some_and(|p| chain(p).any(|f| Rc::as_ptr(f) as usize == seed))
 }
 
 /// A walk's lists, kept for the next one so a small walk allocates nothing.
@@ -1286,7 +1233,7 @@ mod tests {
 
     /// A frame the tests declare names in: one no resolver walked, so not `hollow`.
     fn frame() -> Env {
-        new_frame(&Rc::new(std::iter::empty().collect()), None)
+        new_frame(&Rc::new(["f", "box", "shared", "me", "big"].map(Rc::from).into_iter().collect()), None)
     }
 
     #[test]

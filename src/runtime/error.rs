@@ -9,7 +9,7 @@ use crate::syntax::Diag;
 
 /// An error value (5.1, 5.9). `span` and `trace` are set by the first raise, so a rethrow keeps
 /// them. `lang` and `foreign_type` are `None` for V2 errors; engines fill them (Phase 1).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ErrorValue {
     /// The `type` field: `ValueError`, `KeyError`, …
     pub kind: Rc<str>,
@@ -31,13 +31,13 @@ pub struct ErrorValue {
 
 /// An error's frame strings, innermost first (2.5). A raise in V2 keeps the frames alone: their
 /// text is made when something reads it, which a caught error's seldom is.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Trace {
     frames: OnceCell<Box<[Frame]>>,
     text: OnceCell<Rc<[Rc<str>]>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Frame {
     /// The function's; `None` at a file's top level.
     pub name: Option<Rc<str>>,
@@ -123,6 +123,16 @@ pub enum Flow {
 }
 
 pub type Exec<T> = Result<T, Flow>;
+
+impl Flow {
+    /// With what to do about it, if there is something to say (2.4).
+    pub fn hint(self, hint: Option<impl Into<Rc<str>>>) -> Flow {
+        if let (Flow::Error(e), Some(h)) = (&self, hint) {
+            let _ = e.hint.set(h.into());
+        }
+        self
+    }
+}
 
 /// An unraised error as a `Flow`; the interpreter adds the location (5.9).
 pub fn flow(kind: &str, message: impl Into<Rc<str>>) -> Flow {

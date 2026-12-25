@@ -360,12 +360,8 @@ impl Interp {
         }
         let what = format!("iterating {}", h.text());
         let fields = if pairs { vec![("pairs", json!(true).into())] } else { Vec::new() };
-        let reply = self.handle_op(h, "iter", fields, &what, at).inspect_err(|f| {
-            // An async generator has no plain iterator: its language collects it (11.4).
-            if let (crate::runtime::error::Flow::Error(e), Some(hint)) = (f, async_iter_hint(h)) {
-                let _ = e.hint.set(hint.into());
-            }
-        })?;
+        // An async generator has no plain iterator: its language collects it (11.4).
+        let reply = self.handle_op(h, "iter", fields, &what, at).map_err(|f| f.hint(async_iter_hint(h)))?;
         let parts = match &reply {
             Value::Dict(d) => {
                 let d = d.borrow();

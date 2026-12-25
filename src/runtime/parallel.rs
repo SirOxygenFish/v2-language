@@ -5,7 +5,7 @@
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::error::{fail, type_error, value_error, ErrorValue, Exec, Flow};
+use super::error::{fail, flow, type_error, value_error, ErrorValue, Exec, Flow};
 use super::interp::Interp;
 use super::value::{DictMap, Value};
 use crate::syntax::span::{FileId, Span};
@@ -21,9 +21,8 @@ pub fn in_copy() -> bool {
 
 /// The error for `what` (a block, a call into a worker) in a copy, placed by the caller.
 pub fn refused(what: &str) -> Flow {
-    let err = ErrorValue::new("Error", format!("parallel(): a copy of the program can't {what}"));
-    let _ = err.hint.set("do that part before or after parallel(): a copy can't run blocks or reach another language's process".into());
-    Flow::Error(Rc::new(err))
+    flow("Error", format!("parallel(): a copy of the program can't {what}"))
+        .hint(Some("do that part before or after parallel(): a copy can't run blocks or reach another language's process"))
 }
 
 /// A result nested deeper than this doesn't come back, as `to_json` stops there (10.1).
@@ -90,14 +89,18 @@ fn put_opt(b: &mut Vec<u8>, s: Option<&str>) {
     }
 }
 
+/// `e` met one step further in, at `step`.
+fn at(e: Bad, step: String) -> Bad {
+    match e {
+        Bad::Type(t, path) => Bad::Type(t, step + &path),
+        deep => deep,
+    }
+}
+
 fn encode(v: &Value, b: &mut Vec<u8>, depth: usize) -> Result<(), Bad> {
     if depth > MAX_DEPTH {
         return Err(Bad::Deep);
     }
-    let at = |e: Bad, step: String| match e {
-        Bad::Type(t, path) => Bad::Type(t, step + &path),
-        deep => deep,
-    };
     match v {
         Value::Null => b.push(T_NULL),
         Value::Bool(x) => b.push(if *x { T_TRUE } else { T_FALSE }),
@@ -132,11 +135,7 @@ fn encode(v: &Value, b: &mut Vec<u8>, depth: usize) -> Result<(), Bad> {
             put_len(b, d.len());
             for (k, x) in d.iter() {
                 put_str(b, k);
-                encode(x, b, depth + 1).map_err(|e| {
-                    let mut step = "[".to_string();
-                    super::value::quoted(k, &mut step);
-                    at(e, step + "]")
-                })?;
+                encode(x, b, depth + 1).map_err(|e| at(e, format!("[{}]", super::value::quoted_text(k))))?;
             }
         }
         Value::Error(e) => encode_error(e, b, depth)?,
@@ -172,14 +171,8 @@ fn encode_error(e: &ErrorValue, b: &mut Vec<u8>, depth: usize) -> Result<(), Bad
     }
     put_opt(b, e.hint.get().map(|h| &**h));
     put_opt(b, e.detail.get().map(|d| &**d));
-    encode(&e.data, b, depth + 1).map_err(|x| match x {
-        Bad::Type(t, path) => Bad::Type(t, ".data".to_string() + &path),
-        deep => deep,
-    })?;
-    encode(&e.cause, b, depth + 1).map_err(|x| match x {
-        Bad::Type(t, path) => Bad::Type(t, ".cause".to_string() + &path),
-        deep => deep,
-    })
+    encode(&e.data, b, depth + 1).map_err(|x| at(x, ".data".to_string()))?;
+    encode(&e.cause, b, depth + 1).map_err(|x| at(x, ".cause".to_string()))
 }
 
 /// Reads what `encode` wrote, and the pieces of `build::carried`'s form: the bytes are a copy's of
@@ -274,6 +267,11 @@ impl Reader<'_> {
 
 mod copies {
     use super::*;
+    use std::fs::File;
+    use std::io::{Seek, Write};
+    use std::mem::ManuallyDrop;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::{fs::FileExt, process::ExitStatusExt};
     use std::sync::atomic::AtomicU64;
     use std::time::{Duration, Instant};
 
@@ -385,14 +383,7 @@ mod copies {
                 self.wait_ends(Instant::now() + STOP_WAIT);
             }
             self.signal(libc::SIGKILL);
-            for c in &mut self.list {
-                if c.fd >= 0 {
-                    // SAFETY: the pipe's read end, closed once.
-                    unsafe { libc::close(c.fd) };
-                    c.fd = -1;
-                }
-                c.reap();
-            }
+            self.list.iter_mut().for_each(Copy::reap);
         }
 
         /// `sig` to every copy whose pipe is open.
@@ -422,9 +413,6 @@ mod copies {
                     // SAFETY: reading into the chunk's own memory.
                     let got = unsafe { libc::read(c.fd, chunk.as_mut_ptr().cast(), chunk.len()) };
                     if got == 0 || (got < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
-                        // SAFETY: the pipe's read end, closed once.
-                        unsafe { libc::close(c.fd) };
-                        c.fd = -1;
                         c.reap();
                     }
                 }
@@ -433,8 +421,13 @@ mod copies {
     }
 
     impl Copy {
-        /// Wait for the copy's end, once: its pipe is closed, so it is ending or killed.
+        /// Close its pipe and wait for the copy's end, once: it is ending or killed.
         fn reap(&mut self) {
+            if self.fd >= 0 {
+                // SAFETY: the pipe's read end, closed once.
+                unsafe { libc::close(self.fd) };
+                self.fd = -1;
+            }
             while self.status.is_none() {
                 let mut st = 0;
                 // SAFETY: a child of this process, not reaped yet.
@@ -456,12 +449,7 @@ mod copies {
     }
 
     fn describe(status: Option<i32>) -> String {
-        let info = match status {
-            Some(st) if libc::WIFSIGNALED(st) => process::ExitInfo { code: None, signal: Some(libc::WTERMSIG(st)) },
-            Some(st) if libc::WIFEXITED(st) => process::ExitInfo { code: Some(libc::WEXITSTATUS(st)), signal: None },
-            _ => return "ended without its result".into(),
-        };
-        format!("ended without its result ({})", info.describe())
+        status.map_or("ended without its result".into(), |st| format!("ended without its result ({})", process::ExitInfo::from_status(ExitStatusExt::from_raw(st)).describe()))
     }
 
     pub(super) fn run(it: &mut Interp, items: Vec<Value>, f: &Value, workers: Option<u64>, at: Span) -> Exec<Value> {
@@ -590,7 +578,7 @@ mod copies {
             PANICKED => std::panic::resume_unwind(Box::new(String::from_utf8_lossy(&s.body).into_owned())),
             _ => {
                 let msg = format!("parallel(): the copy of the program running items[{f}] {}", String::from_utf8_lossy(&s.body));
-                Err(it.raise(Flow::Error(Rc::new(ErrorValue::new("Error", msg))), at))
+                it.fail_at("Error", msg, at)
             }
         }
     }
@@ -635,15 +623,12 @@ mod copies {
                 continue;
             }
             // Its end: reaped, and its item failed if it said nothing about it.
-            // SAFETY: the read end, closed once; then a wait for the child that closed the other.
-            unsafe { libc::close(c.fd) };
-            c.fd = -1;
             c.reap();
-            let st = c.status.unwrap_or(0);
+            let st = c.status;
             let cur = copies.board.cur(k).load(Ordering::SeqCst);
             if (cur as usize) < n && said[cur as usize].is_none() {
                 let cur = cur as usize;
-                said[cur] = Some(Said { kind: LOST, body: describe(Some(st)).into_bytes(), out: Vec::new(), err: Vec::new() });
+                said[cur] = Some(Said { kind: LOST, body: describe(st).into_bytes(), out: Vec::new(), err: Vec::new() });
                 *first = Some(first.map_or(cur, |f| f.min(cur)));
             }
         }
@@ -651,43 +636,23 @@ mod copies {
 
     /// What a descriptor's file holds, which is then emptied (a copy's stdout or stderr).
     fn take(fd: i32) -> Vec<u8> {
-        // SAFETY: fstat fills a zeroed struct; pread reads into the vector's own memory; the
-        // file is a memfd of this copy.
-        unsafe {
-            let mut st: libc::stat = std::mem::zeroed();
-            if libc::fstat(fd, &mut st) != 0 || st.st_size == 0 {
-                return Vec::new();
-            }
-            let mut b = vec![0u8; st.st_size as usize];
-            let mut done = 0;
-            while done < b.len() {
-                let r = libc::pread(fd, b[done..].as_mut_ptr().cast(), b.len() - done, done as libc::off_t);
-                if r <= 0 {
-                    break;
-                }
-                done += r as usize;
-            }
-            b.truncate(done);
-            libc::ftruncate(fd, 0);
-            libc::lseek(fd, 0, libc::SEEK_SET);
-            b
+        // SAFETY: a memfd of this copy, which stays open.
+        let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+        let mut b = vec![0; f.metadata().map_or(0, |m| m.len() as usize)];
+        if !b.is_empty() {
+            let _ = f.read_exact_at(&mut b, 0);
+            let _ = f.set_len(0).and_then(|()| f.rewind());
         }
+        b
     }
 
     /// Write all of `b` to `fd`; a run that went away ends the copy.
     fn send(fd: i32, b: &[u8]) {
-        let mut done = 0;
-        while done < b.len() {
-            // SAFETY: writing from the slice's own memory.
-            let r = unsafe { libc::write(fd, b[done..].as_ptr().cast(), b.len() - done) };
-            if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            if r <= 0 {
-                // SAFETY: the copy ends here, with nothing of the run's to clean up.
-                unsafe { libc::_exit(1) };
-            }
-            done += r as usize;
+        // SAFETY: the copy's own end of its pipe, which stays open.
+        let mut pipe = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+        if pipe.write_all(b).is_err() {
+            // SAFETY: the copy ends here, with nothing of the run's to clean up.
+            unsafe { libc::_exit(1) };
         }
     }
 
@@ -733,16 +698,7 @@ mod copies {
         }
         watch.in_copy();
         // What the run had read ahead of input() isn't the copy's.
-        {
-            use std::io::BufRead;
-            let mut stdin = std::io::stdin().lock();
-            while let Ok(n) = stdin.fill_buf().map(<[u8]>::len) {
-                if n == 0 {
-                    break;
-                }
-                stdin.consume(n);
-            }
-        }
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         // SAFETY: new memfds, put in place of stdout and stderr.
         let (out, err) = unsafe {
             let out = libc::memfd_create(c"v2-out".as_ptr(), libc::MFD_CLOEXEC);
@@ -780,18 +736,14 @@ mod copies {
                         let flow = match bad {
                             Bad::Type(t, path) => {
                                 let at_path = if path.is_empty() { String::new() } else { format!(" at {path}") };
-                                ErrorValue::new("TypeError", format!("parallel(): f(items[{i}]) returned a {t}{at_path}: only data comes back from a copy of the program (null, bool, int, float, str, bytes, list, dict, error)"))
+                                flow("TypeError", format!("parallel(): f(items[{i}]) returned a {t}{at_path}: only data comes back from a copy of the program (null, bool, int, float, str, bytes, list, dict, error)"))
                             }
-                            Bad::Deep => ErrorValue::new("ValueError", format!("parallel(): f(items[{i}]) returned a value nested deeper than {MAX_DEPTH} levels (a list or dict that holds itself?)")),
+                            Bad::Deep => flow("ValueError", format!("parallel(): f(items[{i}]) returned a value nested deeper than {MAX_DEPTH} levels (a list or dict that holds itself?)")),
                         };
                         body.clear();
-                        raised(it, Flow::Error(Rc::new(flow)), at, &mut body)
+                        raised(it, flow, at, &mut body)
                     }
                 },
-                Ok(Err(Flow::Exit(code))) => {
-                    body.extend_from_slice(&code.to_le_bytes());
-                    EXITED
-                }
                 Ok(Err(flow)) => raised(it, flow, at, &mut body),
                 Err(p) => {
                     let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown panic".into());
@@ -827,21 +779,8 @@ mod copies {
                 // Its data or cause can't come back: the error comes without them.
                 if encode_error(&e, body, 0).is_err() {
                     body.clear();
-                    let mut bare = ErrorValue::with_data(e.kind.clone(), e.message.clone(), Value::Null);
-                    bare.lang = e.lang.clone();
-                    bare.foreign_type = e.foreign_type.clone();
-                    if let Some(s) = e.span.get() {
-                        let _ = bare.span.set(*s);
-                    }
-                    if let Some(t) = e.trace.get() {
-                        let _ = bare.trace.set(t.clone());
-                    }
-                    if let Some(h) = e.hint.get() {
-                        let _ = bare.hint.set(h.clone());
-                    }
-                    if let Some(d) = e.detail.get() {
-                        let _ = bare.detail.set(d.clone());
-                    }
+                    let mut bare = ErrorValue::clone(&e);
+                    (bare.data, bare.cause) = (Value::Null, Value::Null);
                     let _ = encode_error(&bare, body, 0);
                 }
                 RAISED
@@ -850,11 +789,7 @@ mod copies {
                 body.extend_from_slice(&code.to_le_bytes());
                 EXITED
             }
-            // `call_value` gives no other flow.
-            _ => {
-                body.push(T_NULL);
-                DONE
-            }
+            _ => unreachable!("call_value gives no other flow"),
         }
     }
 }

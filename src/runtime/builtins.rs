@@ -8,11 +8,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::call::ParamSpec;
-use super::error::{fail, type_error, value_error, ErrorValue, Exec, Flow};
+use super::error::{fail, flow, type_error, value_error, Exec, Flow};
 use super::interp::Interp;
 use super::methods::int_arg;
 use super::ops::{binop, handle_hint, order};
-use super::value::{float_str, DictMap, Value};
+use super::value::{float_str, quoted_text, DictMap, Value};
 use crate::codec::json;
 use crate::engines::process::{self, stop_if_interrupted};
 use crate::engines::resolve::{first_program, Lookup};
@@ -534,7 +534,7 @@ fn file_error<T>(verb: &str, path: &str, e: &std::io::Error) -> Exec<T> {
 
 /// `file_error`, with a hint of the caller's when the path itself needs none.
 fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<String>) -> Exec<T> {
-    super::module::link_error(verb, path).map_or(Ok(()), |err| Err(Flow::Error(Rc::new(err))))?;
+    super::module::link_error(verb, path).map_or(Ok(()), Err)?;
     let hint = hint.or_else(|| read_only_hint(verb, path, e));
     let p = std::path::Path::new(path);
     // A file where the path goes on (`notes.txt/sub`), or a folder that isn't there: the OS's
@@ -557,35 +557,26 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         _ if no_folder.is_some() => format!("there is no folder '{}'", no_folder.map(|d| shown_path(&d.to_string_lossy())).unwrap_or_default()),
         _ => os_message(e),
     };
-    let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': {why}", shown_path(path)));
-    if path.chars().any(char::is_control) {
-        let _ = err
-            .hint
-            .set(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with /, as in "notes/new.txt""#.into());
-    } else if let Some(h) = lossy_hint(path) {
-        let _ = err.hint.set(h.into());
-    } else if let Some(h) = hint {
-        let _ = err.hint.set(h.into());
+    let hint = if path.chars().any(char::is_control) {
+        Some(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with /, as in "notes/new.txt""#.to_string())
+    } else if let Some(h) = lossy_hint(path).or(hint) {
+        Some(h)
     } else if link.is_some() && slash {
-        let mut q = String::new();
-        super::value::quoted(super::module::trim_separators(path), &mut q);
-        let _ = err.hint.set(format!("to remove the link alone, leave out the slash at its end: remove_file({q})").into());
+        Some(format!("to remove the link alone, leave out the slash at its end: remove_file({})", quoted_text(super::module::trim_separators(path))))
     } else if verb == "remove" && link.is_none() && p.is_dir() {
-        let _ = err.hint.set("a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }".into());
+        Some("a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }".to_string())
     } else if let Some(h) = unicode_twin_hint(path, e) {
-        let _ = err.hint.set(h.into());
+        Some(h)
     } else if let Some(var) = crate::config::unexpanded(path).filter(|_| !p.exists()) {
         let name = var.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
-        let _ = err.hint.set(format!("V2 doesn't expand {var} in paths: write env(\"{}\") in its place", name).into());
+        Some(format!("V2 doesn't expand {var} in paths: write env(\"{name}\") in its place"))
     } else if let Some(d) = no_folder.filter(|_| verb == "write") {
-        let mut folder = String::new();
-        super::value::quoted(&d.to_string_lossy(), &mut folder);
-        let _ = err.hint.set(format!("make the folder first, with make_dir({folder})").into());
-    } else if e.raw_os_error() == Some(27) {
+        Some(format!("make the folder first, with make_dir({})", quoted_text(&d.to_string_lossy())))
+    } else {
         // EFBIG: the file size limit (V2 ignores SIGXFSZ, so the write fails instead).
-        let _ = err.hint.set("the file size limit (ulimit -f) stops it: raise the limit, or write less".into());
-    }
-    Err(Flow::Error(Rc::new(err)))
+        (e.raw_os_error() == Some(27)).then(|| "the file size limit (ulimit -f) stops it: raise the limit, or write less".to_string())
+    };
+    Err(flow("IOError", format!("cannot {verb} '{}': {why}", shown_path(path))).hint(hint))
 }
 
 /// Where `path` (without the separators at its end) points when it is a link to a folder that is
@@ -664,14 +655,12 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
         return io_error(format!("cannot {verb} '': the path is empty"));
     }
     let first = path.split('/').next().unwrap_or_default();
-    let home = "HOME";
-    let user = other_home(path);
     let write = if first == "~" {
         match &path[1..] {
-            "" => format!("env(\"{home}\")"),
-            rest => format!("env(\"{home}\") + \"{rest}\""),
+            "" => "env(\"HOME\")".to_string(),
+            rest => format!("env(\"HOME\") + \"{rest}\""),
         }
-    } else if let Some(user) = user {
+    } else if let Some(user) = other_home(path) {
         format!("the path of {user}'s home folder (what {first} is in a shell)")
     } else if crate::config::unexpanded(first) == Some(first) {
         let name = first.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
@@ -679,9 +668,8 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
     } else {
         return Ok(());
     };
-    let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': V2 doesn't expand {first} in paths", shown_path(path)));
-    let _ = err.hint.set(format!("write {write}, or ./{first} for a folder that is really named {first}").into());
-    Err(Flow::Error(Rc::new(err)))
+    Err(flow("IOError", format!("cannot {verb} '{}': V2 doesn't expand {first} in paths", shown_path(path)))
+        .hint(Some(format!("write {write}, or ./{first} for a folder that is really named {first}"))))
 }
 
 /// The user of a path that starts with `~user` (up to the first `/`) when there is such a
@@ -699,25 +687,16 @@ fn other_home(path: &str) -> Option<&str> {
 fn shell_command_hint(name: &str, argv: &[Value]) -> Option<String> {
     const SH: &[&str] = &["alias", "cd", "eval", "export", "set", "source", "ulimit", "umask", "unalias", "unset"];
     let lower = name.to_ascii_lowercase();
-    let (shell, list) = ("the shell", SH);
-    if !list.contains(&lower.as_str()) {
+    if !SH.contains(&lower.as_str()) {
         return None;
     }
     let words: Vec<String> = argv.iter().map(|v| if let Value::Str(s) = v { s.to_string() } else { String::new() }).collect();
-    let quoted = |w: &str| {
-        let mut out = String::new();
-        super::value::quoted(w, &mut out);
-        out
-    };
     // `cd` ends with its shell: the program to run there goes after it, in the same command.
     if lower == "cd" {
-        let dir = words.get(1).map_or("folder", String::as_str);
-        let line = format!("cd {dir} && program");
-        let (sh, flag) = ("sh", "-c");
-        return Some(format!("'{name}' is a command of {shell}, not a program: to run a program in another folder, write exec([\"{sh}\", \"{flag}\", {}])", quoted(&line)));
+        let line = format!("cd {} && program", words.get(1).map_or("folder", String::as_str));
+        return Some(format!("'{name}' is a command of the shell, not a program: to run a program in another folder, write exec([\"sh\", \"-c\", {}])", quoted_text(&line)));
     }
-    let call = format!("exec([\"sh\", \"-c\", {}])", quoted(&words.join(" ")));
-    Some(format!("'{name}' is a command of {shell}, not a program: write {call}"))
+    Some(format!("'{name}' is a command of the shell, not a program: write exec([\"sh\", \"-c\", {}])", quoted_text(&words.join(" "))))
 }
 
 /// A script that doesn't start by itself (one without `#!` or the execute bit): the program that
@@ -729,11 +708,10 @@ fn script_hint(name: &str) -> Option<String> {
 /// The exec call that runs a script through its program, and the script's extension.
 fn script_call(name: &str) -> Option<(String, String)> {
     let ext = std::path::Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    let mut path = String::new();
-    super::value::quoted(name, &mut path);
+    let path = quoted_text(name);
     let call = match ext.as_str() {
         "ps1" => format!("exec([\"pwsh\", \"-File\", {path}])"),
-        "py" => format!("exec([\"{}\", {path}]), or run its code in a @py block", "python3"),
+        "py" => format!("exec([\"python3\", {path}]), or run its code in a @py block"),
         "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => format!("exec([\"node\", {path}])"),
         "lua" => format!("exec([\"lua\", {path}])"),
         "sh" => format!("exec([\"sh\", {path}])"),
@@ -757,8 +735,7 @@ fn unmarked_hint(file: &std::path::Path, shown: &str, bare: bool) -> Option<Stri
     } else {
         format!("'{}'", shown.replace('\'', "'\\''"))
     };
-    let mut q = String::new();
-    super::value::quoted(shown, &mut q);
+    let q = quoted_text(shown);
     let (start, mark) = if bare {
         ("V2 doesn't look in the current folder for a bare name, and ", format!("mark it once with chmod +x {word} and write exec([{q}])"))
     } else {
@@ -841,9 +818,8 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     match read {
         Ok(0) => {
             if NULLS_IN_A_ROW.fetch_add(1, Ordering::Relaxed) + 1 >= INPUT_NULLS {
-                let err = ErrorValue::new("IOError", format!("the input has ended, and input() has given null {INPUT_NULLS} times in a row"));
-                let _ = err.hint.set("check for null and stop, as in let line = input(); if line == null { break }".into());
-                return Err(Flow::Error(Rc::new(err)));
+                return Err(flow("IOError", format!("the input has ended, and input() has given null {INPUT_NULLS} times in a row"))
+                    .hint(Some("check for null and stop, as in let line = input(); if line == null { break }")));
             }
             return Ok(Value::Null);
         }
@@ -877,12 +853,9 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
             if kind.ends_with("Windows-1252") && cut_utf8(good, &e.utf8_error()) {
                 return io_error(format!("input line {n} is UTF-8 but ends inside a character: send whole characters"));
             }
-            let err = ErrorValue::new("IOError", format!("input line {n} is not valid UTF-8: {kind}: send UTF-8 text"));
-            if stdin_is_file() {
-                // `v2 x.v2 < data.txt`: no shell setting changes a file's bytes.
-                let _ = err.hint.set(format!("the file sent as input isn't UTF-8: save it as UTF-8, or read it in a @py block with {}", code_page_way()).into());
-            }
-            Err(Flow::Error(Rc::new(err)))
+            // `v2 x.v2 < data.txt`: no shell setting changes a file's bytes.
+            let hint = stdin_is_file().then(|| format!("the file sent as input isn't UTF-8: save it as UTF-8, or read it in a @py block with {}", code_page_way()));
+            Err(flow("IOError", format!("input line {n} is not valid UTF-8: {kind}: send UTF-8 text")).hint(hint))
         }
     }
 }
@@ -1057,11 +1030,7 @@ fn int(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 /// `int("13.5")`, `float("3,7")`, `int("13 Jahre")`: the ValueError, with what the text needs to
 /// be (5.10).
 fn number_text(message: String, t: &str, int: bool) -> Flow {
-    let err = ErrorValue::new("ValueError", message);
-    if let Some(h) = number_hint(t, int) {
-        let _ = err.hint.set(h.into());
-    }
-    Flow::Error(Rc::new(err))
+    flow("ValueError", message).hint(number_hint(t, int))
 }
 
 /// `number_text`'s hint for the trimmed text `t`, which `int()` (`int`) or `float()` can't read.
@@ -1258,9 +1227,8 @@ fn char_text(c: char) -> String {
 
 /// `int(input())` once the input has ended (5.10).
 fn null_number(f: &str) -> Flow {
-    let err = ErrorValue::new("TypeError", format!("{f}() can't convert null"));
-    let _ = err.hint.set("input() gives null when the input has ended, and a function without return gives null: check for null first".into());
-    Flow::Error(Rc::new(err))
+    flow("TypeError", format!("{f}() can't convert null"))
+        .hint(Some("input() gives null when the input has ended, and a function without return gives null: check for null first"))
 }
 
 /// A handle where V2 wants a number (Python's `Decimal` or `Fraction`, a numpy array): the
@@ -1283,9 +1251,7 @@ pub(crate) fn number_error<T>(message: &str, h: &crate::engines::handles::Handle
         };
         format!("convert it in its language, as in @{tag}(h) {{ {conv} }}")
     };
-    let err = ErrorValue::new("TypeError", message);
-    let _ = err.hint.set(hint.into());
-    Err(Flow::Error(Rc::new(err)))
+    Err(flow("TypeError", message).hint(Some(hint)))
 }
 
 /// `float(x)` (5.10): strings via `f64::from_str` after trimming (`nan`, `inf`, `infinity`), the
@@ -1315,9 +1281,8 @@ fn range(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let Value::List(given) = &args[0] else { unreachable!("a rest parameter is a list") };
     let (start, step, count) = range_bounds(&given.borrow())?;
     if count > MAX_ITEMS {
-        let err = ErrorValue::new("ValueError", format!("range too large: a list of {count} items ({MAX_ITEMS} at most)"));
-        let _ = err.hint.set("for a long loop, write for i in 0..n, which makes no list".into());
-        return Err(Flow::Error(Rc::new(err)));
+        return Err(flow("ValueError", format!("range too large: a list of {count} items ({MAX_ITEMS} at most)"))
+            .hint(Some("for a long loop, write for i in 0..n, which makes no list")));
     }
     let mut items = Vec::new();
     if usize::try_from(count).ok().and_then(|n| items.try_reserve_exact(n).ok()).is_none() {
@@ -1379,7 +1344,6 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
         Ok(Some(b)) => b,
         // More than a str or bytes holds: a huge file, or a device that never ends (/dev/zero).
         Ok(None) => {
-            let err = ErrorValue::new("IOError", format!("cannot read '{}': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block", shown_path(path)));
             // Forms that give a block's value (a `with` statement gives none). A device has no
             // end to seek from: it would be read until the memory runs out.
             let first = r#"for its first MiB: @py(path) { open(path, "rb").read(1 << 20) }"#;
@@ -1388,8 +1352,7 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
             } else {
                 first.to_string()
             };
-            let _ = err.hint.set(hint.into());
-            return Err(Flow::Error(Rc::new(err)));
+            return Err(flow("IOError", format!("cannot read '{}': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block", shown_path(path))).hint(Some(hint)));
         }
         Err(e) => {
             // A relative path starts in the folder v2 runs in; the file may be next to the script.
@@ -1411,23 +1374,17 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
             let kind = not_utf8_kind(&bytes, true);
             // A log another program is still writing: a code page's advice would garble it.
             if kind.ends_with("Windows-1252") && cut_utf8(&bytes[..bytes.len() - text.len() + e.valid_up_to()], &e) {
-                let err = ErrorValue::new("IOError", format!("'{}' is UTF-8 but ends inside a character (a program may still be writing it)", shown_path(path)));
-                let _ = err
-                    .hint
-                    .set(r#"read it again once it is written, or without the cut character: @py(path) { open(path, encoding="utf-8-sig", errors="ignore", newline="").read() }"#.into());
-                return Err(Flow::Error(Rc::new(err)));
+                return Err(flow("IOError", format!("'{}' is UTF-8 but ends inside a character (a program may still be writing it)", shown_path(path)))
+                    .hint(Some(r#"read it again once it is written, or without the cut character: @py(path) { open(path, encoding="utf-8-sig", errors="ignore", newline="").read() }"#)));
             }
             // Text in another encoding is read by a block that knows it (V2's strings are UTF-8).
             let fix = match kind {
-                k if k.ends_with("binary data") => "read it with binary: true",
-                k if k.starts_with("it is UTF-16") => "save it as UTF-8, or read it in a @py block: @py(path) { open(path, encoding=\"utf-16\").read() }",
-                k if k.starts_with("it is UTF-32") => "save it as UTF-8, or read it in a @py block: @py(path) { open(path, encoding=\"utf-32\").read() }",
-                _ => "",
+                k if k.ends_with("binary data") => "read it with binary: true".to_string(),
+                k if k.starts_with("it is UTF-16") => "save it as UTF-8, or read it in a @py block: @py(path) { open(path, encoding=\"utf-16\").read() }".to_string(),
+                k if k.starts_with("it is UTF-32") => "save it as UTF-8, or read it in a @py block: @py(path) { open(path, encoding=\"utf-32\").read() }".to_string(),
+                _ => format!("save it as UTF-8, or read it in a @py block with {}", code_page_way()),
             };
-            let fix = if fix.is_empty() { format!("save it as UTF-8, or read it in a @py block with {}", code_page_way()) } else { fix.to_string() };
-            let err = ErrorValue::new("IOError", format!("'{}' is not valid UTF-8: {kind}", shown_path(path)));
-            let _ = err.hint.set(fix.into());
-            Err(Flow::Error(Rc::new(err)))
+            Err(flow("IOError", format!("'{}' is not valid UTF-8: {kind}", shown_path(path))).hint(Some(fix)))
         }
     }
 }
@@ -1461,17 +1418,13 @@ fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         Value::Str(s) => s.as_bytes(),
         Value::Bytes(b) => b,
         other => {
-            let err = ErrorValue::new("TypeError", format!("write_file() argument 'data' must be a str or bytes, got {}", other.type_name()));
             let hint = match other {
                 Value::List(_) => Some(r#"write one item per line with xs.join("\n") (read it back with read_file(f).lines()), or the whole list with to_json(xs)"#),
                 Value::Dict(_) => Some("write it as JSON with to_json(d) (read it back with from_json(read_file(f)))"),
                 Value::Int(_) | Value::Float(_) | Value::Bool(_) => Some("write it as text with str(x)"),
                 _ => None,
             };
-            if let Some(h) = hint {
-                let _ = err.hint.set(h.into());
-            }
-            return Err(Flow::Error(Rc::new(err)));
+            return Err(flow("TypeError", format!("write_file() argument 'data' must be a str or bytes, got {}", other.type_name())).hint(hint));
         }
     };
     let append = bool_arg(&args[2], "write_file", "append")?;
@@ -1517,12 +1470,9 @@ fn slash_after_a_file(verb: &str, path: &str) -> Exec<()> {
         }
         Err(_) => return Ok(()),
     };
-    let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': {why}", shown_path(path)));
-    let mut q = String::new();
-    super::value::quoted(name, &mut q);
     let data = if verb == "write" { ", …" } else { "" };
-    let _ = err.hint.set(format!("leave out the slash at its end: {}({q}{data})", builtin_name(verb)).into());
-    Err(Flow::Error(Rc::new(err)))
+    Err(flow("IOError", format!("cannot {verb} '{}': {why}", shown_path(path)))
+        .hint(Some(format!("leave out the slash at its end: {}({}{data})", builtin_name(verb), quoted_text(name)))))
 }
 
 /// `exists(path)`: whether `fs::metadata` succeeds, symlinks followed. Only a path a shell would
@@ -1557,9 +1507,8 @@ fn list_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
             Err(bad) => {
                 let shown = shown_path(&bad.to_string_lossy());
                 // A name that can't be renamed (an upload, a share): a block lists the folder as bytes.
-                let err = ErrorValue::new("IOError", format!("cannot list '{}': the name '{shown}' is not valid UTF-8 (\u{FFFD} marks what isn't), and V2's strings are: rename it", shown_path(path)));
-                let _ = err.hint.set("to list such names as they are, keep them as bytes in a @py block: @py(d) { import os; os.listdir(os.fsencode(d)) }, and open one there with os.path.join(os.fsencode(d), name)".into());
-                return Err(Flow::Error(Rc::new(err)));
+                return Err(flow("IOError", format!("cannot list '{}': the name '{shown}' is not valid UTF-8 (\u{FFFD} marks what isn't), and V2's strings are: rename it", shown_path(path)))
+                    .hint(Some("to list such names as they are, keep them as bytes in a @py block: @py(d) { import os; os.listdir(os.fsencode(d)) }, and open one there with os.path.join(os.fsencode(d), name)")));
             }
         }
     }
@@ -1628,17 +1577,9 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
             // `exec("cd web")`: a command of the shell needs the shell, so the list alone won't do.
             let given: Vec<Value> = words.iter().map(|w| Value::str(w)).collect();
             if let Some(h) = shell_command_hint(words[0], &given) {
-                let err = ErrorValue::new("TypeError", "exec() argument 'argv' must be a list, got str");
-                let _ = err.hint.set(h.into());
-                return Err(Flow::Error(Rc::new(err)));
+                return Err(flow("TypeError", "exec() argument 'argv' must be a list, got str").hint(Some(h)));
             }
-            let mut list = String::new();
-            for (i, w) in words.iter().enumerate() {
-                if i > 0 {
-                    list.push_str(", ");
-                }
-                super::value::quoted(w, &mut list);
-            }
+            let list = words.iter().map(|w| quoted_text(w)).collect::<Vec<_>>().join(", ");
             return type_error(format!("exec() argument 'argv' must be a list, got str — as in exec([{list}]): exec runs a program, without a shell"));
         }
         other => return type_error(format!("exec() argument 'argv' must be a list, got {}", other.type_name())),
@@ -1648,9 +1589,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         match v {
             // Rust's "nul byte found in provided data" would name the program, not the item.
             Value::Str(s) if s.contains('\0') => {
-                let mut q = String::new();
-                super::value::quoted(s, &mut q);
-                return value_error(format!("exec() argument 'argv' holds a NUL character at [{i}]: {q}: a program's name and arguments can't contain one"));
+                return value_error(format!("exec() argument 'argv' holds a NUL character at [{i}]: {}: a program's name and arguments can't contain one", quoted_text(s)));
             }
             Value::Str(s) => argv.push(OsString::from(&**s)),
             other => return type_error(format!("exec() argument 'argv' must hold only str, got {} at [{i}]", other.type_name())),
@@ -1675,8 +1614,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
                 return io_error(format!("exec: cannot start '{name}': it is a folder, not a program"));
             }
             if !p.exists() {
-                let err = ErrorValue::new("IOError", format!("exec: cannot start '{name}': there is no such file"));
-                return Err(Flow::Error(Rc::new(err)));
+                return io_error(format!("exec: cannot start '{name}': there is no such file"));
             }
             // A path that names nothing usable: starting it gives the OS's reason.
             p.into_os_string()
@@ -1684,32 +1622,24 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         None => {
             // `env -i`, cron: nothing was searched (round 16).
             let unset = lookup.path.as_ref().is_none_or(|p| p.is_empty());
-            let err = ErrorValue::new(
-                "IOError",
-                if unset { format!("exec: cannot start '{name}': not found, as PATH isn't set: set it, or give the program's full path") } else { format!("exec: cannot start '{name}': not found on PATH") },
-            );
+            let why = if unset { "not found, as PATH isn't set: set it, or give the program's full path" } else { "not found on PATH" };
             // Ubuntu has python3 and no python.
             let python3 = (name == "python" && !unset).then(|| first_program("python3", &lookup)).flatten();
             // A program in the current folder: V2 looks only on PATH, as a shell does (5.10).
             let here = first_program(&format!("./{name}"), &lookup).and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()));
-            if let Some(hint) = shell_command_hint(name, &items) {
-                let _ = err.hint.set(hint.into());
+            let hint = if let Some(hint) = shell_command_hint(name, &items) {
+                Some(hint)
             } else if python3.is_some() {
-                let _ = err.hint.set("this system names it python3: write exec([\"python3\", …])".into());
+                Some("this system names it python3: write exec([\"python3\", …])".to_string())
             } else if let Some(file) = here {
                 let shown = format!("./{file}");
-                let mut path = String::new();
-                super::value::quoted(&shown, &mut path);
-                let hint = unmarked_hint(&lookup.cwd.join(&file), &shown, true)
-                    .unwrap_or_else(|| format!("V2 doesn't look in the current folder for a bare name: write exec([{path}])"));
-                let _ = err.hint.set(hint.into());
-            } else if npm_tool(name) {
+                unmarked_hint(&lookup.cwd.join(&file), &shown, true)
+                    .or_else(|| Some(format!("V2 doesn't look in the current folder for a bare name: write exec([{}])", quoted_text(&shown))))
+            } else {
                 // A tool an npm package installed for the project (prettier, tsc, eslint).
-                let mut quoted = String::new();
-                super::value::quoted(name, &mut quoted);
-                let _ = err.hint.set(format!("{name} is in node_modules/.bin, where npm puts a package's programs: run it with npx, as in exec([\"npx\", {quoted}, …])").into());
-            }
-            return Err(Flow::Error(Rc::new(err)));
+                npm_tool(name).then(|| format!("{name} is in node_modules/.bin, where npm puts a package's programs: run it with npx, as in exec([\"npx\", {}, …])", quoted_text(name)))
+            };
+            return Err(flow("IOError", format!("exec: cannot start '{name}': {why}")).hint(hint));
         }
     };
     it.out.flush_or_stop();
@@ -1724,12 +1654,13 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let c = match ran {
         Ok(c) => c,
         Err(e) => {
-            let err = start_error(name, &e);
             let file = std::path::Path::new(&argv[0]);
-            if let Some(h) = unmarked_hint(file, name, false).or_else(|| script_hint(name).filter(|_| file.is_file())) {
-                let _ = err.hint.set(h.into());
-            }
-            return Err(Flow::Error(Rc::new(err)));
+            // A command line that is too long.
+            let hint = (e.code == Some(libc::E2BIG))
+                .then(|| "pass the data another way: as input (one per line), in a file, or a part at a time".to_string())
+                .or_else(|| unmarked_hint(file, name, false))
+                .or_else(|| script_hint(name).filter(|_| file.is_file()));
+            return Err(flow("IOError", format!("exec: cannot start '{name}': {}", e.reason)).hint(hint));
         }
     };
     // Past what a str holds: an endless program (`yes`), or a zip bomb unpacked to stdout.
@@ -1746,17 +1677,6 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     result.insert(Rc::from("stdout"), Value::str(&child_text(&c.stdout)));
     result.insert(Rc::from("stderr"), Value::str(&child_text(&c.stderr)));
     Ok(Value::dict(result))
-}
-
-/// exec's error for a program that didn't start (5.10): `exec: cannot start 'x': <reason>`, the
-/// OS's; a command line that is too long (E2BIG) says how to pass the arguments.
-fn start_error(name: &str, e: &process::SpawnError) -> ErrorValue {
-    const ANOTHER_WAY: &str = "pass the data another way: as input (one per line), in a file, or a part at a time";
-    let err = ErrorValue::new("IOError", format!("exec: cannot start '{name}': {}", e.reason));
-    if e.code == Some(libc::E2BIG) {
-        let _ = err.hint.set(ANOTHER_WAY.into());
-    }
-    err
 }
 
 /// `sleep(seconds)` on the interpreter thread; an interrupt still ends the run through the
@@ -1907,9 +1827,7 @@ fn assert(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 fn env(_it: &mut Interp, mut args: Vec<Value>, _at: Span) -> Exec<Value> {
     let name = str_arg(&args[0], "env", "name")?;
     if name.contains('\0') {
-        let mut q = String::new();
-        super::value::quoted(name, &mut q);
-        return value_error(format!("invalid environment variable name: {q}: a name can't contain a NUL character"));
+        return value_error(format!("invalid environment variable name: {}: a name can't contain a NUL character", quoted_text(name)));
     }
     if name.is_empty() || name.contains('=') {
         return value_error(format!("invalid environment variable name: '{name}'"));
@@ -1923,20 +1841,11 @@ fn env(_it: &mut Interp, mut args: Vec<Value>, _at: Span) -> Exec<Value> {
 /// `exit(code = 0)`: ends the run at once; no `catch` or `finally` runs (5.8, 5.10).
 fn exit(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let code = int_arg(&args[0], "exit", "code")?;
-    match exit_code(code) {
-        Some(c) => Err(Flow::Exit(c)),
-        None => {
-            let err = ErrorValue::new("ValueError", format!("exit code {code} is out of range"));
-            let range = "exit() takes a code from -2147483648 to 2147483647, and a shell sees only 0-255: use those for a code a shell checks";
-            let _ = err.hint.set(range.into());
-            Err(Flow::Error(Rc::new(err)))
-        }
-    }
-}
-
-/// The code `exit(code)` ends the process with: an i32 (5.10).
-fn exit_code(code: i64) -> Option<i32> {
-    i32::try_from(code).ok()
+    Err(match i32::try_from(code) {
+        Ok(c) => Flow::Exit(c),
+        Err(_) => flow("ValueError", format!("exit code {code} is out of range"))
+            .hint(Some("exit() takes a code from -2147483648 to 2147483647, and a shell sees only 0-255: use those for a code a shell checks")),
+    })
 }
 
 /// A `str` argument, or `TypeError: print() argument 'sep' must be a str, got int`.
@@ -1953,9 +1862,7 @@ fn not_a_str<T>(v: &Value, func: &str, param: &str) -> Exec<T> {
     match v {
         // A pathlib.Path or a JS URL: its text is str(h).
         Value::Handle(_) => {
-            let err = ErrorValue::new("TypeError", format!("{func}() argument '{param}' must be a str, got handle"));
-            let _ = err.hint.set(format!("pass its text, as in {func}(str(h))").into());
-            Err(Flow::Error(Rc::new(err)))
+            Err(flow("TypeError", format!("{func}() argument '{param}' must be a str, got handle")).hint(Some(format!("pass its text, as in {func}(str(h))"))))
         }
         other => type_error(format!("{func}() argument '{param}' must be a str, got {}", other.type_name())),
     }
@@ -2039,7 +1946,7 @@ fn error(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     }
     let message = str_arg(&args[1], "error", "message")?;
     let data = args[2].clone();
-    Ok(Value::Error(Rc::new(ErrorValue::with_data(kind.into(), message.into(), data))))
+    Ok(Value::Error(Rc::new(super::error::ErrorValue::with_data(kind.into(), message.into(), data))))
 }
 
 #[cfg(test)]

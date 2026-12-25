@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::runtime::error::render_diag;
-use crate::runtime::interp::quoted_text;
+use crate::runtime::error::{flow, render_diag, Flow};
+use crate::runtime::value::quoted_text;
 use crate::syntax::ast::*;
 use crate::syntax::span::{absolute_clean, display_path, os_message, shown_path, FileId, LoadError, SourceMap, Span};
 use crate::syntax::{check, lexer, parser, Diag};
@@ -48,16 +48,22 @@ pub fn parse_file(sm: &mut SourceMap, path: &Path) -> Result<Parsed, LoadError> 
         }
         Err(e) => return Err(e),
     };
-    let mut program = match lexer::lex(sm, file).and_then(|toks| parser::parse_program(sm, toks)) {
-        Ok(p) => p,
-        Err(d) => return Ok(Parsed::Failed(vec![module_diag(sm, &d)])),
-    };
+    Ok(match parse(sm, file) {
+        Ok(program) => Parsed::Ok { file, program: Rc::new(program) },
+        Err(diags) => Parsed::Failed(diags.iter().map(|d| module_diag(sm, d)).collect()),
+    })
+}
+
+/// A loaded file's program, checked and resolved, or what is wrong with it: the first problem the
+/// lexer or the parser met, else every one the checks found, in source order (4.5).
+pub fn parse(sm: &SourceMap, file: FileId) -> Result<Vec<Stmt>, Vec<Diag>> {
+    let mut program = lexer::lex(sm, file).and_then(|toks| parser::parse_program(sm, toks)).map_err(|d| vec![d])?;
     let diags = check::check(&program);
     if !diags.is_empty() {
-        return Ok(Parsed::Failed(diags.iter().map(|d| module_diag(sm, d)).collect()));
+        return Err(diags);
     }
     crate::syntax::resolve::resolve(&mut program);
-    Ok(Parsed::Ok { file, program: Rc::new(program) })
+    Ok(program)
 }
 
 /// Where `import "spec"` in `importer` points: relative to the importing file's folder,
@@ -101,19 +107,14 @@ impl LinkProblem {
 
     /// What fixes it, for a message that ends with what to do: `remove the link (rm
     /// sub/broken), or make /x/gone`, with `link` the link as typed from the current folder
-    /// (as written, or as messages show it; `remove_command`) (DOCS 3.10).
+    /// (as written, or as messages show it) (DOCS 3.10).
     pub fn fix(&self, link: &str) -> String {
-        let remove = remove_command(link);
+        let remove = format!("rm {}", crate::cli::shell_word(link));
         match (&self.target, self.looped) {
             (Some(to), false) => format!("remove the link ({remove}), or make {}", to.display()),
             _ => format!("remove the link ({remove}), or point it somewhere else"),
         }
     }
-}
-
-/// The command that removes the link `link`.
-fn remove_command(link: &str) -> String {
-    format!("rm {}", crate::cli::shell_word(link))
 }
 
 /// Where the link `at` points, absolute: a relative target (`ln -s ../shared lib`) is relative to
@@ -173,45 +174,36 @@ pub fn link_problem(path: &Path) -> Option<LinkProblem> {
 /// A file builtin's failure on a path through a link that leads nowhere or in a loop (5.10):
 /// `IOError: cannot write 'broken/new.txt': 'broken' is a link to /x/gone, which isn't there`,
 /// `hint: remove the link (rm broken), or make /x/gone`, not a `make_dir` hint that would fail.
-pub fn link_error(verb: &str, path: &str) -> Option<crate::runtime::error::ErrorValue> {
+pub fn link_error(verb: &str, path: &str) -> Option<Flow> {
     let link = link_problem(Path::new(path))?;
     let written = written_prefix(path, &link.at);
     let name = if link.at == Path::new(path) { "it".to_string() } else { format!("'{written}'") };
-    let err = crate::runtime::error::ErrorValue::new("IOError", shown_path(&format!("cannot {verb} '{path}': {}", link.problem(&name))));
-    let _ = err.hint.set(shown_path(&link.fix(&written)).into());
-    Some(err)
+    Some(flow("IOError", shown_path(&format!("cannot {verb} '{path}': {}", link.problem(&name)))).hint(Some(shown_path(&link.fix(&written)))))
 }
 
 fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, ImportFailure> {
     let target = resolve(sm, importer, spec);
+    // A pipe or a device (a FIFO, a link to /dev/zero, /dev/stdin from a pipe) would never end being
+    // read; the entry FILE is refused the same way (19.1).
+    if std::fs::metadata(&target).is_ok_and(|m| !m.is_dir() && !m.is_file()) {
+        return Err((format!("cannot import '{spec}': it is a pipe or a device, not a file"), None));
+    }
     let found = match std::fs::canonicalize(&target) {
         Ok(found) => found,
-        // There, but it can't be followed: a link to a file that isn't there, a link in a loop
-        // (ELOOP), or the OS's reason, as for FILE (19.1).
-        // A link to an anonymous pipe (/dev/stdin from a pipe, /proc/self/fd/0, <(…)) is there
-        // to the OS, which follows /proc's links, though canonicalize can't name its target.
-        Err(e) if std::fs::symlink_metadata(&target).is_ok() => {
-            if std::fs::metadata(&target).is_ok_and(|m| !m.is_dir() && !m.is_file()) {
-                return Err((format!("cannot import '{spec}': it is a pipe or a device, not a file"), None));
-            }
-            // A link that leads nowhere (its target absolute) or in a loop: that, and what fixes it,
-            // as for a folder on the way (DOCS 3.10; the second review of round 19).
-            if let Some(link) = link_problem(&target).filter(|l| l.at == target) {
-                return Err((format!("cannot import '{spec}': {}", link.problem("it")), Some(link.fix(&shown(&link.at)))));
-            }
-            let message = if is_link_loop(&e) { format!("cannot import '{spec}': it is a link in a loop") } else { format!("cannot import '{spec}': {}", os_message(&e)) };
-            return Err((message, None));
-        }
         Err(e) => {
-            // A link on the way that leads nowhere or in a loop (DOCS 3.10).
+            let lstat = std::fs::symlink_metadata(&target);
+            // A link that leads nowhere (its target absolute) or in a loop, the path itself or on the
+            // way: that, and what fixes it (DOCS 3.10).
             if let Some(link) = link_problem(&target) {
                 let at = shown(&link.at);
-                return Err((format!("cannot import '{spec}': {}", link.problem(&format!("'{at}'"))), Some(link.fix(&at))));
+                let name = if lstat.is_ok() { "it".to_string() } else { format!("'{at}'") };
+                return Err((format!("cannot import '{spec}': {}", link.problem(&name)), Some(link.fix(&at))));
             }
-            // There, in a folder V2 may not read (a deny inherited from it): the OS's reason.
-            let lstat = std::fs::symlink_metadata(&target).err();
-            if e.kind() == std::io::ErrorKind::PermissionDenied || lstat.is_some_and(|l| l.kind() == std::io::ErrorKind::PermissionDenied) {
-                return Err((format!("cannot import '{spec}': {}", os_message(&e)), None));
+            // There, but it can't be followed, or in a folder V2 may not read: the OS's reason.
+            let denied = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+            if lstat.is_ok() || denied(&e) || lstat.is_err_and(|l| denied(&l)) {
+                let why = if is_link_loop(&e) { "it is a link in a loop".to_string() } else { os_message(&e) };
+                return Err((format!("cannot import '{spec}': {why}"), None));
             }
             // `import "./util" as util` for util.v2.
             let with = target.with_file_name(format!("{}.v2", target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
@@ -221,11 +213,6 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
             return Err((format!("cannot find module '{spec}' (looked for {}){hint}{near}", shown(&target)), twin));
         }
     };
-    // A pipe or a device (a FIFO, a link to /dev/zero) would never end being read; the entry
-    // FILE is refused the same way (19.1).
-    if std::fs::metadata(&found).is_ok_and(|m| !m.is_dir() && !m.is_file()) {
-        return Err((format!("cannot import '{spec}': it is a pipe or a device, not a file"), None));
-    }
     // A folder: one of its .v2 files is what to write.
     if found.is_dir() {
         let mut names: Vec<String> = std::fs::read_dir(&found)
@@ -400,24 +387,16 @@ pub fn load_entry(sm: &mut SourceMap, path: &str, note: &dyn Fn()) -> Result<(Fi
             return Err(1);
         }
     };
-    let mut program = match lexer::lex(sm, file).and_then(|toks| parser::parse_program(sm, toks)) {
+    let program = match parse(sm, file) {
         Ok(p) => p,
-        Err(d) => {
-            stderr!("{}", render_diag(sm, &d));
+        Err(diags) => {
+            for d in &diags {
+                stderr!("{}", render_diag(sm, d));
+            }
             note();
             return Err(1);
         }
     };
-    // Static checks report every violation, in source order (4.5).
-    let diags = check::check(&program);
-    if !diags.is_empty() {
-        for d in &diags {
-            stderr!("{}", render_diag(sm, d));
-        }
-        note();
-        return Err(1);
-    }
-    crate::syntax::resolve::resolve(&mut program);
     let mut parsed = HashMap::new();
     parse_graph(sm, file, &program, &mut parsed);
     Ok((file, program, parsed))
@@ -468,54 +447,24 @@ pub fn import_sites(program: &[Stmt]) -> Vec<(Rc<str>, Span)> {
 /// longest existing part canonicalized, so links in it show the real folder.
 pub fn shown(path: &Path) -> Rc<str> {
     let clean = absolute_clean(path);
-    let mut existing = clean.clone();
-    let mut rest = Vec::new();
-    while canonical(&existing).is_none() {
-        match existing.file_name() {
-            Some(name) => {
-                rest.push(name.to_os_string());
-                existing.pop();
-            }
-            None => return display_path(&clean),
-        }
-    }
-    let mut full = canonical(&existing).unwrap_or(existing);
-    for name in rest.iter().rev() {
-        full.push(name);
-    }
-    display_path(&full)
+    let real = clean.ancestors().find_map(|p| {
+        let mut full = canonical(p)?;
+        full.extend(clean.strip_prefix(p).ok()?);
+        Some(full)
+    });
+    display_path(real.as_ref().unwrap_or(&clean))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A link to a folder.
-    pub(crate) fn dir_link(link: &Path, target: &Path) {
-        std::os::unix::fs::symlink(target, link).unwrap();
-    }
-
     #[test]
-    fn links_that_lead_nowhere_or_in_a_loop_are_found() {
-        // DOCS 3.10 (round 19): a folder part of the path.
+    fn links_that_lead_somewhere_are_no_problem() {
+        // What a bad link's message says is in tests/run.rs (DOCS 3.10).
         let d = crate::testing::temp("links");
-        std::fs::create_dir_all(d.join("gone")).unwrap();
         std::fs::create_dir_all(d.join("real")).unwrap();
-        dir_link(&d.join("broken"), &d.join("gone"));
-        std::fs::remove_dir(d.join("gone")).unwrap();
-        dir_link(&d.join("loop1"), &d.join("loop2"));
-        dir_link(&d.join("loop2"), &d.join("loop1"));
-        dir_link(&d.join("fine"), &d.join("real"));
-        let broken = link_problem(&d.join("broken").join("lib.v2")).expect("the broken link");
-        assert_eq!(broken.at, d.join("broken"));
-        assert_eq!(broken.problem("'broken'"), format!("'broken' is a link to {}, which isn't there", d.join("gone").display()));
-        // The link as given, in the command the shell needs (`remove_command`).
-        let remove = remove_command("broken");
-        assert_eq!(broken.fix("broken"), format!("remove the link ({remove}), or make {}", d.join("gone").display()));
-        let looped = link_problem(&d.join("loop1").join("x").join("y.v2")).expect("the loop");
-        assert_eq!((looped.at.clone(), looped.problem("it")), (d.join("loop1"), "it is a link in a loop".to_string()));
-        assert!(looped.fix("loop1").ends_with(" loop1), or point it somewhere else"), "{}", looped.fix("loop1"));
-        // A link that leads somewhere, and a path that simply isn't there, have none.
+        std::os::unix::fs::symlink(d.join("real"), d.join("fine")).unwrap();
         assert!(link_problem(&d.join("fine").join("nope.v2")).is_none());
         assert!(link_problem(&d.join("nope").join("x.v2")).is_none());
         assert_eq!(written_prefix("a/broken/x.txt", Path::new("a").join("broken").as_path()), "a/broken");
@@ -529,13 +478,5 @@ mod tests {
         assert_eq!(link_target(&base.join("sub").join("broken"), Path::new("../gone")), absolute_clean(&base.join("gone")));
         assert_eq!(link_target(&base.join("sub").join("broken"), Path::new("gone")), absolute_clean(&base.join("sub").join("gone")));
         assert_eq!(link_target(&base.join("broken"), &base.join("abs")), base.join("abs"));
-        // A real one: its folder as it really is.
-        let d = crate::testing::temp("rellink");
-        std::fs::create_dir_all(d.join("sub")).unwrap();
-        std::os::unix::fs::symlink("gone", d.join("sub").join("broken")).unwrap();
-        let link = link_problem(&d.join("sub").join("broken").join("main.v2")).expect("the broken link");
-        let gone = canonical(&d.join("sub")).unwrap().join("gone");
-        assert_eq!(link.problem("'sub/broken'"), format!("'sub/broken' is a link to {}, which isn't there", gone.display()));
-        assert_eq!(link.fix("sub/broken"), format!("remove the link (rm sub/broken), or make {}", gone.display()));
     }
 }

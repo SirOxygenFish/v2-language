@@ -225,8 +225,6 @@ pub static DICT_METHODS: &[MethodDef] = &[
     m("copy", NONE, |_, r, _, _| Ok(Value::dict(the_dict(r).borrow().clone()))),
 ];
 
-/// The method table of a receiver type.
-/// Which methods table `table` gives `v`: 1 to 4, 0 for none (a method name's cache, 5.5).
 pub const STR_KIND: u32 = 1;
 pub const LIST_KIND: u32 = 3;
 pub const DICT_KIND: u32 = 4;
@@ -255,6 +253,7 @@ pub fn no_target(v: &Value, plain: bool) -> bool {
     }
 }
 
+/// Which methods table `table` gives `v`: 1 to 4, 0 for none (a method name's cache, 5.5).
 pub fn table_kind(v: &Value) -> u32 {
     match v {
         Value::Str(_) => STR_KIND,
@@ -265,6 +264,7 @@ pub fn table_kind(v: &Value) -> u32 {
     }
 }
 
+/// The method table of a receiver type.
 pub fn table(v: &Value) -> Option<&'static [MethodDef]> {
     match v {
         Value::Str(_) => Some(STR_METHODS),
@@ -338,14 +338,11 @@ pub fn member_key_error<T>(key: &str, d: &Dict) -> Exec<T> {
     let Err(Flow::Error(e)) = key_error::<T>(key, d) else { unreachable!("key_error fails") };
     // `d.keys` without the call reads a key named keys.
     if DICT_METHODS.iter().any(|m| m.name == key) {
-        let err = super::error::ErrorValue::new("KeyError", &*e.message);
-        let _ = err.hint.set(format!("{key} is a method of dicts, so call it, as in d.{key}()").into());
-        return Err(Flow::Error(Rc::new(err)));
+        let _ = e.hint.set(format!("{key} is a method of dicts, so call it, as in d.{key}()").into());
+    } else if key.starts_with('_') {
+        return fail("KeyError", format!("{} (an imported .v2 file keeps names that start with _ to itself)", e.message));
     }
-    if !key.starts_with('_') {
-        return Err(Flow::Error(e));
-    }
-    fail("KeyError", format!("{} (an imported .v2 file keeps names that start with _ to itself)", e.message))
+    Err(Flow::Error(e))
 }
 
 /// `lines()`: the text split at `\n`, `\r\n` and a lone `\r` (an old Mac file), without the
@@ -369,7 +366,6 @@ pub fn text_lines(s: &str) -> Vec<&str> {
     out
 }
 
-/// `split(sep = null)`: without `sep`, on runs of whitespace with no empty parts (5.11).
 /// `upper` and `lower`: ASCII changed in the new string itself.
 fn in_case(s: &str, ascii: fn(&mut str), any: fn(&str) -> String) -> Value {
     if !s.is_ascii() {
@@ -380,6 +376,7 @@ fn in_case(s: &str, ascii: fn(&mut str), any: fn(&str) -> String) -> Value {
     Value::Str(new.into())
 }
 
+/// `split(sep = null)`: without `sep`, on runs of whitespace with no empty parts (5.11).
 fn str_split(_: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Value> {
     if let Value::Null = a[0] {
         return Ok(Value::list(the_str(r).split_whitespace().map(Value::str).collect()));

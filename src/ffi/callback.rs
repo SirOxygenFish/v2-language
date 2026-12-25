@@ -11,7 +11,7 @@ use libffi::low::{closure_alloc, ffi_cif, prep_closure};
 use libffi::middle::Cif;
 
 use super::types::{CTy, FnTy};
-use crate::runtime::error::{ErrorValue, Flow};
+use crate::runtime::error::{flow, Flow};
 use crate::runtime::value::Value;
 
 /// What a closure calls: the V2 function, its C signature and the `Cif` libffi reads it by.
@@ -61,7 +61,7 @@ fn pend(flow: Flow) {
 }
 
 fn marshal(message: String) -> Flow {
-    Flow::Error(Rc::new(ErrorValue::new("ConvertError", message)))
+    flow("ConvertError", message)
 }
 
 /// The C function pointer for `v` with signature `f`: made at the first use, then the same.

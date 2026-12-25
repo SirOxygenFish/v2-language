@@ -11,12 +11,12 @@ use std::rc::Rc;
 use super::builtins::{Out, BUILTINS, POSITIONAL_ONLY};
 use super::call::{bind, bind_spec, Named, Param};
 use super::env::{self, declare_at, lookup, new_frame, AssignError, Env, WriteError};
-use super::error::{fail, type_error, with_suggestion, ErrorValue, Exec, Flow};
+use super::error::{fail, flow, type_error, with_suggestion, ErrorValue, Exec, Flow};
 use super::methods::{self, index_error, key_error, normalize};
 use super::module::{self, Parsed};
 use super::ops::{self, MAX_VALUE_DEPTH};
 use super::strings::CharCache;
-use super::value::{bytes_repr, copied, float_str, quoted, Callable, Dict, DictMap, Str, Value};
+use super::value::{bytes_repr, copied, float_str, quoted, quoted_text, Callable, Dict, DictMap, Str, Value};
 use crate::engines::handles::HandleRef;
 use crate::engines::imports::{FileScope, Route};
 use crate::engines::process::stop_if_interrupted;
@@ -252,13 +252,6 @@ fn getenv_advice(var: Option<&str>) -> String {
     }
 }
 
-/// `s` as a V2 string literal.
-pub(crate) fn quoted_text(s: &str) -> String {
-    let mut out = String::new();
-    quoted(s, &mut out);
-    out
-}
-
 /// `x.items()`, `x.iteritems()`, `x.iterrows()`, `x.entries()`: a loop over pairs, which Python and
 /// JavaScript unpack (5.8). The method's name and the span of `x`.
 fn pairs_call(e: &Expr) -> Option<(&'static str, Span)> {
@@ -352,6 +345,22 @@ fn grow_entry(d: &Dict, key: &str, old: Str, piece: &str) -> Result<(), Str> {
     }
 }
 
+/// The key and value of a worker's item of a mapping, a list of two (11.4).
+fn mapping_pair(item: &Value) -> Option<(Value, Value)> {
+    match item {
+        Value::List(p) if p.borrow().len() == 2 => Some((p.borrow()[0].clone(), p.borrow()[1].clone())),
+        _ => None,
+    }
+}
+
+/// `f`, if it is a compiled closure of one parameter: its code, its frame and its name.
+fn one_param(f: &Value) -> Option<(&vm::Code, &Env, &Rc<str>)> {
+    let Value::Func(c) = f else { return None };
+    let Callable::Closure { decl, env, name } = &**c else { return None };
+    let one = decl.params.len() == 1 && decl.rest.is_none();
+    Some((one.then(|| vm::compiled(decl))??, env, name))
+}
+
 impl Interp {
     /// `parsed` holds the files the entry file's imports name (6.1 step 2); `stack_size` is the
     /// size of the thread this runs on, and the guard trips at 7/8 of it.
@@ -416,17 +425,8 @@ impl Interp {
 
     /// `import "spec" as name` (6.4): the module's namespace dict.
     fn import(&mut self, spec: &str, at: Span) -> Exec<Value> {
-        let path = match module::locate(&self.sm, at.file, spec) {
-            Ok(p) => p,
-            // With what fixes it, for a link on the way that leads nowhere.
-            Err((msg, hint)) => {
-                let e = ErrorValue::new("ImportError", msg);
-                if let Some(h) = hint {
-                    let _ = e.hint.set(h.into());
-                }
-                return Err(self.raise(Flow::Error(Rc::new(e)), at));
-            }
-        };
+        // With what fixes it, for a link on the way that leads nowhere.
+        let path = module::locate(&self.sm, at.file, spec).map_err(|(msg, hint)| self.raise(flow("ImportError", msg).hint(hint), at))?;
         match self.modules.get(&path) {
             Some(ModuleState::Done(ns)) => return Ok(ns.clone()),
             // A module's top level never runs twice: the same error again (it keeps its
@@ -453,11 +453,7 @@ impl Interp {
                         crate::syntax::span::LoadError::Io(m, hint) => (m, hint),
                         crate::syntax::span::LoadError::NotUtf8 { message, .. } => (message.into(), None),
                     };
-                    let e = ErrorValue::new("ImportError", shown_path(&format!("cannot import '{spec}': {msg}")));
-                    if let Some(h) = hint {
-                        let _ = e.hint.set(h.into());
-                    }
-                    return Err(self.raise(Flow::Error(Rc::new(e)), at));
+                    return Err(self.raise(flow("ImportError", shown_path(&format!("cannot import '{spec}': {msg}"))).hint(hint), at));
                 }
             },
         };
@@ -519,7 +515,6 @@ impl Interp {
 
     // -- errors ---------------------------------------------------------------------------------
 
-    /// Fill in the location and trace of an error the first time it is raised (5.9).
     /// The files parsed at startup and not imported yet (6.1 step 2), for 15.4's Go library.
     pub(crate) fn parsed_programs(&self) -> Vec<(FileId, Rc<Vec<Stmt>>)> {
         self.parsed
@@ -531,6 +526,7 @@ impl Interp {
             .collect()
     }
 
+    /// Fill in the location and trace of an error the first time it is raised (5.9).
     pub fn raise(&self, flow: Flow, span: Span) -> Flow {
         if let Flow::Error(e) = &flow {
             if e.span.get().is_none() {
@@ -549,7 +545,7 @@ impl Interp {
         r.map_err(|f| self.raise(f, span))
     }
 
-    fn fail_at<T>(&self, kind: &str, message: impl Into<Rc<str>>, span: Span) -> Exec<T> {
+    pub(crate) fn fail_at<T>(&self, kind: &str, message: impl Into<Rc<str>>, span: Span) -> Exec<T> {
         self.at(fail(kind, message), span)
     }
 
@@ -651,10 +647,8 @@ impl Interp {
             None => decl.anon_name.get_or_init(|| format!("func@{}:{}", self.sm.file(decl.span.file).display, decl.span.line).into()).clone(),
         };
         // A cycle through this closure can run through any frame from here up (5.1).
-        let mut frame = Some(env);
-        while let Some(f) = frame {
+        for f in env::chain(env) {
             f.closures.set(f.closures.get() + 1);
-            frame = f.parent.as_ref();
         }
         Value::func(Callable::Closure { decl: decl.clone(), env: env.clone(), name })
     }
@@ -733,23 +727,14 @@ impl Interp {
             StmtKind::Expr(e) => self.eval(e, env).map(|_| ()),
             StmtKind::Assign { target: Target::Name(n, Loc::Slot { hops, index }), op: None, value } => {
                 let v = self.eval(value, env)?;
-                match env::write(env, *hops, *index, v) {
-                    Ok(()) => Ok(()),
-                    Err(e) => self.write_failed(n, e, env),
-                }
+                env::write(env, *hops, *index, v).or_else(|e| self.write_failed(n, e, env))
             }
             // `i += 1`: ints added in place of the general path (overflow goes on to it).
             StmtKind::Assign { target: target @ Target::Name(n, loc @ Loc::Slot { hops, index }), op: Some((op, op_span)), value } => {
                 // A right side that can't change anything (an int, a variable holding one): the
                 // order of the two reads doesn't matter, so the slot is updated under one borrow.
                 if let Some(q) = self.peek_int(value, env) {
-                    let done = env::update_int(env, *hops, *index, |p| match op {
-                        BinOp::Add => p.checked_add(q),
-                        BinOp::Sub => p.checked_sub(q),
-                        BinOp::Mul => p.checked_mul(q),
-                        _ => None,
-                    });
-                    if done {
+                    if env::update_int(env, *hops, *index, |p| vm::int_fast(*op, p, q)) {
                         return Ok(());
                     }
                 }
@@ -782,17 +767,8 @@ impl Interp {
             Some(p) => {
                 let rhs = self.leaf(value, env)?;
                 if let Value::Int(q) = rhs {
-                    let fast = match op {
-                        BinOp::Add => p.checked_add(q),
-                        BinOp::Sub => p.checked_sub(q),
-                        BinOp::Mul => p.checked_mul(q),
-                        _ => None,
-                    };
-                    if let Some(r) = fast {
-                        return match env::write(env, hops, index, Value::Int(r)) {
-                            Ok(()) => Ok(()),
-                            Err(e) => self.write_failed(n, e, env),
-                        };
+                    if let Some(r) = vm::int_fast(op, p, q) {
+                        return env::write(env, hops, index, Value::Int(r)).or_else(|e| self.write_failed(n, e, env));
                     }
                 }
                 self.compound(n, loc, op, op_span, Value::Int(p), rhs, env)
@@ -828,7 +804,7 @@ impl Interp {
                 let mut shared = None;
                 let r = self.exec_while(cond, body, env, &mut shared);
                 if let Some(frame) = shared {
-                    env::release_shared(frame);
+                    env::pool(frame);
                 }
                 r?
             }
@@ -933,8 +909,6 @@ impl Interp {
         }
     }
 
-    /// `target = value` / `target op= value`: the target's container and key are evaluated once,
-    /// before the value (5.3). `+=` on two strs grows the target's string in place where it can.
 /// `n op= rhs` once both sides are known (5.3): a string grows in place when it can
     /// (`in_place`), else `old op rhs` is stored.
     #[allow(clippy::too_many_arguments)]
@@ -953,14 +927,13 @@ impl Interp {
     /// Store `new` in the variable `n` (5.6).
     fn store(&mut self, n: &Name, loc: Loc, new: Value, env: &Env) -> Exec<()> {
         match loc {
-            Loc::Slot { hops, index } => match env::write(env, hops, index, new) {
-                Ok(()) => Ok(()),
-                Err(e) => self.write_failed(n, e, env),
-            },
+            Loc::Slot { hops, index } => env::write(env, hops, index, new).or_else(|e| self.write_failed(n, e, env)),
             _ => self.assign_by_name(n, new, env),
         }
     }
 
+    /// `target = value` / `target op= value`: the target's container and key are evaluated once,
+    /// before the value (5.3). `+=` on two strs grows the target's string in place where it can.
     fn assign(&mut self, target: &Target, op: Option<(BinOp, Span)>, value: &Expr, env: &Env) -> Exec<()> {
         match target {
             Target::Name(n, loc) => match op {
@@ -1012,9 +985,7 @@ impl Interp {
     /// steps too (5.12).
     pub(super) fn set_member_step(&mut self, o: Value, name: &Name, new: Value) -> Exec<()> {
         let r = self.set_member(&o, name, new);
-        let r = self.at(r, name.span);
-        drop(o);
-        r
+        self.at(r, name.span)
     }
 
     /// `o.name op= rhs`, the old value read before `rhs` was evaluated: a string grows in place
@@ -1026,33 +997,19 @@ impl Interp {
             Value::Dict(d) => grow_entry(d, &name.text, s, piece),
             _ => Err(s),
         }) {
-            Ok(()) => {
-                drop(rhs);
-                drop(o);
-                return Ok(());
-            }
+            Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = self.at(ops::binop(op, &old, &rhs), op_span);
+        let new = self.at(ops::binop(op, &old, &rhs), op_span)?;
         drop(old);
         drop(rhs);
-        let new = match new {
-            Ok(v) => v,
-            Err(flow) => {
-                drop(o);
-                return Err(flow);
-            }
-        };
         self.set_member_step(o, name, new)
     }
 
     /// `o[k] = new`, all known; `k` then `o` go after.
     pub(super) fn set_index_step(&mut self, o: Value, k: Value, new: Value, bracket: Span) -> Exec<()> {
         let r = self.set_index(&o, &k, new, bracket);
-        let r = self.at(r, bracket);
-        drop(k);
-        drop(o);
-        r
+        self.at(r, bracket)
     }
 
     /// `o[k] op= rhs`, as `member_compound_step`.
@@ -1069,25 +1026,12 @@ impl Interp {
             (Value::Dict(d), Value::Str(key)) => grow_entry(d, key, s, piece),
             _ => Err(s),
         }) {
-            Ok(()) => {
-                drop(rhs);
-                drop(k);
-                drop(o);
-                return Ok(());
-            }
+            Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = self.at(ops::binop(op, &old, &rhs), op_span);
+        let new = self.at(ops::binop(op, &old, &rhs), op_span)?;
         drop(old);
         drop(rhs);
-        let new = match new {
-            Ok(v) => v,
-            Err(flow) => {
-                drop(k);
-                drop(o);
-                return Err(flow);
-            }
-        };
         self.set_index_step(o, k, new, bracket)
     }
 
@@ -1162,10 +1106,8 @@ impl Interp {
 
     #[inline(never)]
     fn kept_iteration(&mut self, body: &Body, env: &Env, vars: LoopVars, shared: &mut Option<Env>) -> Exec<bool> {
-        let own = (vars.0 .1.clone(), vars.1.as_ref().map(|(_, v)| v.clone()));
-        let r = self.iteration(body, env, vars, shared);
-        drop(own);
-        r
+        let _own = (vars.0 .1.clone(), vars.1.as_ref().map(|(_, v)| v.clone()));
+        self.iteration(body, env, vars, shared)
     }
 
     /// `for` evaluates its iterable once and walks a snapshot of it (5.8).
@@ -1173,7 +1115,7 @@ impl Interp {
         let mut shared = None;
         let r = self.exec_for_in(first, second, iter, body, env, &mut shared);
         if let Some(frame) = shared {
-            env::release_shared(frame);
+            env::pool(frame);
         }
         r
     }
@@ -1267,24 +1209,18 @@ impl Interp {
     #[cold]
     pub(super) fn pairs_error(&self, e: &Expr, first: &Name, second: Option<&Name>) -> Flow {
         let (message, hint) = pairs_texts(&self.sm, e, first, second).expect("a loop over pairs");
-        let err = ErrorValue::new("TypeError", message);
-        let _ = err.hint.set(hint.into());
-        self.raise(Flow::Error(Rc::new(err)), e.span)
+        self.raise(flow("TypeError", message).hint(Some(hint)), e.span)
     }
 
     /// `for` over a value that has no items.
     #[cold]
     pub(super) fn cannot_iterate(&self, other: &Value, e: &Expr) -> Flow {
-        let err = ErrorValue::new("TypeError", format!("cannot iterate over {}", other.type_name()));
         let hint = match other {
             Value::Int(n) => Some(format!("to count, write for i in 0..{n} (0 up to {})", n.wrapping_sub(1))),
             Value::Null => Some(self.null_hint(e)),
             _ => None,
         };
-        if let Some(h) = hint {
-            let _ = err.hint.set(h.into());
-        }
-        self.raise(Flow::Error(Rc::new(err)), e.span)
+        self.raise(flow("TypeError", format!("cannot iterate over {}", other.type_name())).hint(hint), e.span)
     }
 
     /// `for` over a handle (11.4): batches of items from the worker's iterator. A mapping gives
@@ -1298,17 +1234,10 @@ impl Interp {
             let (items, done) = self.handle_next(&it, at)?;
             for item in items {
                 let vars = if mapping {
-                    let (k, v) = match &item {
-                        Value::List(pair) if pair.borrow().len() == 2 => {
-                            let pair = pair.borrow();
-                            (pair[0].clone(), pair[1].clone())
-                        }
-                        _ => return self.fail_at("ProtocolError", format!("language '{}' sent a mapping item that is not a pair", h.tag), at),
+                    let Some((k, v)) = mapping_pair(&item) else {
+                        return self.fail_at("ProtocolError", format!("language '{}' sent a mapping item that is not a pair", h.tag), at);
                     };
-                    match second {
-                        Some(s) => ((first, k), Some((s, v))),
-                        None => ((first, k), None),
-                    }
+                    ((first, k), second.map(|s| (s, v)))
                 } else {
                     match second {
                         Some(s) => ((first, Value::Int(index)), Some((s, item))),
@@ -1397,9 +1326,9 @@ impl Interp {
         if !super::builtins::BUILTINS.iter().any(|b| b.name == &**name) {
             return None;
         }
-        let err = ErrorValue::new("TypeError", format!("'{name}' is {} here, not a function", f.a_type_name()));
-        let _ = err.hint.set(format!("a variable named '{name}' hides V2's {name}(): give the variable another name").into());
-        Some(self.raise(Flow::Error(Rc::new(err)), callee.span))
+        let err = flow("TypeError", format!("'{name}' is {} here, not a function", f.a_type_name()))
+            .hint(Some(format!("a variable named '{name}' hides V2's {name}(): give the variable another name")));
+        Some(self.raise(err, callee.span))
     }
 
     /// `sleep(0,5)`: an `ArityError` of a builtin given more arguments than it takes, two or more
@@ -1621,9 +1550,7 @@ impl Interp {
     pub(crate) fn member_step(&mut self, o: Value, name: &Name) -> Exec<Value> {
         let o = self.settled(o, name.span)?;
         let r = self.member(&o, name);
-        let r = self.at(r, name.span);
-        drop(o);
-        r
+        self.at(r, name.span)
     }
 
     /// `obj[k]`, both known, with its hints; then `k` and `o` go, in that order.
@@ -1644,20 +1571,13 @@ impl Interp {
                 let _ = e.hint.set("xs.get(i, default) gives a default past the end; or check len(xs) first".into());
             }
         }
-        let r = self.at(r, bracket);
-        drop(k);
-        drop(o);
-        r
+        self.at(r, bracket)
     }
 
     /// `o[lo:hi]`, all known; then `hi`, `lo` and `o` go, in that order.
     pub(super) fn slice_step(&mut self, bracket: Span, o: Value, lo: Option<Value>, hi: Option<Value>) -> Exec<Value> {
         let r = self.slice(&o, lo.as_ref(), hi.as_ref());
-        let r = self.at(r, bracket);
-        drop(hi);
-        drop(lo);
-        drop(o);
-        r
+        self.at(r, bracket)
     }
 
     /// What `obj.name(…)` calls, `o` settled, before its arguments (5.5), with the hint for
@@ -1869,7 +1789,7 @@ impl Interp {
         }
         self.enter(name, at)?;
         let frame = new_frame(&decl.layout, Some(captured));
-        let r = match self.fill_params(decl, &frame, &mut values) {
+        let r = match self.fill_params(decl, &frame, values.iter_mut().map(Option::take)) {
             Ok(()) => self.run_body(decl, &frame),
             // What no parameter took goes before the frame, as the binder's path has it.
             Err(flow) => {
@@ -1882,24 +1802,10 @@ impl Interp {
         r
     }
 
-    /// Each parameter in order: the next of `pos`, or its default evaluated in `frame` (5.7 step 4).
-    fn fill_params_pos(&mut self, decl: &FuncDecl, frame: &Env, pos: Vec<Value>) -> Exec<()> {
-        let mut pos = pos.into_iter();
-        for (pname, default) in &decl.params {
-            let v = match (pos.next(), default) {
-                (Some(v), _) => v,
-                (None, Some(d)) => self.eval(d, frame)?,
-                (None, None) => unreachable!("checked by the caller"),
-            };
-            declare_at(frame, pname.slot, v, false);
-        }
-        Ok(())
-    }
-
     /// Each parameter in order: its argument, or its default evaluated in `frame` (5.7 step 4).
-    fn fill_params(&mut self, decl: &FuncDecl, frame: &Env, values: &mut [Option<Value>]) -> Exec<()> {
-        for (i, (pname, default)) in decl.params.iter().enumerate() {
-            let v = match (values[i].take(), default) {
+    fn fill_params(&mut self, decl: &FuncDecl, frame: &Env, mut values: impl Iterator<Item = Option<Value>>) -> Exec<()> {
+        for (pname, default) in &decl.params {
+            let v = match (values.next().flatten(), default) {
                 (Some(v), _) => v,
                 (None, Some(d)) => self.eval(d, frame)?,
                 (None, None) => unreachable!("checked by the caller"),
@@ -1942,6 +1848,13 @@ impl Interp {
         Ok(())
     }
 
+    /// `f(...x)` for an `x` that isn't a list; JavaScript's `f(...opts)` is for named arguments.
+    #[cold]
+    fn spread_error(&self, x: &Value, at: Span) -> Flow {
+        let hint = matches!(x, Value::Dict(_)).then_some(crate::syntax::lexer::KWARGS_HINT);
+        self.raise(flow("TypeError", format!("spread argument must be a list, got {}", x.type_name())).hint(hint), at)
+    }
+
     /// Arguments left to right; `...xs` must be a list and expands in place (5.7).
     fn args(&mut self, args: &[Arg], env: &Env) -> Exec<(Vec<Value>, Named)> {
         let mut pos = Vec::with_capacity(args.len());
@@ -1952,14 +1865,7 @@ impl Interp {
                 Arg::Named(n, x) => named.push((n.text.clone(), self.eval(x, env)?)),
                 Arg::Spread(x) => match self.eval(x, env)? {
                     Value::List(l) => pos.extend(l.borrow().iter().cloned()),
-                    other => {
-                        let err = self.fail_at("TypeError", format!("spread argument must be a list, got {}", other.type_name()), x.span);
-                        // JavaScript's `f(...opts)` for named arguments.
-                        if let (Value::Dict(_), Err(Flow::Error(e))) = (&other, &err) {
-                            let _ = e.hint.set(crate::syntax::lexer::KWARGS_HINT.into());
-                        }
-                        return err;
-                    }
+                    other => return Err(self.spread_error(&other, x.span)),
                 },
             }
         }
@@ -1996,7 +1902,6 @@ impl Interp {
                     return Ok(());
                 }
                 let x = match v {
-                    Value::Int(i) => i as f64,
                     Value::Float(x) => x,
                     Value::Handle(h) => {
                         let msg = format!("the :.{n}f format needs a number, got handle");
@@ -2022,14 +1927,8 @@ impl Interp {
     /// `call_value(f, [x])`: a callback's call (`map`, `filter`, a `sort` key). A compiled closure
     /// of one parameter runs in its window with no argument list made, as `call_value` runs it.
     pub fn call_one(&mut self, f: &Value, x: Value, at: Span) -> Exec<Value> {
-        if let Value::Func(c) = f {
-            if let Callable::Closure { decl, env, name } = &**c {
-                if decl.params.len() == 1 && decl.rest.is_none() {
-                    if let Some(code) = vm::compiled(decl) {
-                        return self.call_compiled_values(code, env, name, std::iter::once(x), at);
-                    }
-                }
-            }
+        if let Some((code, env, name)) = one_param(f) {
+            return self.call_compiled_values(code, env, name, std::iter::once(x), at);
         }
         self.call_value(f, vec![x], Vec::new(), at)
     }
@@ -2038,14 +1937,8 @@ impl Interp {
     /// result (`map`, `filter`, a sort's keys): `call_one` each time, but a compiled closure's call is
     /// made ready once for all of them (`run_each`).
     pub fn call_each<K>(&mut self, f: &Value, mut next: impl FnMut() -> Option<(Value, K)>, at: Span, mut take: impl FnMut(K, Value)) -> Exec<()> {
-        if let Value::Func(c) = f {
-            if let Callable::Closure { decl, env, name } = &**c {
-                if decl.params.len() == 1 && decl.rest.is_none() {
-                    if let Some(code) = vm::compiled(decl) {
-                        self.run_each(code, env, name, &mut next, at, &mut take)?;
-                    }
-                }
-            }
+        if let Some((code, env, name)) = one_param(f) {
+            self.run_each(code, env, name, &mut next, at, &mut take)?;
         }
         while let Some((x, k)) = next() {
             let v = self.call_one(f, x, at)?;
@@ -2110,7 +2003,7 @@ impl Interp {
                     }
                     self.enter(name, call_site)?;
                     let frame = new_frame(&decl.layout, Some(env));
-                    let r = self.fill_params_pos(decl, &frame, pos).and_then(|()| self.run_body(decl, &frame));
+                    let r = self.fill_params(decl, &frame, pos.into_iter().map(Some)).and_then(|()| self.run_body(decl, &frame));
                     env::leave(frame);
                     self.end_call();
                     return r;
@@ -2139,14 +2032,7 @@ impl Interp {
     }
 
     fn run_closure_in(&mut self, decl: &FuncDecl, frame: &Env, mut bound: Vec<Option<Value>>) -> Exec<Value> {
-        for (i, (pname, default)) in decl.params.iter().enumerate() {
-            let v = match (bound[i].take(), default) {
-                (Some(v), _) => v,
-                (None, Some(d)) => self.eval(d, frame)?,
-                (None, None) => unreachable!("the binder checked required parameters"),
-            };
-            declare_at(frame, pname.slot, v, false);
-        }
+        self.fill_params(decl, frame, bound.iter_mut().map(Option::take))?;
         if let Some(r) = &decl.rest {
             let v = bound.last_mut().and_then(Option::take).unwrap_or_else(|| Value::list(Vec::new()));
             declare_at(frame, r.slot, v, false);
@@ -2213,14 +2099,14 @@ impl Interp {
         self.run_framed(code, frame)
     }
 
-    /// `r.name(args)` (5.5): a dict key holding a function, or a handle (a foreign callable got as
-    /// a value), wins over the dict methods. The callee is resolved before the arguments run (5.7).
     /// Whether `o.name(…)` finds a method: else the TypeError a call of it raises (a built
     /// program's compiled code asks, 23.6).
     pub(crate) fn check_method(&self, o: &Value, name: &Name) -> Exec<()> {
         self.method_target(o, name).map(|_| ())
     }
 
+    /// `r.name(args)` (5.5): a dict key holding a function, or a handle (a foreign callable got as
+    /// a value), wins over the dict methods. The callee is resolved before the arguments run (5.7).
     fn method_target(&self, o: &Value, name: &Name) -> Exec<MethodTarget> {
         if let Value::Handle(h) = o {
             return Ok(MethodTarget::Handle(h.clone()));
@@ -2376,11 +2262,8 @@ impl Interp {
     fn index_of(&self, k: &Value, what: &str) -> Exec<i64> {
         match k {
             Value::Int(i) => Ok(*i),
-            Value::Float(_) => {
-                let err = ErrorValue::new("TypeError", format!("{what} index must be an int, got float"));
-                let _ = err.hint.set("V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]".into());
-                Err(Flow::Error(Rc::new(err)))
-            }
+            Value::Float(_) => Err(flow("TypeError", format!("{what} index must be an int, got float"))
+                .hint(Some("V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]"))),
             other => type_error(format!("{what} index must be an int, got {}", other.type_name())),
         }
     }
@@ -2457,11 +2340,7 @@ impl Interp {
                 other => type_error(format!("dict keys must be str, got {}", other.type_name())),
             },
             // `word[1] = "a"` in a hangman game.
-            Value::Str(_) => {
-                let err = ErrorValue::new("TypeError", "str is immutable");
-                let _ = err.hint.set("build a new string instead, as in s = s[0:i] + \"a\" + s[i + 1:]".into());
-                Err(Flow::Error(Rc::new(err)))
-            }
+            Value::Str(_) => Err(flow("TypeError", "str is immutable").hint(Some("build a new string instead, as in s = s[0:i] + \"a\" + s[i + 1:]"))),
             Value::Bytes(_) => type_error(format!("{} is immutable", o.type_name())),
             Value::Error(_) => type_error("error values are read-only"),
             Value::Null => type_error("cannot index null"),

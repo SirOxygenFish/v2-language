@@ -343,7 +343,7 @@ fn v2_file_hint(path: &str, alias: Option<&str>, name: Option<&str>) -> String {
     let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".v2");
     let alias = alias.map_or_else(|| alias_for(stem), str::to_string);
     let then = name.map(|n| format!(", then {alias}.{n}(…)")).unwrap_or_default();
-    format!("another .v2 file is imported whole: import {} as {alias}{then}", crate::runtime::interp::quoted_text(path))
+    format!("another .v2 file is imported whole: import {} as {alias}{then}", crate::runtime::value::quoted_text(path))
 }
 
 /// Python's `import numpy as np` (or `import os.path`) as V2 writes it.
