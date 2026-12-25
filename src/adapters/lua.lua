@@ -71,14 +71,13 @@ run like exit handlers, and what they write goes out.
 ]]
 
 local REAL = {
-  stdin = io.stdin, stdout = io.stdout, stderr = io.stderr,
+  stderr = io.stderr,
   exit = os.exit, execute = os.execute, popen = io.popen, lines = io.lines, iotype = io.type,
   open = io.open,
 }
 local G = _G
 local LIMIT = 64 * 1024 * 1024
 local MAXSAFE = 9007199254740991
-local SEP = package.config:sub(1, 1)
 
 -- The protocol (9.9): on the two pipes V2_VEP_FDS names, else on stdin and stdout.
 local PROTO_IN, PROTO_OUT, FD_CLOSE = io.stdin, io.stdout, ""
@@ -413,19 +412,15 @@ do
     end
     return parse_number()
   end
-  local function parse_all()
-    local v = parse_value(0)
-    if WS[s_byte(J_S, J_POS)] then skip_ws() end
-    if J_POS <= J_LEN then perr("trailing text") end
-    return v
-  end
 
   json_parse = function(s)
     -- Saved around a nested parse: a finalizer that calls V2 mid-parse reads its reply here too.
     -- No pcall of its own (each is a C level, 200 at most): an error ends the worker (bad_input).
     local saved_s, saved_pos, saved_len = J_S, J_POS, J_LEN
     J_S, J_POS, J_LEN = s, 1, #s
-    local v = parse_all()
+    local v = parse_value(0)
+    if WS[s_byte(J_S, J_POS)] then skip_ws() end
+    if J_POS <= J_LEN then perr("trailing text") end
     J_S, J_POS, J_LEN = saved_s, saved_pos, saved_len
     return v
   end
@@ -497,11 +492,7 @@ end
 ------------------------------------------------------------------------------------------------
 -- Handles (INTERNALS 11, 14.6)
 
-local function real_mt(v)
-  local mt = debug.getmetatable(v)
-  if type(mt) == "table" then return mt end
-  return nil
-end
+local real_mt = debug.getmetatable
 
 -- A handle's `type`: the metatable's __name (Lua's own convention, as for FILE*), else type().
 local function type_name(obj)
@@ -534,6 +525,12 @@ local function handle_put(B, obj)
     .. (obj_callable(obj) and ',"callable":true}' or '}'))
 end
 
+local function handle_entry(hid)
+  local e = math.type(hid) == "integer" and HANDLES[hid]
+  if not e then pfail("unknown handle id " .. tostring(hid)) end
+  return e
+end
+
 local function drop_ref(hid)
   local e = HANDLES[hid]
   if e then
@@ -553,7 +550,7 @@ end
 -- to_data (11.5): what isn't data is an error there, not a handle.
 local function plain_fail(B, v, depth, path)
   local name = type_name(v)
-  if depth == B.top then
+  if depth == 1 then
     mfail("to_data(): can't convert a Lua " .. name .. " to V2 data: make plain data of it in a block first,"
       .. " as in @lua(h) { tostring(h) }", "")
   end
@@ -663,16 +660,12 @@ enc = function(B, v, depth, path, seen)
     else
       enc_table(B, v, mt, depth, path, seen)
     end
-  elseif tv == "function" then
+  else   -- a function, a coroutine or userdata
     local info = STUB_INFO[v]
     if info and info.kind == "fn" then put(B, '{"$v2":"fn","id":' .. info.cell.id .. '}')
     elseif info and info.route then put(B, '{"$v2":"fn","route":' .. info.route .. '}')
     elseif B.plain then plain_fail(B, v, depth, path)
     else handle_put(B, v) end
-  elseif B.plain then
-    plain_fail(B, v, depth, path)
-  else
-    handle_put(B, v)
   end
 end
 
@@ -719,7 +712,7 @@ end
 
 -- to_data(h) (11.5): the object as plain data.
 local function plain_value(v)
-  local B = {n = 0, size = 0, plain = true, top = 1}
+  local B = {n = 0, size = 0, plain = true}
   enc(B, v, 1, "", {})
   return table.concat(B, "", 1, B.n)
 end
@@ -800,9 +793,7 @@ dec = function(r, depth)
       hint = rstr(m.hint), _raw = r,
     }, V2ERR_MT)
   elseif tag == "h" then
-    local e = math.type(m.id) == "integer" and HANDLES[m.id]
-    if not e then pfail("unknown handle id " .. tostring(m.id)) end
-    return e.obj
+    return handle_entry(m.id).obj
   end
   pfail("unknown $v2 tag " .. tostring(tag))
 end
@@ -820,9 +811,7 @@ end
 -- Output (9.9) and frames
 
 local function raw_write(s)
-  local ok = PROTO_OUT:write(s, "\n")
-  if ok then ok = PROTO_OUT:flush() end
-  if not ok then REAL.exit(0, false) end   -- the host is gone (9.1)
+  if not (PROTO_OUT:write(s, "\n") and PROTO_OUT:flush()) then REAL.exit(0, false) end   -- the host is gone (9.1)
 end
 
 local CHUNK = 1024 * 1024
@@ -937,17 +926,11 @@ local function collect_frames(level)
     elseif last and info.source ~= ADAPTER_SOURCE then
       between = false
     end
-    if info.what ~= "C" and info.currentline and info.currentline > 0 then
-      if info.source ~= ADAPTER_SOURCE then
-        local src, file = info.source, nil
-        local c = src:sub(1, 1)
-        if c == "@" or c == "=" then file = src:sub(2) end
-        if file then
-          frames[#frames + 1] = {file = file, line = info.currentline,
-                                 func = info.what ~= "main" and (info.name or "?") or nil}
-          last, between = level, true
-        end
-      end
+    local file = info.source ~= ADAPTER_SOURCE and info.source:match("^[@=](.*)")
+    if file and info.what ~= "C" and info.currentline and info.currentline > 0 then
+      frames[#frames + 1] = {file = file, line = info.currentline,
+                             func = info.what ~= "main" and (info.name or "?") or nil}
+      last, between = level, true
     end
     level = level + 1
   end
@@ -1110,12 +1093,6 @@ local function make_route_stub(route, name)
   return f
 end
 
-local function is_callable(v)
-  if type(v) == "function" then return true end
-  local mt = real_mt(v)
-  return mt ~= nil and rawget(mt, "__call") ~= nil
-end
-
 local function mod_get(mod, name)
   if name == "default" then return mod end
   if type(mod) == "table" then return mod[name] end
@@ -1160,8 +1137,8 @@ local function set_paths(file)
   local first = {}
   local function add(d)
     if d then
-      first[#first + 1] = d .. SEP .. "?.lua"
-      first[#first + 1] = d .. SEP .. "?" .. SEP .. "init.lua"
+      first[#first + 1] = d .. "/?.lua"
+      first[#first + 1] = d .. "/?/init.lua"
     end
   end
   local d = dir_of(file)
@@ -1206,7 +1183,7 @@ local function bind_import(e, env, as)
     if u.mod then
       local v = mod_get(u.mod, name)
       if v == nil then error(v2err("ImportError", "'" .. name .. "' is not exported by '" .. unit_shown(unit) .. "'"), 0) end
-      if not is_callable(v) then
+      if not obj_callable(v) then
         error(v2err("ImportError", "'" .. name .. "' is a constant — pass it in as a block arg",
           "a block imports only functions; in the block, import the module the language's own way: local "
           .. name .. " = require(\"" .. tostring(u.name) .. "\")." .. name), 0)
@@ -1217,7 +1194,7 @@ local function bind_import(e, env, as)
       error(v2err("ImportError", "'" .. name .. "' is a constant — pass it in as a block arg"), 0)
     end
     local v = rawget(u.env, name)
-    if is_callable(v) then return v end
+    if obj_callable(v) then return v end
   end
   local stub = make_same_stub(unit, name, route)
   local pend = PENDING[unit]
@@ -1237,7 +1214,7 @@ local function rebind(unit)
     for as, b in next, binds do
       if rawget(env, as) == b.stub and u.kinds[b.name] == "func" then
         local v = rawget(u.env, b.name)
-        if is_callable(v) then rawset(env, as, v) end
+        if obj_callable(v) then rawset(env, as, v) end
       end
     end
   end
@@ -1257,6 +1234,23 @@ local function compile(source, file, line, env)
   end
   KNOWN_SRC[debug.getinfo(fn, "S").short_src] = file
   return fn
+end
+
+-- An export's entry, its kind noted in `kinds`: a block's, or that of the module named `module`.
+local function export_json(kinds, name, v, module)
+  if obj_callable(v) then
+    kinds[name] = "func"
+    return '{"name":' .. quote(name) .. ',"kind":"func"}'
+  end
+  local ok, j = pcall(encode, v)
+  if not ok then
+    if getmetatable(j) == V2ERR_MT then
+      j.message = (module and "'" .. name .. "' of module " .. module or "@export '" .. name .. "'") .. ": " .. j.message
+    end
+    error(j, 0)
+  end
+  kinds[name] = "value"
+  return '{"name":' .. quote(name) .. ',"kind":"value","value":' .. j .. '}'
 end
 
 local HANDLERS = {}
@@ -1313,17 +1307,8 @@ HANDLERS.load = function(m)
         local v = rawget(env, name)
         if v == nil then
           missing[#missing + 1] = quote(name)
-        elseif is_callable(v) then
-          ex[#ex + 1] = '{"name":' .. quote(name) .. ',"kind":"func"}'
-          kinds[name] = "func"
         else
-          local ok, j = pcall(encode, v)
-          if not ok then
-            if getmetatable(j) == V2ERR_MT then j.message = "@export '" .. name .. "': " .. j.message end
-            error(j, 0)
-          end
-          ex[#ex + 1] = '{"name":' .. quote(name) .. ',"kind":"value","value":' .. j .. '}'
-          kinds[name] = "value"
+          ex[#ex + 1] = export_json(kinds, name, v)
         end
       end
     end
@@ -1337,10 +1322,7 @@ HANDLERS.load = function(m)
       end
     end
     table.sort(names)
-    for _, k in ipairs(names) do
-      ex[#ex + 1] = '{"name":' .. quote(k) .. ',"kind":"func"}'
-      kinds[k] = "func"
-    end
+    for _, k in ipairs(names) do ex[#ex + 1] = export_json(kinds, k, env[k]) end
   end
   local after
   if kind == "definition" and #missing == 0 then
@@ -1354,7 +1336,6 @@ end
 local function load_module(name)
   if type(name) ~= "string" or name == "" then error(v2err("ImportError", "a Lua module needs a name"), 0) end
   if package.loaded[name] ~= nil then return package.loaded[name] end
-  local found = false
   for _, searcher in ipairs(package.searchers) do
     local ok, loader = pcall(searcher, name)
     if not ok then
@@ -1363,14 +1344,11 @@ local function load_module(name)
       if path then error(setmetatable({message = text, file = path, line = tonumber(l)}, SYNTAX_MT), 0) end
       error(msg, 0)
     end
-    if type(loader) == "function" then found = true; break end
+    if type(loader) == "function" then return (require(name)) end
   end
-  if not found then
-    error(v2err("ImportError", "module '" .. name .. "' not found",
-      "Lua's require found no " .. name:gsub("%.", SEP) .. ".lua (or C module) on package.path and package.cpath:"
-      .. " put it next to the .v2 file or in the project folder"), 0)
-  end
-  return (require(name))
+  error(v2err("ImportError", "module '" .. name .. "' not found",
+    "Lua's require found no " .. name:gsub("%.", "/") .. ".lua (or C module) on package.path and package.cpath:"
+    .. " put it next to the .v2 file or in the project folder"), 0)
 end
 
 HANDLERS.module = function(m)
@@ -1401,17 +1379,8 @@ HANDLERS.module = function(m)
     local v = type(n) == "string" and mod_get(u.mod, n) or nil
     if v == nil then
       missing[#missing + 1] = quote(tostring(n))
-    elseif is_callable(v) then
-      ex[#ex + 1] = '{"name":' .. quote(n) .. ',"kind":"func"}'
-      u.kinds[n] = "func"
     else
-      local ok, j = pcall(encode, v)
-      if not ok then
-        if getmetatable(j) == V2ERR_MT then j.message = "'" .. n .. "' of module " .. name .. ": " .. j.message end
-        error(j, 0)
-      end
-      ex[#ex + 1] = '{"name":' .. quote(n) .. ',"kind":"value","value":' .. j .. '}'
-      u.kinds[n] = "value"
+      ex[#ex + 1] = export_json(u.kinds, n, v, name)
     end
   end
   local extra = ""
@@ -1424,12 +1393,6 @@ HANDLERS.module = function(m)
   end
   return ',"value":null,"exports":[' .. table.concat(ex, ",") .. '],"missing":[' .. table.concat(missing, ",")
     .. ']' .. extra, nil, u.mod
-end
-
-local function handle_entry(hid)
-  local e = math.type(hid) == "integer" and HANDLES[hid]
-  if not e then pfail("unknown handle id " .. tostring(hid)) end
-  return e
 end
 
 local function type_error(msg) error({type = "TypeError", message = msg}, 0) end
@@ -1478,10 +1441,7 @@ local function call_handle(target, args, n)
     f = index_of(obj, method)
     if f == nil then type_error("the Lua " .. type_name(obj) .. " has no method '" .. method .. "'") end
     CALL_NAMES[#STACK] = method
-    if wants_self(obj, f) then
-      if not obj_callable(f) then type_error("'" .. method .. "' of the Lua " .. type_name(obj) .. " is a " .. type_name(f) .. ", not a function") end
-      return (f(obj, table.unpack(args, 1, n)))
-    end
+    if wants_self(obj, f) then return (f(obj, table.unpack(args, 1, n))) end
   else
     CALL_NAMES[#STACK] = false
   end
@@ -1664,11 +1624,6 @@ local function dispatch(t, m)
   local frame
   if ok then
     frame = '{"t":"ret","id":' .. idj .. body .. '}'
-    if #frame > LIMIT then
-      rollback_to(0)
-      frame = '{"t":"err","id":' .. idj .. ',"error":' .. simple_err("MarshalError", too_big(#frame)) .. '}'
-      after = nil
-    end
   else
     -- what the handler encoded before it failed isn't sent
     rollback_to(0)
@@ -1676,10 +1631,12 @@ local function dispatch(t, m)
     local ok2, ej = pcall(error_json, rep)
     if not ok2 then ej = simple_err("Error", "the Lua adapter could not report an error: " .. tostring(ej)) end
     frame = '{"t":"err","id":' .. idj .. ',"error":' .. ej .. '}'
-    -- an error is a reply too: never past the limit (9.1), its text cut to the message
-    if #frame > LIMIT then
-      frame = '{"t":"err","id":' .. idj .. ',"error":' .. simple_err("MarshalError", too_big(#frame)) .. '}'
-    end
+  end
+  -- an error is a reply too: never past the limit (9.1), its text cut to the message
+  if #frame > LIMIT then
+    rollback_to(0)
+    frame = '{"t":"err","id":' .. idj .. ',"error":' .. simple_err("MarshalError", too_big(#frame)) .. '}'
+    after = nil
   end
   send(frame)
   CALL_NAMES[#STACK] = nil
@@ -1691,7 +1648,6 @@ end
 local function do_bye()
   BYE = true
   out_flush(true)
-  PROTO_OUT:flush()
   REAL.exit(0, true)   -- closes the state, so __gc finalizers run like exit handlers
 end
 
@@ -1770,8 +1726,6 @@ function FAKE_METHODS.close() return nil, "cannot close standard file" end
 function FAKE_METHODS.setvbuf() return true end
 function FAKE_METHODS.seek() return nil, "Illegal seek", 29 end
 
-local function is_fake(f) return getmetatable(f) == FAKE_MT end
-
 G.print = function(...)
   local n = select("#", ...)
   local parts = {}
@@ -1785,24 +1739,19 @@ io.lines = function(name, ...)
   if name == nil then return CUR_IN:lines(...) end
   return REAL.lines(name, ...)
 end
+-- What io.output and io.input take: a file, or the name of one to open.
+local function opened(f, mode)
+  if type(f) ~= "string" then return f end
+  local h, err = REAL.open(f, mode)
+  if not h then error(err, 3) end   -- at the caller of io.output or io.input
+  return h
+end
 io.output = function(f)
-  if type(f) == "string" then
-    local h, err = REAL.open(f, "w")
-    if not h then error(err, 2) end
-    CUR_OUT = h
-  elseif f ~= nil then
-    CUR_OUT = f
-  end
+  if f ~= nil then CUR_OUT = opened(f, "w") end
   return CUR_OUT
 end
 io.input = function(f)
-  if type(f) == "string" then
-    local h, err = REAL.open(f, "r")
-    if not h then error(err, 2) end
-    CUR_IN = h
-  elseif f ~= nil then
-    CUR_IN = f
-  end
+  if f ~= nil then CUR_IN = opened(f, "r") end
   return CUR_IN
 end
 io.close = function(f)
@@ -1810,7 +1759,7 @@ io.close = function(f)
   return f:close()
 end
 io.type = function(f)
-  if is_fake(f) then return "file" end
+  if getmetatable(f) == FAKE_MT then return "file" end
   return REAL.iotype(f)
 end
 io.popen = function(cmd, mode)
@@ -1862,12 +1811,6 @@ local function own_pid()
     f:close()
     if math.type(n) == "integer" then return n end
   end
-  local p = REAL.popen("exec 0</dev/null; echo $PPID", "r")
-  if p then
-    local n = p:read("n")
-    p:close()
-    if math.type(n) == "integer" then return n end
-  end
   return 0
 end
 
@@ -1875,10 +1818,7 @@ PROTO_OUT:setvbuf("full")
 -- At the end, Lua runs finalizers newest first, so this one runs after every finalizer of the
 -- user's: what they wrote, a last line without its line break too, goes out then (9.10).
 local LAST_FLUSH = setmetatable({}, {__gc = function()
-  if BYE then
-    out_flush(true)
-    PROTO_OUT:flush()
-  end
+  if BYE then out_flush(true) end
 end})
 raw_write('{"t":"hello","vep":1,"version":' .. quote(_VERSION:match("%d+%.%d+") or _VERSION) .. ',"pid":'
   .. own_pid() .. ',"caps":["modules","handles","reverse"]}')

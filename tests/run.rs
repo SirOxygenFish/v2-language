@@ -2999,21 +2999,23 @@ fn ends_other_than_the_normal_one_show_the_cursor_again() {
 fn blocks_see_v2s_terminal() {
     // DOCS 4.6, INTERNALS 9.3 and 9.9 (round 22, L0-L2): a block's isatty answers, terminal sizes
     // and Node's tty methods are those of where V2 writes each stream: both on a 132 x 40 terminal;
+    // both on one that gives no size (0 x 0, as in some containers: shutil has its 80 x 24 for it);
     // stdout to a file (`> out.txt`: no escape codes in it); stderr to a file (`2> e.log`: the
     // colors stay on the screen). tests/cross/terminal_answers.v2 is the program, and its .out the
     // answers with neither stream a terminal.
     needs!("py", "js");
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cross/terminal_answers.v2")).unwrap();
-    let on_screen = |py: &str, js: &str| format!("{py}\n{js}\n\x1b[2K\x1b[1Gbar 132x40 8 true\n\x1b[32mok\x1b[39m\n{{ a: \x1b[33m1\x1b[39m }}\nend\n");
+    let on_screen = |size: &str, py: &str, js: &str| format!("{py}\n{js}\n\x1b[2K\x1b[1Gbar {size} 8 true\n\x1b[32mok\x1b[39m\n{{ a: \x1b[33m1\x1b[39m }}\nend\n");
     let cases = [
-        ("on the terminal", None, on_screen("py True True True True (132, 40) (132, 40) (132, 40)", "js true true true true 132 40 132 function")),
-        ("stdout to a file", Some("out.txt"), "py False True False True (80, 24) None (132, 40)\njs false true false true undefined undefined 132 undefined\nok\n{ a: 1 }\nend\n".to_string()),
-        ("stderr to a file", Some("err.txt"), on_screen("py True False True False (132, 40) (132, 40) None", "js true false true false 132 40 undefined function")),
+        ("on the terminal", (132, 40), None, on_screen("132x40", "py True True True True (132, 40) (132, 40) (132, 40)", "js true true true true 132 40 132 function")),
+        ("on one with no size", (0, 0), None, on_screen("0x0", "py True True True True (80, 24) (0, 0) (0, 0)", "js true true true true 0 0 0 function")),
+        ("stdout to a file", (132, 40), Some("out.txt"), "py False True False True (80, 24) None (132, 40)\njs false true false true undefined undefined 132 undefined\nok\n{ a: 1 }\nend\n".to_string()),
+        ("stderr to a file", (132, 40), Some("err.txt"), on_screen("132x40", "py True False True False (132, 40) (132, 40) None", "js true false true false 132 40 undefined function")),
     ];
-    for (what, file, want) in cases {
+    for (what, (columns, rows), file, want) in cases {
         let home = TempHome::new();
         std::fs::write(home.0.join("main.v2"), &src).unwrap();
-        let mut pty = Pty::open(132, 40);
+        let mut pty = Pty::open(columns, rows);
         let mut cmd = v2_command(&home.0);
         cmd.arg("main.v2").current_dir(&home.0).env("TERM", "xterm-256color");
         // What else Node's color depth and shutil's size read.

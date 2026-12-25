@@ -78,6 +78,17 @@ if __name__ == "__main__":
         del sys.path[0]
     ORIGINAL_PATH = list(sys.path)
 
+    def stdlib(name):
+        """Python's own module `name`, not a project file of that name (9.3)."""
+        if name not in sys.modules:
+            saved = sys.path[:]
+            sys.path[:] = ORIGINAL_PATH
+            try:
+                importlib.import_module(name)
+            finally:
+                sys.path[:] = saved
+        return sys.modules[name]
+
     class BlockNames:
         """A block's module is named for its place in this run (12.1), so a `__v2_` name that isn't
         loaded comes from somewhere else, such as a pickle another run saved (14.3)."""
@@ -92,51 +103,6 @@ if __name__ == "__main__":
             return None
 
     sys.meta_path.append(BlockNames)
-
-    class AfterImport:
-        """Changes made to a module when it is first imported, not at startup, where importing it
-        would cost every run its time (shutil pulls in bz2 and lzma): `hooks` maps a module's name
-        to a function given the module once it has run (9.9)."""
-
-        hooks = {}
-
-        @classmethod
-        def find_spec(cls, name, path=None, target=None):
-            hook = cls.hooks.get(name)
-            if hook is None:
-                return None
-            for finder in sys.meta_path:
-                find = getattr(finder, "find_spec", None) if finder is not cls else None
-                spec = find(name, path, target) if find is not None else None
-                if spec is not None:
-                    break
-            else:
-                return None
-            real = spec.loader
-            if real is None or not hasattr(real, "exec_module"):
-                return spec
-
-            class Loader:
-                def create_module(self, spec):
-                    return real.create_module(spec)
-
-                def exec_module(self, module):
-                    real.exec_module(module)
-                    hook(module)
-
-                def __getattr__(self, attr):
-                    return getattr(real, attr)
-
-            spec.loader = Loader()
-            return spec
-
-    def after_import(name, hook):
-        if name in sys.modules:
-            hook(sys.modules[name])
-        else:
-            AfterImport.hooks[name] = hook
-
-    sys.meta_path.insert(0, AfterImport)
 
     # ----------------------------------------------------------------------------------------
     # Errors
@@ -203,7 +169,7 @@ if __name__ == "__main__":
     _had_select = "select" in sys.modules
     import select
     _ready = None
-    if hasattr(select, "poll"):
+    if hasattr(select, "poll"):  # not a select.py that a PYTHONPATH folder holds, which comes first
         _ready = select.poll()
         _ready.register(IN, select.POLLIN)
     if not _had_select:
@@ -416,6 +382,8 @@ if __name__ == "__main__":
                 caller = sys._getframe(1).f_globals.get("__name__")
             except (AttributeError, ValueError):
                 caller = None
+            if caller == "shutil" and any(_terminals["stdout"] or ()):
+                return 1  # its get_terminal_size gives it to os.get_terminal_size, which is V2's (below)
             if caller in ("subprocess", "os"):
                 raise io.UnsupportedOperation("fileno: a block's stdout is V2's and has no file descriptor: leave stdout= out "
                                               "(the output then goes to stderr), or capture it (capture_output=True, text=True) "
@@ -565,23 +533,8 @@ if __name__ == "__main__":
             raise OSError(errno.ENOTTY, os.strerror(errno.ENOTTY))
         return os.terminal_size(size)
 
-    def shutil_terminal_size(fallback=(80, 24)):
-        """shutil.get_terminal_size, with V2's stdout as the terminal it asks about."""
-        def env(name):
-            try:
-                return int(os.environ[name])
-            except (KeyError, ValueError):
-                return 0
-        columns, lines = env("COLUMNS"), env("LINES")
-        if columns <= 0 or lines <= 0:
-            size = _terminals["stdout"] or fallback
-            columns = columns if columns > 0 else size[0] or fallback[0]
-            lines = lines if lines > 0 else size[1] or fallback[1]
-        return os.terminal_size((columns, lines))
-
     os.isatty = isatty
     os.get_terminal_size = get_terminal_size
-    after_import("shutil", lambda m: setattr(m, "get_terminal_size", shutil_terminal_size))
 
     _streams = (Output("stdout", 1), Output("stderr", 2))
     _no_input = NoInput()
@@ -655,11 +608,8 @@ if __name__ == "__main__":
         _handles[hid][1] += 1
         _counted.append(hid)
         tag = {"$v2": "h", "id": hid, "type": well_formed(type_name(obj))}
-        try:
-            if callable(obj):
-                tag["callable"] = True
-        except Exception:
-            pass
+        if callable(obj):
+            tag["callable"] = True
         return tag
 
     def release_handles(ids):
@@ -989,10 +939,7 @@ if __name__ == "__main__":
         tag = j["$v2"]
         try:
             if tag == "h":
-                entry = _handles.get(j["id"])
-                if entry is None:
-                    raise Fail("ProtocolError", "unknown handle id %s" % j["id"])
-                return entry[0]
+                return handle_entry(j["id"])[0]
             if tag == "fn":
                 return unit_attr(j["unit"], j["name"]) if "unit" in j else stub_for(j["id"], j.get("name"), j.get("params"), bool(j.get("more")))
             if tag == "int":
@@ -1009,8 +956,6 @@ if __name__ == "__main__":
                 return e
             if tag == "dict":
                 return {k: decode(v) for k, v in j["v"].items()}
-        except Fail:
-            raise
         except (KeyError, TypeError, ValueError, AttributeError):
             raise Fail("ProtocolError", "a malformed '%s' tag" % tag)
         raise Fail("ProtocolError", "an unknown '$v2' tag '%s'" % tag)
@@ -1043,9 +988,7 @@ if __name__ == "__main__":
         (12.6)."""
         out = []
         for name, line, where, colno in reversed(positions(tb)):
-            if name.startswith(FROZEN) or os.path.normcase(os.path.abspath(name)) in OWN:
-                continue
-            if os.path.normcase(os.path.dirname(os.path.abspath(name))) == IMPORTLIB:
+            if internal(name) or os.path.normcase(os.path.dirname(os.path.abspath(name))) == IMPORTLIB:
                 continue
             col = None
             text = _lines.get(name, {}).get(line)
@@ -1056,8 +999,8 @@ if __name__ == "__main__":
             out.append({"file": well_formed(name), "line": line, "col": col, "func": func})
         return out
 
-    def internal(fs):
-        return fs.filename.startswith(FROZEN) or os.path.normcase(os.path.abspath(fs.filename)) in OWN
+    def internal(name):
+        return name.startswith(FROZEN) or os.path.normcase(os.path.abspath(name)) in OWN
 
     def print_unattached(header, e):
         """An exception with no V2 call to attach to (1.1), as Python prints it, with the frames
@@ -1084,7 +1027,7 @@ if __name__ == "__main__":
             t, x = todo.pop()
             if t is not None and id(t) not in seen:
                 seen.add(id(t))
-                t.stack = traceback.StackSummary.from_list([by_line(fs) for fs in t.stack if not internal(fs)])
+                t.stack = traceback.StackSummary.from_list([by_line(fs) for fs in t.stack if not internal(fs.filename)])
                 # One from V2 says its V2 type and where V2 raised it, as on the way back (9.6).
                 if isinstance(x, V2Error) and isinstance(x._v2, dict) and hasattr(t, "_str"):
                     t._str = "%s: %s" % (x.type, t._str)
@@ -1265,9 +1208,8 @@ if __name__ == "__main__":
                 continue
             if isinstance(v, str):
                 data[well_formed(k)] = well_formed(v)
-            elif v is None or isinstance(v, bool) or (type(v) is int and I64_MIN <= v <= I64_MAX):
-                data[well_formed(k)] = v
-            elif type(v) is float and v == v and abs(v) != float("inf"):
+            elif (v is None or isinstance(v, bool) or (type(v) is int and I64_MIN <= v <= I64_MAX)
+                  or (type(v) is float and v == v and abs(v) != float("inf"))):
                 data[well_formed(k)] = v
         # Fields the OS left unset say nothing.
         for k in ("errno", "strerror", "filename", "filename2"):
@@ -1279,17 +1221,6 @@ if __name__ == "__main__":
     # Awaiting (9.8)
 
     _loop = [None]
-
-    def get_asyncio():
-        if "asyncio" in sys.modules:
-            return sys.modules["asyncio"]
-        saved = sys.path[:]
-        sys.path[:] = ORIGINAL_PATH  # the stdlib's asyncio, not a project file (9.3)
-        try:
-            import asyncio
-        finally:
-            sys.path[:] = saved
-        return asyncio
 
     # Why a coroutine can't be awaited for V2, and what to do instead (9.8).
     NESTED_LOOP = (" while Python is already running an event loop in this thread (an async function that called "
@@ -1314,7 +1245,7 @@ if __name__ == "__main__":
         t = type(x)
         if any(t is p for p in PLAIN_TYPES) or not is_awaitable(x):
             return x
-        asyncio = get_asyncio()
+        asyncio = stdlib("asyncio")
         try:
             asyncio.get_running_loop()
             running = True
@@ -1479,15 +1410,10 @@ if __name__ == "__main__":
     def unit_attr(unit, name):
         """`name` in a unit of this session, looked up now (12.3, 13.5)."""
         ns, kinds = units[unit]
-        if kinds is None:
-            v = module_attr(ns, name)
-            if v is _absent:
-                raise Fail("NameError", "'%s' is no longer defined" % name)
-            return v
-        g = ns.__dict__
-        if name not in g:
+        v = module_attr(ns, name) if kinds is None else ns.__dict__.get(name, _absent)
+        if v is _absent:
             raise Fail("NameError", "'%s' is no longer defined" % name)
-        return g[name]
+        return v
 
     class UnitStub(object):
         """An inner @import from a block of this session that hasn't loaded yet (13.7). Its calls,
@@ -1565,15 +1491,9 @@ if __name__ == "__main__":
     def near_module(name):
         """An importable top-level module one edit from `name`, when `name` has six or more
         characters (13.5): the standard library's, the built-in ones, and what sys.path holds."""
-        if "pkgutil" not in sys.modules:
-            saved = sys.path[:]
-            sys.path[:] = ORIGINAL_PATH  # the stdlib's pkgutil, not a project file (9.3)
-            try:
-                import pkgutil
-            finally:
-                sys.path[:] = saved
+        pkgutil = stdlib("pkgutil")
         try:
-            found = {m.name for m in sys.modules["pkgutil"].iter_modules()}
+            found = {m.name for m in pkgutil.iter_modules()}
         except Exception:
             found = set()
         names = set(getattr(sys, "stdlib_module_names", ())) | set(sys.builtin_module_names) | found
@@ -1582,14 +1502,12 @@ if __name__ == "__main__":
         # package names sit one edit from a standard module (lxml, xml; httpx, http; PIL, pip).
         if len(target) < 6:
             return None
-        best = None
         for c in sorted(names):
             # Not my-helper.py, which no module name reaches (package_hint says so).
             if c == name or not c.isidentifier() or (c.startswith("_") and not name.startswith("_")) or abs(len(c) - len(target)) > 1:
                 continue
             if osa(target, c.lower()) <= 1:
-                best = best or c
-        return best
+                return c
 
     # Modules only Windows' Python has (13.5): sys.stdlib_module_names lists every platform's, so
     # one of these isn't one this Python lacks.
@@ -1633,15 +1551,8 @@ if __name__ == "__main__":
         py.pyyaml, py.PyYAML or py."opencv-python": a distribution this Python has, found by pip's
         normalized name, whose modules are named otherwise (13.5)."""
         try:
-            if "importlib.metadata" not in sys.modules or "importlib.util" not in sys.modules:
-                saved = sys.path[:]
-                sys.path[:] = ORIGINAL_PATH  # the stdlib's modules, not a project file (9.3)
-                try:
-                    importlib.import_module("importlib.metadata")
-                    importlib.import_module("importlib.util")
-                finally:
-                    sys.path[:] = saved
-            dist = sys.modules["importlib.metadata"].distribution(name)
+            stdlib("importlib.util")  # for dist_modules
+            dist = stdlib("importlib.metadata").distribution(name)
             shown = dist.metadata.get("Name") or name
             mods = dist_modules(dist, shown)[:3]
             if not mods or name in mods:
@@ -1728,29 +1639,23 @@ if __name__ == "__main__":
         except Exception:
             return False
 
+    def export_entry(n, v):
+        return {"name": n, "kind": "func"} if callable(v) else {"name": n, "kind": "value", "value": encode_value(v, n)}
+
     def export_reply(g, modname, requested):
-        names = [n for n in requested if n != "*"]
         exports, missing, seen = [], [], set()
-
-        def add(n):
-            seen.add(n)
-            v = g[n]
-            if callable(v):
-                exports.append({"name": n, "kind": "func"})
-            else:
-                exports.append({"name": n, "kind": "value", "value": encode_value(v, n)})
-
-        for n in names:
-            if n in seen:
+        for n in requested:
+            if n == "*" or n in seen:
                 continue
             if n in g:
-                add(n)
+                seen.add(n)
+                exports.append(export_entry(n, g[n]))
             else:
                 missing.append(n)
         if "*" in requested:
             for k, v in list(g.items()):
                 if k not in seen and not k.startswith("_") and k == well_formed(k) and defined_here(v, modname):
-                    add(k)
+                    exports.append(export_entry(k, v))
         return {"value": None, "exports": exports, "missing": missing}
 
     def do_init(m):
@@ -1797,9 +1702,7 @@ if __name__ == "__main__":
         # A value asked for from a block that ends in a compound statement: its last line looks
         # like the value, but is inside the statement, so the value would be None (DOCS 4.5).
         compound = {ast.With: "with", ast.AsyncWith: "async with", ast.For: "for", ast.AsyncFor: "async for",
-                    ast.If: "if", ast.Try: "try", ast.While: "while"}
-        if hasattr(ast, "Match"):
-            compound[ast.Match] = "match"
+                    ast.If: "if", ast.Try: "try", ast.While: "while", ast.Match: "match"}
         if hasattr(ast, "TryStar"):
             compound[ast.TryStar] = "try"
         last = tree.body[-1] if tree.body else None
@@ -1931,10 +1834,8 @@ if __name__ == "__main__":
             v = module_attr(mod, n)
             if v is _absent:
                 missing.append(n)
-            elif callable(v):
-                exports.append({"name": n, "kind": "func"})
             else:
-                exports.append({"name": n, "kind": "value", "value": encode_value(v, n)})
+                exports.append(export_entry(n, v))
         if not missing:
             return {"value": None, "exports": exports, "missing": missing}
         # Your statistics.py next to the script, which Python found before its own (13.5).
@@ -2079,9 +1980,7 @@ if __name__ == "__main__":
             return float_json(float(x))
         if isinstance(x, str):
             return encode(str.__str__(x), depth, path)
-        if t is bytes:
-            return encode(x, depth, path)
-        if isinstance(x, (V2Function, RouteFunction, V2Error)):
+        if t is bytes or isinstance(x, (V2Function, RouteFunction, V2Error)):
             return encode(x, depth, path)  # V2's own values go back as they came (10.6)
         if depth >= MAX_DEPTH:
             raise Fail("MarshalError", "to_data(): value nested deeper than %d levels" % MAX_DEPTH)
@@ -2357,8 +2256,7 @@ if __name__ == "__main__":
             elif t in HANDLERS:
                 handle(m)
             elif "id" in m:
-                send({"t": "err", "id": m["id"], "error": {"type": "ProtocolError",
-                      "message": "unknown frame type '%s'" % t, "foreign_type": None, "trace": []}})
+                send(plain_err(m["id"], "ProtocolError", "unknown frame type '%s'" % t))
             else:
                 fatal("an unknown frame type '%s' from V2" % t)
 

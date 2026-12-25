@@ -86,11 +86,6 @@ class Fail extends Error {
 
 const wellFormed = (s) => (typeof s === 'string' ? s.toWellFormed() : String(s));
 
-function gone() {
-  // The host is gone: end of input or a broken pipe (9.1).
-  leave();
-}
-
 function leave() {
   // Exits once everything is written, the exit handlers' output too (9.10); a
   // `process.on('exit')` handler that throws is the user's error, not the adapter's.
@@ -203,7 +198,7 @@ function recv() {
         n = 0; // EOF
       }
     }
-    if (n === 0) gone();
+    if (n === 0) leave(); // the host is gone: end of input (9.1)
     rbuf = Buffer.from(chunk.subarray(0, n)); // a copy: `chunk` is read into again
   }
 }
@@ -241,7 +236,7 @@ function writeFrame(obj) {
       off += rawWriteSync(OUT_FD, data, off, data.length - off);
     } catch (e) {
       if (e.code === 'EAGAIN') continue;
-      gone();
+      leave(); // the host is gone: a broken pipe (9.1)
     }
   }
 }
@@ -475,34 +470,7 @@ fs.writeSync = function (fd, buffer, offset, length, position) {
   }
   return rawWriteSync.apply(fs, arguments);
 };
-const rawWrite = fs.write;
-fs.write = function (fd, buffer, ...rest) {
-  if (fd === 1 || fd === 2) {
-    const cb = rest.findLast((a) => typeof a === 'function');
-    try {
-      const n = fs.writeSync(fd, buffer, ...rest.filter((a) => typeof a !== 'function'));
-      if (cb) process.nextTick(cb, null, n, buffer);
-    } catch (e) {
-      if (cb) process.nextTick(cb, e);
-    }
-    return;
-  }
-  return rawWrite.call(fs, fd, buffer, ...rest);
-};
-fs.readSync = function (fd, ...rest) {
-  if (fd === 0) throw stdinError();
-  return rawReadSync.call(fs, fd, ...rest);
-};
-const rawRead = fs.read;
-fs.read = function (fd, ...rest) {
-  if (fd === 0) {
-    const cb = rest.findLast((a) => typeof a === 'function');
-    if (cb) process.nextTick(cb, stdinError());
-    return;
-  }
-  return rawRead.call(fs, fd, ...rest);
-};
-// Node's fast paths for these call its native binding directly, past the wrappers above.
+// Each of these has a wrapper of its own: Node's fast paths call its native binding directly, past the others.
 const isOutFd = (fd) => fd === 1 || fd === 2;
 const dataText = (data, options) => {
   if (typeof data === 'string') return data;
@@ -510,14 +478,14 @@ const dataText = (data, options) => {
   if (Buffer.isBuffer(data) || ArrayBuffer.isView(data)) return textOf(data);
   return enc ? Buffer.from(String(data), enc).toString('utf8') : String(data);
 };
-for (const name of ['readFileSync', 'readvSync']) {
+for (const name of ['readSync', 'readFileSync', 'readvSync']) {
   const raw = fs[name];
   fs[name] = function (fd, ...rest) {
     if (fd === 0) throw stdinError();
     return raw.call(fs, fd, ...rest);
   };
 }
-for (const name of ['readFile', 'readv']) {
+for (const name of ['read', 'readFile', 'readv']) {
   const raw = fs[name];
   fs[name] = function (fd, ...rest) {
     if (fd === 0) {
@@ -556,20 +524,19 @@ fs.writevSync = function (fd, buffers, position) {
   }
   return rawWritevSync.apply(fs, arguments);
 };
-const rawWritev = fs.writev;
-fs.writev = function (fd, buffers, ...rest) {
-  if (isOutFd(fd)) {
+for (const name of ['write', 'writev']) {
+  const raw = fs[name];
+  fs[name] = function (fd, data, ...rest) {
+    if (!isOutFd(fd)) return raw.call(fs, fd, data, ...rest);
     const cb = rest.findLast((a) => typeof a === 'function');
     try {
-      const n = fs.writevSync(fd, buffers);
-      if (cb) process.nextTick(cb, null, n, buffers);
+      const n = fs[name + 'Sync'](fd, data, ...rest.filter((a) => typeof a !== 'function'));
+      if (cb) process.nextTick(cb, null, n, data);
     } catch (e) {
       if (cb) process.nextTick(cb, e);
     }
-    return;
-  }
-  return rawWritev.call(fs, fd, buffers, ...rest);
-};
+  };
+}
 
 // Children never inherit fd 0 or 1: stdin becomes the null device and stdout goes to stderr.
 function rewriteStdio(options, fork) {
@@ -824,15 +791,9 @@ const I64_MAX = 2n ** 63n - 1n;
 
 function surrogateCheck(s) {
   if (!s.isWellFormed()) {
+    const fixed = s.toWellFormed(); // the first character it changes is the lone surrogate
     let i = 0;
-    for (; i < s.length; i++) {
-      const c = s.charCodeAt(i);
-      if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-        i++;
-        continue;
-      }
-      if (c >= 0xd800 && c <= 0xdfff) break;
-    }
+    while (s.charCodeAt(i) === fixed.charCodeAt(i)) i++;
     const cp = [...s.slice(0, i)].length;
     throw new Fail('MarshalError', `string contains an unpaired surrogate (U+${s.charCodeAt(i).toString(16).toUpperCase()}) at index ${cp}`);
   }
@@ -1006,11 +967,8 @@ function decode(j) {
 function decodeTag(j) {
   const tag = j.$v2;
   switch (tag) {
-    case 'h': {
-      const entry = handles.get(j.id);
-      if (!entry) throw new Fail('ProtocolError', `unknown handle id ${j.id}`);
-      return entry.obj;
-    }
+    case 'h':
+      return handleEntry(j.id).obj;
     case 'fn':
       return 'unit' in j ? realTarget(j.unit, j.name) : stubFor(j.id, j.name, j.params);
     case 'int': {
@@ -1306,12 +1264,6 @@ function checkName(k, what = 'block arg', lang = 'js') {
   if (PROVIDED.has(k) || STRICT.has(k)) throw new Fail('ValueError', `${what} '${k}' is reserved in @${lang} blocks: ${other(k.replace(/^_+|_+$/g, '') + '_')}`);
   throw new Fail('ValueError', `${what} '${k}' is not a valid JavaScript name: ${other(IDENT.test(k) ? k + '_' : 'name')}`);
 }
-
-function entryUrl(spec, from) {
-  if (spec.startsWith('node:') || Module.builtinModules.includes(spec)) return spec;
-  return url.pathToFileURL(Module.createRequire(from).resolve(spec)).href;
-}
-
 
 function newContext(file) {
   // One vm context (one realm) per unit: private top-level names (12.4).
@@ -1657,14 +1609,12 @@ function replacedGlobal(ctx, k) {
   return NODE_NAMES.has(k) && Object.getOwnPropertyDescriptor(ctx, k).get === undefined;
 }
 
+const exportEntry = (n, v) => (typeof v === 'function' ? { name: n, kind: 'func' } : { name: n, kind: 'value', value: encodeValue(v, n) });
+
 function exportReply(unit, before, requested) {
   const exports = [];
   const missing = [];
   const seen = new Set();
-  const add = (n, v) => {
-    seen.add(n);
-    exports.push(typeof v === 'function' ? { name: n, kind: 'func' } : { name: n, kind: 'value', value: encodeValue(v, n) });
-  };
   for (const n of requested) {
     if (n === '*' || seen.has(n)) continue;
     let v;
@@ -1677,7 +1627,8 @@ function exportReply(unit, before, requested) {
       }
       throw e;
     }
-    add(n, v);
+    seen.add(n);
+    exports.push(exportEntry(n, v));
   }
   if (requested.includes('*')) {
     for (const k of Object.getOwnPropertyNames(unit.ctx)) {
@@ -1688,7 +1639,7 @@ function exportReply(unit, before, requested) {
       } catch {
         continue;
       }
-      if (typeof v === 'function') add(k, v);
+      if (typeof v === 'function') exports.push(exportEntry(k, v));
     }
   }
   return { value: null, exports, missing };
@@ -1725,10 +1676,8 @@ function objectBraces(src, m) {
     // The last line of a block of several, after a statement that ended: `{city: "Izmir"}` is a
     // block with a label there too.
     const lines = src.split('\n');
-    let last = lines.length - 1;
-    while (last >= 0 && !lines[last].trim()) last--;
-    let prev = last - 1;
-    while (prev >= 0 && !lines[prev].trim()) prev--;
+    const last = lines.findLastIndex((l) => l.trim());
+    const prev = lines.slice(0, last).findLastIndex((l) => l.trim());
     if (prev < 0 || !OBJECT_START.test(lines[last]) || !/[;}\p{ID_Continue}$'"`]$/u.test(lines[prev].trimEnd())) return;
     at = lines.slice(0, last).join('\n').length + 1 + lines[last].indexOf('{');
   }
@@ -1744,10 +1693,8 @@ function objectBraces(src, m) {
 // `let a = 1` then `[a, 2]` is `1[a, 2]`, and the block's value is something else (DOCS 4).
 function joinedLines(src, m) {
   const lines = src.split('\n');
-  let last = lines.length - 1;
-  while (last >= 0 && !lines[last].trim()) last--;
-  let prev = last - 1;
-  while (prev >= 0 && !lines[prev].trim()) prev--;
+  const last = lines.findLastIndex((l) => l.trim());
+  const prev = lines.slice(0, last).findLastIndex((l) => l.trim());
   if (prev < 0) return;
   const start = lines[last].trimStart();
   const end = lines[prev].trimEnd().slice(-1);
@@ -1819,9 +1766,8 @@ function moduleReply(unit, names) {
     if (typeof n !== 'string' || !n.isWellFormed() || seen.has(n)) continue;
     seen.add(n);
     const r = moduleAttr(mod, n);
-    if (!r) missing.push(n);
-    else if (typeof r[0] === 'function') exports.push({ name: n, kind: 'func' });
-    else exports.push({ name: n, kind: 'value', value: encodeValue(r[0], n) });
+    if (r) exports.push(exportEntry(n, r[0]));
+    else missing.push(n);
   }
   if (!missing.length) return { value: null, exports, missing };
   // What it has, for V2's did-you-mean (9.4, 13.5): its own names and its default export's.
@@ -1958,11 +1904,11 @@ function doModule(m) {
     const from = /\n\s*From (.*\S)\s*(\n|$)/.exec(String(e && e.message));
     const ran = from ? from[1] !== m.from : frames(e).length > 0;
     if (e && e.code === 'ERR_REQUIRE_ASYNC_MODULE' && !ran) {
-      return settle(import(entryUrl(m.name, m.from)), loaded, `the module '${m.name}' uses top-level await, so its import is a Promise`);
+      return settle(import(url.pathToFileURL(file).href), loaded, `the module '${m.name}' uses top-level await, so its import is a Promise`);
     }
     if (e && e.name === 'SyntaxError') {
       try {
-        e.v2Frame = syntaxFrame(e, req, m.name) || e.v2Frame;
+        e.v2Frame = syntaxFrame(e, file) || e.v2Frame;
       } catch {} // a frozen error keeps the frames it has
     }
     loadHint(e, m.name);
@@ -1997,8 +1943,8 @@ function builtinMember(name) {
   return fail;
 }
 
-function syntaxFrame(e, req, name) {
-  // Where a SyntaxError in a module file is (13.5, 12.6): the `file:line` Node puts first on the
+function syntaxFrame(e, file) {
+  // Where a SyntaxError from loading `file` is (13.5, 12.6): the `file:line` Node puts first on the
   // stack, above the line and a caret (a CommonJS or TypeScript file); else, for an ES module,
   // whose error carries no location, what `node --check` says about the file itself.
   const at = (text) => {
@@ -2011,12 +1957,6 @@ function syntaxFrame(e, req, name) {
   };
   const found = at(e.stack);
   if (found) return found;
-  let file;
-  try {
-    file = req.resolve(name);
-  } catch {
-    return null;
-  }
   // Node 22.13 to 22.17 report a TypeScript file as they report @ts blocks (12.5): a snippet of
   // numbered lines and a caret, under a first line `  x what`, which becomes the message.
   const snippet = /\.[cm]?ts$/i.test(file) && snippetPosition(String(e.message));
@@ -2048,11 +1988,7 @@ const PLAIN_NATIVES = new Set(['Number', 'String', 'Boolean', 'Symbol', 'BigInt'
 const NATIVE_CODE = /\{\s*\[native code\]\s*\}\s*$/;
 
 function isNative(f) {
-  try {
-    return typeof f === 'function' && NATIVE_CODE.test(Function.prototype.toString.call(f));
-  } catch {
-    return false;
-  }
+  return typeof f === 'function' && NATIVE_CODE.test(Function.prototype.toString.call(f));
 }
 
 // Whether a function's source starts with `class`, which can't change: found once per function,
@@ -2062,11 +1998,7 @@ const IS_CLASS = new WeakMap();
 function isClass(f) {
   let known = IS_CLASS.get(f);
   if (known === undefined) {
-    let src = '';
-    try {
-      src = Function.prototype.toString.call(f);
-    } catch {}
-    known = /^class[\s{]/.test(src);
+    known = /^class[\s{]/.test(Function.prototype.toString.call(f));
     IS_CLASS.set(f, known);
   }
   return known;
@@ -2118,19 +2050,15 @@ function doCall(m) {
     const [f, self] = unitAttr(u, name);
     if (typeof f !== 'function') throw new TypeError(`${name} is not a function`);
     result = invoke(f, self, args);
-    return settle(result, (v) => ({ value: encodeValue(v, 'value') }), `'${name}' returned a Promise`);
-  }
-  if (!('h' in target)) throw new Fail('ProtocolError', "a call target V2's JavaScript adapter does not serve");
-  const obj = handleEntry(target.h).obj;
-  if ('method' in target) {
-    name = target.method;
-    const f = obj[name];
-    if (typeof f !== 'function') throw notAFunction(obj, name);
-    result = invoke(f, obj, args);
+  } else if ('h' in target) {
+    const obj = handleEntry(target.h).obj;
+    const method = 'method' in target;
+    const f = method ? obj[target.method] : obj;
+    name = method ? target.method : (typeof obj === 'function' && obj.name) || typeName(obj);
+    if (typeof f !== 'function') throw notAFunction(obj, target.method);
+    result = invoke(f, method ? obj : undefined, args);
   } else {
-    name = (typeof obj === 'function' && obj.name) || typeName(obj);
-    if (typeof obj !== 'function') throw notAFunction(obj, undefined);
-    result = invoke(obj, undefined, args);
+    throw new Fail('ProtocolError', "a call target V2's JavaScript adapter does not serve");
   }
   return settle(result, (v) => ({ value: encodeValue(v, 'value') }), `'${name}' returned a Promise`);
 }
@@ -2469,7 +2397,7 @@ function dispatchOther(m) {
   } else if (m.t === 'bye') {
     bye();
   } else if ('id' in m) {
-    send({ t: 'err', id: m.id, error: { type: 'ProtocolError', message: `unknown frame type '${m.t}'`, foreign_type: null, trace: [] } });
+    send(plainErr(m.id, 'ProtocolError', `unknown frame type '${m.t}'`));
   } else {
     fatal(`an unknown frame type '${m.t}' from V2`);
   }
