@@ -2505,9 +2505,10 @@ next to `app.v2` (replacing a file of that name; a script whose name doesn't end
 `.bin` added, so `v2 build tool` writes `tool.bin`). `./app a b` then does what `v2 app.v2 a b`
 does, on a machine without V2: the same output, the same errors with the same messages and traces,
 the same exit codes. Error messages and traces name the source files as they were when you built it,
-and quote their lines, which the program carries. `script_dir()` is the folder the program is in (in
-an imported file, that folder plus where the file was from the script, `fixtures` or `../lib`), so
-files you keep next to the program, in the same folders, are found the same way.
+and quote their lines, which the program carries. An `import` that found no V2 file when you built it
+fails in the program too, even if the file is there by then. `script_dir()` is the folder the program
+is in (in an imported file, that folder plus where the file was from the script, `fixtures` or
+`../lib`), so files you keep next to the program, in the same folders, are found the same way.
 
 ```text
 $ v2 build hello.v2
