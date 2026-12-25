@@ -1272,6 +1272,7 @@ pub(crate) fn header(x: &crate::syntax::ast::Extern) -> String {
 /// running programs), each in a file of the run folder when that can't be. `Err` is why not.
 pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
     use std::io::Write;
+    use std::os::fd::IntoRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(p) = STATE.with(|s| s.borrow().placed.get(name).cloned()) {
         return Ok(p);
@@ -1279,7 +1280,14 @@ pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
     let Some(bytes) = STATE.with(|s| s.borrow_mut().artifacts.remove(name)) else {
         return Err("v2 build didn't compile this block (a language's settings changed after the build?): build the program again".into());
     };
-    let kept = if library { in_memory(c"v2-block", &bytes) } else { super::cache::root().and_then(|root| cached_program(&root, &bytes)) };
+    let kept = if library {
+        in_memory(c"v2-block", &bytes).map(|(f, path)| {
+            let _ = f.into_raw_fd();
+            path
+        })
+    } else {
+        super::cache::root().and_then(|root| cached_program(&root, &bytes))
+    };
     let path = match kept {
         Some(p) => p,
         None => {
@@ -1295,26 +1303,31 @@ pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
 
 // -- the run -----------------------------------------------------------------------------------------
 
-/// `bytes` in a memfd, by the path a library in it loads from; `None` when that can't be. It stays open for the
-/// run: dlopen knows a library by its path, so one in a memfd that got this number again would be taken for this one.
-fn in_memory(name: &std::ffi::CStr, bytes: &[u8]) -> Option<PathBuf> {
+/// `bytes` in a memfd, and the path a library in it loads from; `None` when that can't be. Once loaded it stays open
+/// for the run (`into_raw_fd`): dlopen knows a library by its path, so one in a memfd that got this number again would be
+/// taken for this one.
+fn in_memory(name: &std::ffi::CStr, bytes: &[u8]) -> Option<(std::fs::File, PathBuf)> {
     use std::io::Write;
-    use std::os::fd::{FromRawFd, IntoRawFd};
-    // SAFETY: a new descriptor, owned by the `File` until it is left open on purpose.
+    use std::os::fd::FromRawFd;
+    // SAFETY: a new descriptor, owned by the `File`.
     let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return None;
     }
     let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
     f.write_all(bytes).ok()?;
-    Some(format!("/proc/self/fd/{}", f.into_raw_fd()).into())
+    Some((f, format!("/proc/self/fd/{fd}").into()))
 }
 
 /// The shared object in memory, loaded: from a memfd, else from a file in the run
 /// folder.
 fn load(so: &[u8]) -> Result<&'static crate::ffi::lib::LoadedLib, String> {
-    if let Some(lib) = in_memory(c"v2-program", so).and_then(|path| crate::ffi::lib::load_path(&path).ok()) {
-        return Ok(lib);
+    use std::os::fd::IntoRawFd;
+    if let Some((f, path)) = in_memory(c"v2-program", so) {
+        if let Ok(lib) = crate::ffi::lib::load_path(&path) {
+            let _ = f.into_raw_fd();
+            return Ok(lib);
+        }
     }
     let path = crate::config::rundir::run_dir()?.join("program.so");
     std::fs::write(&path, so).map_err(|e| format!("cannot write {}: {}", path.display(), crate::syntax::span::os_message(&e)))?;

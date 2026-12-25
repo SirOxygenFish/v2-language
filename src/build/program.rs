@@ -1023,7 +1023,7 @@ impl<'a> Gen<'a> {
     }
 
     fn hint(&mut self, text: String) -> usize {
-        self.hints.insert_full(c_string(text.as_bytes())).0
+        self.hints.insert_full(text).0
     }
 
     fn null_hint(&mut self, e: &Expr) -> usize {
@@ -1738,7 +1738,8 @@ impl<'a> Gen<'a> {
         let rows = |rows: Vec<&String>, none: &str| if rows.is_empty() { none.to_string() } else { rows.into_iter().map(|r| &r[..]).collect::<Vec<_>>().join(",\n    ") };
         let _ = writeln!(out, "static const Site SITES[] = {{{}}};", rows(self.sites.values().collect(), "{0}"));
         let _ = writeln!(out, "static const NameSite NAMES[] = {{{}}};", rows(self.names.values().collect(), "{0}"));
-        let _ = writeln!(out, "static const char *const HINTS[] = {{{}}};", rows(self.hints.iter().collect(), "NULL"));
+        let hints: Vec<String> = self.hints.iter().map(|t| c_string(t.as_bytes())).collect();
+        let _ = writeln!(out, "static const char *const HINTS[] = {{{}}};", rows(hints.iter().collect(), "NULL"));
         let _ = writeln!(out, "static const ModuleDef MODULES[] = {{{}}};", self.module_defs.join(", "));
         let _ = writeln!(
             out,

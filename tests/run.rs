@@ -328,7 +328,7 @@ fn finish(cmd: &mut Command) -> (Option<i32>, String, String) {
     (out.status.code(), text(&out.stdout), text(&out.stderr))
 }
 
-/// `cmd` under a limit, as `ulimit` sets one (RLIMIT_AS is `-v`), in bytes.
+/// `cmd` under a limit, as `ulimit` sets one (RLIMIT_AS is `-v`, in bytes).
 fn with_limit(cmd: &mut Command, what: libc::__rlimit_resource_t, bytes: libc::rlim_t) -> &mut Command {
     let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
     let set = move || if unsafe { libc::setrlimit(what, &limit) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
@@ -8198,6 +8198,16 @@ fn a_built_program_needs_no_toolchain() {
     assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
     assert!(err.starts_with("app.v2:4:30: BuildError: block 'bad' failed to compile: 'nope' undeclared"), "{err}");
     assert!(!home.0.join("app").exists());
+}
+
+/// 23.6: a program with 4 files allowed has one left to load its own code by. From a memfd that takes two, so
+/// it goes through a file, once the memfd is closed.
+#[test]
+fn a_built_program_starts_with_one_descriptor_left() {
+    let home = home_with(&[("e.v2", "extern \"m\" { double sqrt(double x); }\nprint(sqrt(4.0))\n")]);
+    ok(build_in(&home.0, &home.0, &["e.v2"]));
+    let got = finish(with_limit(program_command(&home.0.join("e"), &home.0).current_dir(&home.0), libc::RLIMIT_NOFILE, 4));
+    assert_eq!(got, (Some(0), "2.0\n".to_string(), String::new()));
 }
 
 /// 23.6 (12.1.3's review): a compiled language whose compiler `v2 build` doesn't find isn't
