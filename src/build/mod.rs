@@ -127,6 +127,17 @@ impl Lang {
         }
     }
 
+    /// The functions that a block's text defines (15.3); `unlike`: `c::definitions`'.
+    fn definitions(self, body: &str, unlike: &[String]) -> Vec<c::Def> {
+        match self {
+            Lang::C => c::definitions(body, crate::ffi::cdecl::Dialect::C, unlike),
+            Lang::Cpp => c::definitions(body, crate::ffi::cdecl::Dialect::Cpp, unlike),
+            Lang::Rust => rust::definitions(body),
+            Lang::Zig => zig::definitions(body),
+            Lang::Go => go::definitions(body),
+        }
+    }
+
     /// C and C++, which share the scan (15.3), `#line` and gcc/clang (15.7).
     fn c_family(self) -> bool {
         matches!(self, Lang::C | Lang::Cpp)
@@ -652,48 +663,8 @@ impl Interp {
         let dir = std::path::absolute(script.parent().unwrap_or(&script)).unwrap_or_else(|_| script.parent().unwrap_or(&script).to_path_buf());
         // Steps 1-2: the body and its signatures, text only.
         let lang = Lang::of(tag);
-        let defs = match lang {
-            Lang::C => c::definitions(&b.body, crate::ffi::cdecl::Dialect::C),
-            Lang::Cpp => c::definitions(&b.body, crate::ffi::cdecl::Dialect::Cpp),
-            Lang::Rust => rust::definitions(&b.body),
-            Lang::Zig => zig::definitions(&b.body),
-            Lang::Go => go::definitions(&b.body),
-        };
         let library = b.directives.exports.is_some();
-        let (gen, exports) = if library {
-            let exports = self.export_list(b, &defs)?;
-            let named: Vec<(&str, &Sig)> = exports.iter().map(|(n, s, _, _)| (&**n, s)).collect();
-            let imports: Vec<&str> = imports.iter().map(|i| &**i).collect();
-            let gen = match lang {
-                Lang::C => shims::library(&b.body, &named, &imports, false),
-                Lang::Cpp => shims::library(&b.body, &named, &imports, true),
-                Lang::Rust => rust::library(&b.body, &named, &imports),
-                Lang::Zig => zig::library(&b.body, &named, &imports),
-                Lang::Go => unreachable!("15.4: a Go block with @export is built into the run's Go library"),
-            };
-            (gen, exports)
-        } else {
-            let has_main = defs.iter().any(|d| d.name == "main");
-            // A Rust block may define helpers without main: they are legal inside it (15.5); C,
-            // C++, Zig and Go have no named functions inside functions.
-            if lang != Lang::Rust && !has_main && !defs.is_empty() {
-                let msg = format!("{} defines functions but no main — write main yourself to use helper functions", self.block_name(b));
-                return Err(self.raise(flow("BuildError", msg), at));
-            }
-            let gen = match lang {
-                Lang::C => shims::c_program(&b.body, has_main, "unit.c"),
-                Lang::Cpp => shims::c_program(&b.body, has_main, "unit.cpp"),
-                Lang::Rust => rust::program(&b.body, has_main),
-                Lang::Zig => zig::program(&b.body, has_main),
-                Lang::Go => {
-                    let module = go::go_mod("v2prog", &self.require_lines(b)?);
-                    let source = go::program(&b.body, has_main);
-                    let prelude = format!("{module}\u{0}{source}");
-                    shims::Generated { source, header: None, extra: vec![("go.mod".into(), module)], prelude, shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.go", body_line: 1, gen_line: 0 }
-                }
-            };
-            (gen, Vec::new())
-        };
+        let (mut gen, mut exports) = self.generate(b, lang, imports, &[])?;
         // A built program's block: `v2 build` compiled it, and the file holds it, or its
         // toolchain wasn't found there (23.6).
         if self.carried {
@@ -740,10 +711,12 @@ impl Interp {
         let (root, cached) = self.build_root(at, "")?;
         let name = cache::artifact_name(&k, library);
         let entry = root.join(&k);
-        let spans: Vec<(Rc<str>, Span)> = exports.iter().map(|(n, _, s, _)| (n.clone(), *s)).collect();
-        let exports: Vec<(Rc<str>, Sig, u32)> = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
+        let made = |fresh: bool, exports: Vec<ExportRow>| {
+            let exports = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
+            Ok(Rc::new(Artifact { path: entry.join(&name), entry: entry.clone(), cached, fresh, library, exports }))
+        };
         if entry.join(&name).is_file() {
-            return Ok(Rc::new(Artifact { path: entry.join(&name), entry, cached, fresh: false, library, exports }));
+            return made(false, exports);
         }
         // Step 4: the toolchain, only now, and the build.
         let engine = self.registry.resolve_tag(tag).map_err(|f| self.raise(f, at))?;
@@ -767,10 +740,64 @@ impl Interp {
             }
             None => None,
         };
-        if let Err((output, status)) = self.compile(b, lang, &program, &root, &k, &gen, &tail, &name, cargo.as_ref())? {
-            return Err(self.build_error(b, lang, &gen, &spans, &output, status));
+        // Again without the types that the compiler has otherwise than V2 read them (15.4), and where that doesn't
+        // settle it, without the functions that need them.
+        let mut unlike: Vec<String> = Vec::new();
+        while let Err((output, status)) = self.compile(b, lang, &program, &root, &k, &gen, &tail, &name, cargo.as_ref())? {
+            let (types, functions): (Vec<&str>, Vec<&str>) = gen.unlike(&output).into_iter().unzip();
+            let new = |n: &&str| !unlike.iter().any(|u| u == n);
+            let mut more: Vec<String> = types.into_iter().filter(|n| !n.ends_with(')')).filter(new).map(String::from).collect();
+            if more.is_empty() {
+                more = functions.into_iter().filter(new).map(String::from).collect();
+            }
+            if more.is_empty() {
+                let spans: Vec<(Rc<str>, Span)> = exports.iter().map(|(n, _, s, _)| (n.clone(), *s)).collect();
+                return Err(self.build_error(b, lang, &gen, &spans, &output, status));
+            }
+            unlike.extend(more);
+            unlike.sort();
+            unlike.dedup();
+            (gen, exports) = self.generate(b, lang, imports, &unlike)?;
         }
-        Ok(Rc::new(Artifact { path: entry.join(&name), entry, cached, fresh: true, library, exports }))
+        made(true, exports)
+    }
+
+    /// Steps 1-2 of 15.1, text only: a block's generated files, and its exports in library mode. `unlike`: the types
+    /// that its compiler has otherwise than V2 reads them (15.4).
+    fn generate(&mut self, b: &EngineBlock, lang: Lang, imports: &[Rc<str>], unlike: &[String]) -> Exec<(shims::Generated, Vec<ExportRow>)> {
+        let defs = lang.definitions(&b.body, unlike);
+        if b.directives.exports.is_some() {
+            let exports = self.export_list(b, &defs)?;
+            let named: Vec<(&str, &Sig)> = exports.iter().map(|(n, s, _, _)| (&**n, s)).collect();
+            let imports: Vec<&str> = imports.iter().map(|i| &**i).collect();
+            let gen = match lang {
+                Lang::C | Lang::Cpp => shims::library(&b.body, &named, &imports, lang == Lang::Cpp, unlike),
+                Lang::Rust => rust::library(&b.body, &named, &imports),
+                Lang::Zig => zig::library(&b.body, &named, &imports),
+                Lang::Go => unreachable!("15.4: a Go block with @export is built into the run's Go library"),
+            };
+            return Ok((gen, exports));
+        }
+        let has_main = defs.iter().any(|d| d.name == "main");
+        // A Rust block may define helpers without main: they are legal inside it (15.5); C,
+        // C++, Zig and Go have no named functions inside functions.
+        if lang != Lang::Rust && !has_main && !defs.is_empty() {
+            let msg = format!("{} defines functions but no main — write main yourself to use helper functions", self.block_name(b));
+            return Err(self.raise(flow("BuildError", msg), b.tag.span));
+        }
+        let gen = match lang {
+            Lang::C => shims::c_program(&b.body, has_main, "unit.c"),
+            Lang::Cpp => shims::c_program(&b.body, has_main, "unit.cpp"),
+            Lang::Rust => rust::program(&b.body, has_main),
+            Lang::Zig => zig::program(&b.body, has_main),
+            Lang::Go => {
+                let module = go::go_mod("v2prog", &self.require_lines(b)?);
+                let source = go::program(&b.body, has_main);
+                let prelude = format!("{module}\u{0}{source}");
+                shims::Generated { source, header: None, extra: vec![("go.mod".into(), module)], prelude, shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.go", body_line: 1, gen_line: 0 }
+            }
+        };
+        Ok((gen, Vec::new()))
     }
 
     /// 15.2: each export's name, lowered signature and the item it came from; what `*` leaves out
@@ -929,6 +956,8 @@ impl Interp {
         };
         for (place, severity, message) in raw {
             let (span, message) = match place {
+                // (A type that the compiler has otherwise than V2 read it is no error of the block's, 15.4.)
+                Place::Gen(n) if gen.check(n).is_some() => continue,
                 Place::Gen(n) => {
                     // A shim's line: the export it is for, at the `@export` item (or `*`) that
                     // made it (15.7).
@@ -1209,6 +1238,12 @@ impl Interp {
             let damaged = ["invalid ELF header", "file too short", "cannot read file data"].iter().any(|m| text.contains(m));
             (format!("cannot load the library of {}: {text}", self.block_name(b)), damaged)
         })?;
+        // Built without some types that V2 reads in its block (15.4): what the block's text gives without them.
+        // SAFETY: the generated tail defines it as a NUL-terminated text.
+        let unlike = lib.symbol("__v2_unlike").map(|names| unsafe { std::ffi::CStr::from_ptr(names.cast()) }.to_string_lossy().lines().map(str::to_string).collect::<Vec<_>>());
+        let again = unlike.and_then(|unlike| self.export_list(b, &Lang::of(tag).definitions(&b.body, &unlike)).ok());
+        let again: Option<Vec<_>> = again.map(|rows| rows.into_iter().map(|(n, s, _, line)| (n, s, line)).collect());
+        let exports = again.as_ref().unwrap_or(&art.exports);
         let mut missing = Vec::new();
         let mut find = |name: &str| {
             let p = lib.symbol(name);
@@ -1220,7 +1255,7 @@ impl Interp {
         let init = find(&group.map_or_else(|| "__v2_init".to_string(), |i| format!("__v2_init_{i}")));
         let free = find("__v2_free");
         let flush = find("__v2_flush");
-        let codes: Vec<Option<*mut c_void>> = art.exports.iter().enumerate().map(|(k, (n, _, _))| find(&group.map_or_else(|| format!("__v2x_{n}"), |i| format!("__v2x_{i}_{k}")))).collect();
+        let codes: Vec<Option<*mut c_void>> = exports.iter().enumerate().map(|(k, (n, _, _))| find(&group.map_or_else(|| format!("__v2x_{n}"), |i| format!("__v2x_{i}_{k}")))).collect();
         if !missing.is_empty() {
             return Err((format!("not found in the library of {} ({}): {}", self.block_name(b), lib.shown, missing.join(", ")), true));
         }
@@ -1245,8 +1280,7 @@ impl Interp {
         // SAFETY: the generated tail defines it with this signature.
         let free_bytes = lib.symbol("__v2_free_bytes").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut u8, usize, usize)>(p) });
         let compiled = Compiled { tag, free, free_bytes, flush, origin, unit, def_line: 0 };
-        Ok(art
-            .exports
+        Ok(exports
             .iter()
             .zip(codes)
             .map(|((name, sig, line), code)| {

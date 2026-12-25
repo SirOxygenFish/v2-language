@@ -1,0 +1,13 @@
+7 2 9
+3 4 1 12 {"a": 1, "b": 3, "c": 3}
+ConvertError: argument 1 ('i', const struct item*) of 'getn': expected a native pointer or null, got dict (V2 can't tell what is in struct item)
+TypeError: native pointers support no operations — pass them to extern functions
+ConvertError: argument 1 ('xs', const enum small*) of 'count': expected a native pointer or null, got list (V2 can't tell what is in enum small)
+ConvertError: argument 1 ('r', const struct run*) of 'sum': expected a native pointer or null, got dict (V2 can't tell what is in struct run)
+TypeError: native pointers support no operations — pass them to extern functions
+ConvertError: argument 1 ('p', const part*) of 'last': expected a native pointer or null, got dict (V2 can't tell what is in part)
+'value' was left out of @export { * } in block 'lib': the result: struct item is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
+'answer' was left out of @export { * } in block 'lib': a callback's result: number is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
+1
+'ask' was left out of @export { * } in block 'asks': one of its types: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
+'far' was left out of @export { * } in block 'lib': the result: number is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)

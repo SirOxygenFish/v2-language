@@ -65,3 +65,47 @@ o = {in: inner, n: 1}
 in_plain(o, x => { o.in = {a: 7, b: 8} })
 inner.b = 9
 print("replaced", o, inner)
+
+// A native call inside the callback; a value V2 can't take back, which ends the copying there; keys that the callback
+// took out; and structs that C links in a ring, which are the dicts themselves: they can't go in again.
+@c more {
+    #include <stdint.h>
+    struct wide { int64_t n; uint64_t big; };
+    struct node { int v; struct node *next; };
+    void each(int *xs, int n, void (*f)(void)) { f(); for (int i = 0; i < n; i++) xs[i] += 1; }
+    void add(int *xs, int n) { for (int i = 0; i < n; i++) xs[i] += 10; }
+    void over(uint64_t *xs, void (*f)(void)) { f(); xs[0] = 100; xs[1] = UINT64_MAX; }
+    void over_dict(struct wide *w, void (*f)(void)) { f(); w->big = UINT64_MAX; }
+    void ring(struct node *a, struct node *b) { a->v += 1; b->v += 1; a->next = b; b->next = a; }
+    int count(const struct node *n) { int k = 0; for (; n; n = n->next) k++; return k; }
+    @export { each, add, over, over_dict, ring, count }
+}
+import { each, add, over, over_dict, ring, count } from more
+xs = [1, 2, 3]
+let ys = [0]
+each(xs, 3, () => add(ys, 1))
+print("nested", xs, ys)
+xs = [1, 2, 3]
+try { over(xs, () => { xs[2] = 33 }) } catch e { print(e.message, xs) }
+let w = {n: 1, big: 2}
+try { over_dict(w, () => { w.n = 77 }) } catch e { print(e.message, w) }
+p = {b: 2, a: 1}
+set_pair(p, x => {
+    p.remove("a")
+    p.remove("b")
+})
+print("taken out", p)
+let one = {v: 1, next: null}
+let two = {v: 10, next: null}
+ring(one, two)
+one.next.v = 50
+two.next.v = 70
+print("ring", one.v, two.v)
+try { count(one) } catch e { print(e.type, e.message) }
+func chain(n) {
+    let c = null
+    for i in 0..n { c = {v: i, next: c} }
+    return c
+}
+print(count(chain(256)))
+try { count(chain(257)) } catch e { print(e.type, e.message) }

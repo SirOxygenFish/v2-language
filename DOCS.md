@@ -1879,13 +1879,13 @@ print(apply(n => n * n, 7))                       // 49
   `[]T` and `*S` copy back, `[]const T` and `*const S` don't; in Go: `[]T` and `*S` copy back,
   `S` doesn't).
 - C and C++ read the structs, typedefs and enums the block defines above the function, as
-  `extern` reads them (unions, bitfields and packed layouts are refused, and so are a struct with
-  an `#if` among its fields and a type defined one way under `#if` and another under `#else`).
-  Rust takes structs marked
-  `#[repr(C)]` (not `packed` or `align`), whose fields are numbers, `bool`, arrays `[T; N]` or
-  such structs. Zig takes `extern struct`s whose fields are numbers, `bool`, arrays `[N]T` or such
-  structs; Go, the block's struct types whose fields are numbers, `bool`, arrays `[N]T` or such
-  structs (no embedded fields).
+  `extern` reads them ([12.1](#121-structs)), and the compiler checks each one. A type that it has
+  otherwise than the text says (packed by a macro, or changed by an `#if`, which V2 doesn't follow)
+  is a native pointer where the function takes or gives a pointer to it; a function that needs its
+  value can't be exported. Rust takes structs marked `#[repr(C)]` (not `packed` or `align`), whose
+  fields are numbers, `bool`, arrays `[T; N]` or such structs. Zig takes `extern struct`s whose
+  fields are numbers, `bool`, arrays `[N]T` or such structs; Go, the block's struct types whose
+  fields are numbers, `bool`, arrays `[N]T` or such structs (no embedded fields).
 - Results: a struct comes back as a dict, a Rust `Vec<T>` or a Zig or Go slice as a list, a C
   pointer to a type V2 knows as a typed pointer ([12.2](#122-pointers-out-parameters-and-arrays)),
   a callback V2 made as its V2 function, any other as a native pointer.
@@ -2083,10 +2083,11 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   bad pattern), when the program's Go library loads; `os.Exit` ends V2 as C's `exit()` does. A
   goroutine can't call V2: only the call V2 made, on its thread, can. A Go block may use cgo
   (`import "C"` after its preamble).
-- Unions, C++ references (but `const std::string&`) and `enum class`, Rust `Option`, Zig optionals,
-  Go maps, interfaces and channels, tuples, generic types (Zig's `anytype` and `comptime`
-  parameters) and, in Rust, Zig and Go, enums and strings inside lists or structs (C and C++ take
-  `const char*` there) are not supported as parameters; use JSON text.
+- Unions, C++ references (but `const std::string&`) and `enum class`, a callback that takes a
+  `std::string`, Rust `Option`, Zig optionals, Go maps, interfaces and channels, tuples, generic
+  types (Zig's `anytype` and `comptime` parameters) and, in Rust, Zig and Go, enums and strings
+  inside lists or structs (C and C++ take `const char*` there) are not supported as parameters; use
+  JSON text.
 
 ---
 
@@ -2158,9 +2159,9 @@ print(c.div(17, 5))               // {"quot": 3, "rem": 2}
   list of exactly that many items.
 - `typedef` works as in C: `typedef struct { int x; int y; } point;`, then `point`. An enum is
   the integer type C gives it (an `int` while its values fit).
-- Unions, bitfields, an `#if` among a struct's fields and packed or aligned layouts
-  (`__attribute__((packed))`, `#pragma pack`) are refused; behind a pointer, a struct V2 doesn't
-  know the fields of is a native pointer as before.
+- Unions, bitfields, an `#if` around some of a struct's fields and packed or aligned layouts
+  (`__attribute__((packed))`, `#pragma pack`) are refused where V2 needs the value. Behind a
+  pointer, such a type is a native pointer, as is a struct whose fields V2 doesn't know.
 
 ### 12.2 Pointers: out-parameters and arrays
 

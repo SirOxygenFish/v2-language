@@ -17,11 +17,17 @@ pub struct CdeclError {
     pub lo: usize,
     pub hi: usize,
     pub note: Option<(String, usize, usize)>,
+    /// About a struct or an enum that V2 can't lay out: a pointer to it can be taken all the same.
+    by_pointer: bool,
 }
 
 impl CdeclError {
     fn new(message: impl Into<String>, lo: usize, hi: usize) -> CdeclError {
-        CdeclError { message: message.into(), lo, hi, note: None }
+        CdeclError { message: message.into(), lo, hi, note: None, by_pointer: false }
+    }
+
+    fn by_pointer(self) -> CdeclError {
+        CdeclError { by_pointer: true, ..self }
     }
 }
 
@@ -75,11 +81,12 @@ pub fn parse_with_header(header: &str, body: &str) -> Result<(Vec<Sig>, Vec<Loca
 }
 
 /// A compiled C/C++ definition head with 16.8's types (15.3): read as an `extern` declaration,
-/// with the typedefs, structs and enums of `before` (the body above it, read in header mode).
-/// Each parameter keeps its declaration as written with `@` for its name (`Param.decl`).
-pub fn parse_rich_head(before: &str, head: &str, dialect: Dialect) -> Result<Sig, String> {
+/// with the typedefs, structs and enums of `before` (the body above it, read in header mode), but
+/// those named in `unlike`, which are others for the compiler (15.4). Each parameter keeps its
+/// declaration as written with `@` for its name (`Param.decl`).
+pub fn parse_rich_head(before: &str, head: &str, dialect: Dialect, unlike: &[String]) -> Result<Sig, String> {
     let cpp = dialect == Dialect::Cpp;
-    let mut h = P::with_mode_in(before, Mode::Header, Tables::default(), cpp);
+    let mut h = P::with_mode_in(before, Mode::Header, Tables { unlike: unlike.to_vec(), ..Tables::default() }, cpp);
     h.header_items();
     let mut p = P::with_mode_in(head, Mode::Extern, std::mem::take(&mut h.tables), cpp);
     p.decls = true;
@@ -130,6 +137,18 @@ pub(crate) fn group_after(toks: &[Tok<'_>], open: usize, o: char, c: char) -> Op
         }
     }
     None
+}
+
+/// `toks` without each C++ `extern "C" {` and the `}` it ends with: what is in it stands on the
+/// text's own level.
+pub(crate) fn without_linkage(mut toks: Vec<Tok<'_>>) -> Vec<Tok<'_>> {
+    while let Some(i) = toks.windows(3).position(|w| matches!((w[0].kind, w[1].kind, w[2].kind), (CT::Ident("extern"), CT::Literal, CT::Punct('{')))) {
+        if let Some(end) = group_after(&toks, i + 2, '{', '}') {
+            toks.remove(end - 1);
+        }
+        toks.drain(i..i + 3);
+    }
+    toks
 }
 
 /// Comments dropped; a preprocessor line, with its `\` continuations, is one token (15.3).
@@ -276,8 +295,10 @@ struct Tables {
     /// Typedef names and tags (`struct rec`) defined twice, differently (under `#if` and
     /// `#else`): V2 can't tell which one C builds (15.3).
     several: std::collections::HashSet<Rc<str>>,
-    /// Tags and typedefs whose definition was refused, with why (a header skips it): a use by value says so.
+    /// Tags and typedefs whose definition V2 can't follow, with why: a use by value says so.
     refused: HashMap<Rc<str>, String>,
+    /// Those that the compiler has otherwise than the text says (15.4).
+    unlike: Vec<String>,
 }
 
 impl Tables {
@@ -291,7 +312,19 @@ impl Tables {
 
 /// The message for a type defined twice, differently (15.3).
 fn several(name: &str) -> String {
-    format!("{name} has several definitions (under #if and #else), so V2 can't tell which one C builds: define it once")
+    format!("{name} has several definitions (under #if and #else, or in two structs), so V2 can't tell which one C builds: define it once")
+}
+
+/// Why a struct with a preprocessor line among its fields is refused.
+const CUT: &str = "this struct has an #if or #include among its fields, which V2 can't follow: pass a pointer to it, or wrap the function in a @c block";
+/// Why a type in `Tables::unlike` is refused.
+pub(crate) const UNLIKE: &str = "for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)";
+
+/// The names in a type's spelling, unless they are all C's own: `word` of `const word*`, `struct s` of `struct s*`.
+pub(crate) fn own_name(spelling: &str) -> Option<String> {
+    let words: Vec<&str> = spelling.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty() && !QUALS.contains(w)).collect();
+    let own = |w: &&str| !type_word(w) && !w.starts_with(|c: char| c.is_ascii_digit());
+    words.iter().any(own).then(|| words.join(" "))
 }
 
 /// A struct named before its fields, whose fields are read by now: the struct (16.8).
@@ -353,7 +386,7 @@ struct P<'a> {
     tables: Tables,
     /// The `#pragma pack` lines, in order (16.8).
     packs: Vec<Pack>,
-    /// The tokens that an `#if`, `#else`, `#endif` or `#include` line comes before.
+    /// The tokens that an `#include` line comes before, or where a part of an `#if` starts or ends.
     cuts: Vec<usize>,
     /// Reading a typedef: V2's own typedef names are names it can give.
     naming: bool,
@@ -391,17 +424,24 @@ impl<'a> P<'a> {
     /// `with_mode`, in the C++ dialect when `cpp`.
     fn with_mode_in(src: &'a str, mode: Mode, tables: Tables, cpp: bool) -> P<'a> {
         let mut toks = Vec::new();
-        let (mut packs, mut cuts) = (Vec::new(), Vec::new());
+        let (mut packs, mut cuts, mut ifs) = (Vec::new(), Vec::new(), Vec::new());
         let (mut now, mut saved): (Option<usize>, Vec<Option<usize>>) = (None, Vec::new());
-        for t in tokenize_in(src, cpp) {
+        for t in without_linkage(tokenize_in(src, cpp)) {
             if t.kind != CT::Preproc {
                 toks.push(t);
                 continue;
             }
             let line = &src[t.lo..t.hi];
-            let word = line[1..].trim_start();
-            if ["if", "el", "endif", "include"].iter().any(|w| word.starts_with(w)) {
-                cuts.push(toks.len());
+            let (word, here) = (line[1..].trim_start(), toks.len());
+            if word.starts_with("include") {
+                cuts.push(here);
+            }
+            // Each part of an `#if` that has something of the text in it, from where to where.
+            if word.starts_with("el") || word.starts_with("endif") {
+                cuts.extend(ifs.pop().filter(|&from| from < here).into_iter().flat_map(|from| [from, here]));
+            }
+            if word.starts_with("el") || word.starts_with("if") {
+                ifs.push(here);
             }
             let Some(args) = pragma_pack(line) else { continue };
             let number = args.iter().find_map(|a| int_literal(a));
@@ -524,13 +564,13 @@ impl<'a> P<'a> {
             let CT::Ident(w) = t.kind else { continue };
             let bare = w.trim_start_matches("__").trim_end_matches("__");
             let what = match bare {
-                "packed" | "aligned" | "align" | "mode" | "vector_size" => "the type is laid out, which V2 can't follow: pass a pointer to it",
+                "packed" | "aligned" | "align" | "mode" | "vector_size" | "scalar_storage_order" => "the type is laid out, which V2 can't follow: pass a pointer to it",
                 // `__attribute__((ms_abi))` can be an exported function's own: its compiler follows it.
                 "ms_abi" if cpp => "the function is called, which V2 can't follow",
                 _ => continue,
             };
             let (lo, hi) = (self.toks[start].lo, self.toks[self.pos - 1].hi);
-            return Err(CdeclError::new(format!("'{bare}' changes how {what}, or wrap the function in a @c block"), lo, hi));
+            return Err(CdeclError::new(format!("'{bare}' changes how {what}, or wrap the function in a @c block"), lo, hi).by_pointer());
         }
         Ok(())
     }
@@ -755,10 +795,6 @@ impl<'a> P<'a> {
                             }
                             _ => None,
                         };
-                        if let (Err(e), Some(tag)) = (&own, tag) {
-                            self.refuse(kind, tag, e);
-                        }
-                        own?;
                         spelled.push(w);
                         let hi = self.toks[self.pos.saturating_sub(1)].hi;
                         // A head by itself defines no type: `:` and `{` are refused below.
@@ -774,16 +810,13 @@ impl<'a> P<'a> {
                             fixed = Some(t);
                         }
                         if defines && matches!(self.peek(), Some(CT::Punct('{'))) {
-                            let r = if kind == "enum" { self.enum_body(tag, fixed) } else { self.tag_body(kind, tag) };
-                            if let (Err(e), Some(tag)) = (&r, tag) {
-                                self.refuse(kind, tag, e);
-                            }
-                            let ty = r?;
+                            let ty = self.body(kind, tag, own, fixed)?;
                             spelled.push(tag.unwrap_or("{…}"));
                             span = Some((span.map_or(t.lo, |s| s.0), self.toks[self.pos - 1].hi));
                             base = Some(Base::Named(ty));
                             continue;
                         }
+                        own?;
                         let Some(tag) = tag else { return Err(self.err_here("cannot read this declaration")) };
                         if self.tables.several.contains(format!("{kind} {tag}").as_str()) {
                             return Err(CdeclError::new(several(&format!("{kind} {tag}")), t.lo, hi));
@@ -944,9 +977,7 @@ impl<'a> P<'a> {
                 Err(e) => {
                     self.pos = start;
                     self.skip_item();
-                    // `typedef struct { … } name;` with fields V2 can't follow: a use of the name by value says why.
-                    let _ = self.attributes();
-                    if let (Some(CT::Ident(name)), Some(CT::Punct(';'))) = (self.peek(), self.peek_at(1)) {
+                    if let Some(name) = typedef_name(&self.toks[start..self.pos]) {
                         self.tables.refused.entry(name.into()).or_insert(e.message);
                     }
                 }
@@ -1055,20 +1086,38 @@ impl<'a> P<'a> {
         loop {
             let (name, mut ty) = self.declarator(base.clone(), specs.is_const)?;
             let Some((name, ..)) = name else { return Err(self.err_here("cannot read this typedef")) };
-            // An anonymous struct takes the typedef's name (`point`, 16.8).
-            if let CTy::Struct(d) = &base {
-                if d.name.starts_with("struct {") && ty == base {
-                    ty = CTy::Struct(Rc::new(StructDef { name: name.clone(), ..(**d).clone() }));
-                    base = ty.clone();
+            // An anonymous struct takes the typedef's name (`point`, 16.8), one V2 can't follow too.
+            let itself = ty == base;
+            match &base {
+                CTy::Struct(d) if itself && d.name.starts_with("struct {") => ty = CTy::Struct(Rc::new(StructDef { name: name.clone(), ..(**d).clone() })),
+                CTy::Opaque(n) if itself && n.ends_with("{…}") => {
+                    if let Some(why) = self.tables.refused.get(n).cloned() {
+                        self.tables.refused.insert(name.clone(), why);
+                        ty = CTy::Opaque(name.clone());
+                    }
                 }
+                _ => {}
             }
             self.after_declarator()?;
             // `typedef const double cdouble;`: the const goes with the name, as a pointer's is
             // inside it (`typedef const char* text;`).
             let konst = specs.is_const && !matches!(ty, CTy::Ptr { .. } | CTy::Func(_));
-            let old = self.tables.typedefs.get(&name).map(|(t, _)| t.clone());
-            self.tables.again(&format!("type '{name}'"), old.as_ref(), &ty);
-            self.tables.typedefs.entry(name).or_insert((ty, konst));
+            if self.tables.unlike.iter().any(|u| **u == *name) {
+                self.tables.refused.insert(name.clone(), UNLIKE.into());
+                let other = CTy::Opaque(name.clone());
+                ty = if matches!(ty, CTy::Ptr { .. }) { CTy::Ptr { to: Rc::new(other), konst: false } } else { other };
+            }
+            if itself {
+                base = ty.clone();
+            }
+            // Of two definitions (under `#if` and `#else`), the one that V2 can follow.
+            let old = self.tables.typedefs.get(&name).map(|(t, _)| t.clone()).filter(|t| !self.unread(t));
+            if !self.unread(&ty) {
+                self.tables.again(&format!("type '{name}'"), old.as_ref(), &ty);
+            }
+            if old.is_none() {
+                self.tables.typedefs.insert(name, (ty, konst));
+            }
             match self.peek() {
                 Some(CT::Punct(',')) => self.pos += 1,
                 Some(CT::Punct(';')) => {
@@ -1080,12 +1129,52 @@ impl<'a> P<'a> {
         }
     }
 
-    /// A tag whose definition V2 can't follow, and why; an enum's values stay unknown.
-    fn refuse(&mut self, kind: &str, tag: &str, why: &CdeclError) {
-        self.tables.refused.entry(format!("{kind} {tag}").into()).or_insert_with(|| why.message.clone());
-        if kind == "enum" {
+    /// Whether `t` is, or points at, a type whose definition V2 can't follow.
+    fn unread(&self, t: &CTy) -> bool {
+        match t {
+            CTy::Ptr { to, .. } => self.unread(to),
+            t => opaque_name(t).is_some_and(|n| self.tables.refused.contains_key(n)),
+        }
+    }
+
+    /// `{ … }` after `struct`, `union` or `enum` with its tag, `own` the attributes before that.
+    /// One that V2 can't follow is a type all the same: a pointer to it can be taken, and what
+    /// needs its value says why it can't. Only a mistake in an `extern` body's own is an error.
+    fn body(&mut self, kind: &'static str, tag: Option<&str>, own: Result<(), CdeclError>, fixed: Option<CTy>) -> Result<CTy, CdeclError> {
+        let open = self.pos;
+        let name: Rc<str> = format!("{kind} {}", tag.unwrap_or("{…}")).into();
+        let end = group_after(&self.toks, open, '{', '}');
+        let cut = kind == "struct" && end.is_some_and(|end| self.cuts.iter().any(|&at| open < at && at < end));
+        // (In C++ a use may leave the `struct` or `enum` out.)
+        let r = if self.tables.unlike.iter().any(|u| **u == *name || self.cpp && Some(&**u) == tag) {
+            Err(self.err_tok(open, UNLIKE))
+        } else if cut && self.mode == Mode::Extern {
+            Err(self.err_tok(open, CUT).by_pointer())
+        } else {
+            own.and_then(|()| if kind == "enum" { self.enum_body(tag, fixed) } else { self.tag_body(kind, tag) })
+        };
+        let e = match (r, end) {
+            (Err(e), Some(end)) if self.mode == Mode::Header || e.by_pointer => {
+                self.pos = end;
+                e
+            }
+            (r, _) => return r,
+        };
+        let _ = self.attributes();
+        self.tables.refused.insert(name.clone(), if cut { CUT.into() } else { e.message });
+        if let ("enum", Some(tag)) = (kind, tag) {
             self.tables.enums.entry(tag.into()).or_insert(None);
         }
+        Ok(CTy::Opaque(name))
+    }
+
+    /// Why no struct V2 reads has a field of type `t`, when that is a union or a type it can't follow.
+    fn no_field(&self, t: &CTy) -> Option<String> {
+        if let CTy::Array(t, _) = t {
+            return self.no_field(t);
+        }
+        let name = opaque_name(t).filter(|n| n.starts_with("union ") || self.tables.refused.contains_key(*n))?;
+        Some(self.refused_why(t, opaque_reason(name)))
     }
 
     /// The attributes at the cursor, each skipped or refused (`attribute`); past them either way.
@@ -1108,33 +1197,43 @@ impl<'a> P<'a> {
     /// Why a value of type `t` can't be taken: `m`, value_type's, unless `t` is a struct whose
     /// definition was refused, which says why.
     fn refused_why(&self, t: &CTy, m: String) -> String {
-        let name = match t.get() {
-            CTy::Opaque(n) => n.clone(),
-            CTy::Later(l) => l.name.clone(),
-            _ => return m,
-        };
-        match self.tables.refused.get(&name) {
-            Some(why) => format!("{name} is refused: {why}"),
+        match opaque_name(t).and_then(|n| Some((n, self.tables.refused.get(n)?))) {
+            Some((name, why)) => format!("{name} is refused: {why}"),
             None => m,
         }
     }
 
-    /// `{ … }` after `struct` or `union` (16.8): a struct's fields and layout; a union, opaque in
-    /// a header and refused in an `extern` body.
+    /// What a function pointer's own signature can't have (16.9): a struct result, a result V2 can't convert, `...`,
+    /// a C++ string. Through arrays of them too.
+    fn callback_problem(&self, t: &CTy) -> Option<String> {
+        match t {
+            CTy::Array(t, _) => self.callback_problem(t),
+            CTy::Ptr { to, .. } => {
+                let CTy::Func(f) = &**to else { return None };
+                if matches!(f.ret.get(), CTy::Struct(_)) {
+                    return Some("a callback can't return a struct by value".into());
+                }
+                if f.variadic {
+                    return Some("a callback can't take `...`".into());
+                }
+                // (Only C++'s string is `non_null` here.)
+                if f.params.iter().any(|p| p.non_null) {
+                    return Some("a callback can't take a std::string: give it a const char*".into());
+                }
+                value_type(&f.ret, true).err().map(|m| format!("a callback's result: {}", self.refused_why(&f.ret, m)))
+            }
+            _ => None,
+        }
+    }
+
+    /// `{ … }` after `struct` or `union` (16.8): a struct's fields and layout; a union, opaque.
     fn tag_body(&mut self, kind: &'static str, tag: Option<&str>) -> Result<CTy, CdeclError> {
         let open = self.pos;
         if kind == "union" {
-            if self.mode == Mode::Extern {
-                return Err(self.err_tok(open, "unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block"));
-            }
             if !self.skip_group('{', '}') {
                 return Err(self.err_tok(open, "this `{` is never closed"));
             }
             return Ok(CTy::Opaque(format!("union {}", tag.unwrap_or("{…}")).into()));
-        }
-        let end = group_after(&self.toks, open, '{', '}').unwrap_or(self.toks.len());
-        if self.cuts.iter().any(|&at| open < at && at < end) {
-            return Err(self.err_tok(open, "this struct has an #if or #include among its fields, which V2 can't follow: pass a pointer to it, or wrap the function in a @c block"));
         }
         self.pos += 1;
         let mut fields: Vec<(Rc<str>, CTy)> = Vec::new();
@@ -1155,13 +1254,25 @@ impl<'a> P<'a> {
                 self.skip_item();
                 continue;
             }
+            if self.cpp && matches!((self.peek(), self.peek_at(1)), (Some(CT::Ident(w)), Some(CT::Punct('('))) if Some(w) == tag) {
+                return Err(self.err_here("V2 doesn't read a struct with a constructor: pass a pointer to it"));
+            }
             let specs = self.specs()?;
             let base = self.base_cty(&specs);
             loop {
                 let (name, ty) = self.declarator(base.clone(), specs.is_const)?;
-                let Some((field, lo, hi)) = name else { return Err(CdeclError::new("cannot read this field", specs.lo, specs.hi)) };
+                let why = self.no_field(&ty);
+                let Some((field, lo, hi)) = name else {
+                    return Err(match why {
+                        Some(why) => CdeclError::new(why, specs.lo, specs.hi).by_pointer(),
+                        None => CdeclError::new("cannot read this field", specs.lo, specs.hi),
+                    });
+                };
                 if matches!(self.peek(), Some(CT::Punct(':'))) {
-                    return Err(self.err_here("bitfields are not supported in extern: pass a pointer to the struct, or wrap the function in a @c block"));
+                    return Err(self.err_here("bitfields are not supported in extern: pass a pointer to the struct, or wrap the function in a @c block").by_pointer());
+                }
+                if let Some(why) = why {
+                    return Err(CdeclError::new(format!("field '{field}': {why}"), specs.lo, specs.hi).by_pointer());
                 }
                 self.after_declarator()?;
                 match &ty {
@@ -1176,7 +1287,7 @@ impl<'a> P<'a> {
                         return Err(CdeclError::new(format!("field '{field}' has type {what}, which has no fields: make the field a pointer"), specs.lo, specs.hi));
                     }
                     t => {
-                        if let Some(why) = callback_problem(t) {
+                        if let Some(why) = self.callback_problem(t) {
                             return Err(CdeclError::new(why, specs.lo, specs.hi));
                         }
                     }
@@ -1205,7 +1316,7 @@ impl<'a> P<'a> {
         // Under `#pragma pack(n)` with n below a field's alignment, C lays the struct out
         // otherwise.
         if let Some(n) = self.pack_at(open).filter(|n| *n < def.align) {
-            return Err(self.err_tok(open, format!("this struct is laid out under #pragma pack({n}), which V2 can't follow: pass a pointer to it, or wrap the function in a @c block")));
+            return Err(self.err_tok(open, format!("this struct is laid out under #pragma pack({n}), which V2 can't follow: pass a pointer to it, or wrap the function in a @c block")).by_pointer());
         }
         if let Some(t) = tag {
             let old = self.tables.structs.get(t).cloned();
@@ -1359,13 +1470,7 @@ impl<'a> P<'a> {
             Base::F32 => CTy::F32,
             Base::F64 => CTy::F64,
             Base::Opaque(n) | Base::Unsupported(n) => CTy::Opaque(n.as_str().into()),
-            Base::Named(t) => match t {
-                CTy::Opaque(n) => match n.strip_prefix("struct ").and_then(|tag| self.tables.structs.get(tag)) {
-                    Some(def) => CTy::Struct(def.clone()),
-                    None => t.clone(),
-                },
-                t => t.clone(),
-            },
+            Base::Named(t) => t.clone(),
             // An enum never defined here is an `int`; one whose values V2 couldn't read, opaque, as
             // is every enum of a head by itself: the body may define it.
             Base::Tag("enum", n) => match self.tables.enums.get(n) {
@@ -1571,7 +1676,7 @@ impl<'a> P<'a> {
             if self.decls && ty == base {
                 match &base {
                     CTy::Func(_) => decl = decl.map(|d| d.replace('@', "* @").into()),
-                    CTy::Array(item, _) => decl = Some(format!("{} @", CTy::Ptr { to: item.clone(), konst: specs.is_const }.spelling()).into()),
+                    CTy::Array(..) => decl = Some(format!("__typeof__((*({}*)0)[0])* @", specs.spelling).into()),
                     _ => {}
                 }
             }
@@ -1598,7 +1703,7 @@ impl<'a> P<'a> {
                 f @ CTy::Func(_) => CTy::Ptr { to: Rc::new(f), konst: false },
                 t => t,
             };
-            if let Some(why) = callback_problem(&ty) {
+            if let Some(why) = self.callback_problem(&ty) {
                 return Err(CdeclError::new(why, specs.lo, specs.hi));
             }
             let c = value_type(&ty, false).map_err(|m| CdeclError::new(self.refused_why(&ty, m), specs.lo, specs.hi))?;
@@ -1641,6 +1746,23 @@ fn value_type(t: &CTy, is_return: bool) -> Result<CType, String> {
     })
 }
 
+/// The name that a typedef gives, for one that V2 can't read: `cb` of `(*cb)`, else the last before its `;` or `[`.
+fn typedef_name<'a>(item: &[Tok<'a>]) -> Option<&'a str> {
+    let word = |t: &Tok<'a>| if let CT::Ident(w) = t.kind { Some(w) } else { None };
+    let item = &item[item.iter().position(|t| word(t) == Some("typedef"))? + 1..];
+    let pointer = item.windows(3).find(|w| w[0].kind == CT::Punct('(') && w[1].kind == CT::Punct('*'));
+    pointer.and_then(|w| word(&w[2])).or_else(|| item.iter().take_while(|t| t.kind != CT::Punct('[')).filter_map(word).last())
+}
+
+/// The name of `t`, when that is all V2 has of it.
+fn opaque_name(t: &CTy) -> Option<&Rc<str>> {
+    match t.get() {
+        CTy::Opaque(n) => Some(n),
+        CTy::Later(l) => Some(&l.name),
+        _ => None,
+    }
+}
+
 fn unknown_type(n: &str) -> String {
     format!("unknown type '{n}' — declare it with a typedef, or remove macros from copied declarations")
 }
@@ -1658,25 +1780,6 @@ fn opaque_reason(n: &str) -> String {
         format!("V2 couldn't work out the values of {n}, so it doesn't know its size: declare it with numbers")
     } else {
         unknown_type(n)
-    }
-}
-
-/// What a function pointer's own signature can't have (16.9): a struct result, a result V2
-/// can't convert, `...`. Through arrays of them too.
-fn callback_problem(t: &CTy) -> Option<String> {
-    match t {
-        CTy::Array(t, _) => callback_problem(t),
-        CTy::Ptr { to, .. } => {
-            let CTy::Func(f) = &**to else { return None };
-            if matches!(f.ret.get(), CTy::Struct(_)) {
-                return Some("a callback can't return a struct by value".into());
-            }
-            if f.variadic {
-                return Some("a callback can't take `...`".into());
-            }
-            value_type(&f.ret, true).err().map(|why| format!("a callback's result: {why}"))
-        }
-        _ => None,
     }
 }
 
@@ -1896,27 +1999,52 @@ mod tests {
         let p = one("typedef const double cdouble; typedef const struct { int x; } cpt; double f(cdouble* xs, cpt* p);").params;
         assert!(p.iter().all(|p| matches!(p.c, CTy::Ptr { konst: true, .. })), "{p:?}");
         // Layouts extern can't follow are refused, not guessed; in a header, skipped.
-        assert!(err("struct pk { char c; int i; } __attribute__((packed)); int f(struct pk* p);").starts_with("'packed' changes how the type is laid out"));
-        assert!(err("struct al { int i __attribute__((aligned(16))); }; int f(struct al* p);").starts_with("'aligned' changes"));
-        assert!(err("struct __attribute__((packed)) pk { char c; int i; }; int f(struct pk* p);").starts_with("'packed' changes how the type is laid out"));
-        assert!(err("typedef int v4 __attribute__((vector_size(16))); v4 f(void);").starts_with("'vector_size' changes"));
-        let packed = "#pragma pack(push, 1)\nstruct pp { char c; int i; };\n#pragma pack(pop)\nint f(struct pp* p);";
-        assert!(parse_with_header("", packed).unwrap_err().message.starts_with("this struct is laid out under #pragma pack(1)"));
-        assert!(parse_with_header("", "#pragma pack(push, 1)\n#pragma pack(pop)\nstruct pp { char c; int i; };\nint f(struct pp* p);").is_ok());
-        assert!(parse_with_header("", "#pragma pack(4)\nstruct pp { char c; int i; };\nint f(struct pp* p);").is_ok(), "no field is aligned past 4");
+        let own = |text: &str| parse_with_header("", text).map(|_| ()).map_err(|e| e.message);
+        for (def, why) in [
+            ("struct s { char c; int i; } __attribute__((packed));", "'packed' changes how the type is laid out"),
+            ("struct __attribute__((packed)) s { char c; int i; };", "'packed' changes how the type is laid out"),
+            ("struct s { int i __attribute__((aligned(16))); };", "'aligned' changes how the type is laid out"),
+            ("struct __attribute__((scalar_storage_order(\"big-endian\"))) s { int i; };", "'scalar_storage_order' changes how the type is laid out"),
+            ("#pragma pack(push, 1)\nstruct s { char c; int i; };\n#pragma pack(pop)\n", "this struct is laid out under #pragma pack(1)"),
+            ("struct s { int a : 3; };", "bitfields are not supported"),
+            ("struct s { union { int a; float b; } u; };", "field 'u': unions are not supported"),
+            ("struct s { struct in { int a : 3; } i; };", "field 'i': struct in is refused: bitfields are not supported"),
+            ("struct in { int a : 3; }; struct s { struct in i[2]; };", "field 'i': struct in is refused: bitfields are not supported"),
+            ("struct s { int a;\n#ifdef X\nint b;\n#endif\n};", "this struct has an #if or #include among its fields"),
+            ("struct s { int a;\n#if 0\n#else\nint b;\n#endif\n};", "this struct has an #if or #include among its fields"),
+            ("struct s { int a;\n#include \"x.h\"\nint b; };", "this struct has an #if or #include among its fields"),
+        ] {
+            assert_eq!(own(&format!("{def} int f(struct s* p);")), Ok(()), "{def}");
+            let e = own(&format!("{def} int f(struct s p);")).unwrap_err();
+            assert!(e.starts_with(&format!("struct s is refused: {why}")), "{def}: {e}");
+        }
+        assert!(own("typedef int v4 __attribute__((vector_size(16))); v4 f(void);").unwrap_err().starts_with("'vector_size' changes"));
+        assert_eq!(own("#pragma pack(push, 1)\n#pragma pack(pop)\nstruct pp { char c; int i; };\nint f(struct pp p);"), Ok(()));
+        assert_eq!(own("#pragma pack(4)\nstruct pp { char c; int i; };\nint f(struct pp p);"), Ok(()), "no field is aligned past 4");
+        assert_eq!(own("#if 1\nstruct s {\n#define A 1\nint a;\n#ifndef B\n#define B 1\n#endif\n};\n#endif\nint f(struct s p);"), Ok(()), "no field is under an #if");
+        // A mistake is one, also behind a pointer.
+        assert_eq!(err("struct s { nosuch b; }; int f(struct s* p);"), "unknown type 'nosuch' — declare it with a typedef, or remove macros from copied declarations");
         let (h, _) = parse_with_header("#pragma pack(1)\nstruct pp { char c; int i; };\nint f(struct pp* p);\nint g(struct pp p);", "").unwrap();
         assert_eq!(names(&h), ["f"]);
-        for line in ["#ifdef X", "# if 1", "#else", "#endif", "#include \"x.h\""] {
-            let e = parse_with_header("", &format!("struct s {{ int a;\n{line}\nint b; }}; int f(struct s* p);")).unwrap_err().message;
-            assert!(e.starts_with("this struct has an #if or #include among its fields"), "{line}: {e}");
-        }
-        assert!(parse_with_header("", "#if 1\nstruct s {\n#define A 1\nint a; };\n#endif\nint f(struct s* p);").is_ok());
         // A use by value says why, by the struct's name or its typedef's.
-        let rich = |before: &str, head: &str, d| parse_rich_head(before, head, d).unwrap_err();
-        for (before, d) in [("typedef struct { int a : 3; } t;", Dialect::C), ("struct t { int a : 3; };", Dialect::Cpp), ("typedef struct u { int a : 3; } __attribute__((unused)) t;", Dialect::C)] {
-            assert!(rich(before, "t f(void)", d).starts_with("t is refused: bitfields are not supported"), "{before}");
-            assert!(parse_rich_head(before, "int f(t* p)", d).is_ok(), "{before}");
+        let rich = |before: &str, head: &str, d| parse_rich_head(before, head, d, &[]).unwrap_err();
+        for (before, d, name) in [("typedef struct { int a : 3; } t;", Dialect::C, "the result: t"), ("struct t { int a : 3; };", Dialect::Cpp, "t"), ("typedef struct u { int a : 3; } __attribute__((unused)) t;", Dialect::C, "the result: struct u")] {
+            assert!(rich(before, "t f(void)", d).starts_with(&format!("{name} is refused: bitfields are not supported")), "{before}");
+            assert!(parse_rich_head(before, "int f(t* p)", d, &[]).is_ok(), "{before}");
         }
+        // C++ has two structs of one name, each in another one: V2 never takes one's fields for the other's.
+        let (read, not) = ("struct A { struct U { int a, b; } u; };", "struct B { struct U { int a : 3; } u; };");
+        for before in [format!("{read} {not}"), format!("{not} {read}")] {
+            let to = |head: &str| match parse_rich_head(&before, head, Dialect::Cpp, &[]).unwrap().params[0].c.clone() {
+                CTy::Ptr { to, .. } => matches!(to.get(), CTy::Struct(_)),
+                c => panic!("{c:?}"),
+            };
+            assert_eq!((to("int f(A* a)"), to("int f(B* b)")), (true, false), "{before}");
+        }
+        assert_eq!(rich("struct vec { double x; vec(double a) : x(a) {} };", "double f(vec v)", Dialect::Cpp), "vec is refused: V2 doesn't read a struct with a constructor: pass a pointer to it");
+        // An item that can't be read takes nothing of the next one with it.
+        let (h, _) = parse_with_header("__attribute__((aligned(16))) typedef int aint; struct s { char c; aint a; }; struct s* make(void); int g(struct s v); int h(void);", "").unwrap();
+        assert_eq!(names(&h), ["make", "h"]);
         // An enum is the integer type that holds its values (gcc's), or C23's own.
         let (h, _) = parse_with_header("enum big { A = 0, B = 0x100000000 }; enum small : unsigned char { S1, S2 = S1 + 2 }; enum neg { N = -1, M = 1 << 3 }; enum u { U = 0xffffffff }; enum big f(enum small s, enum neg n, enum u x);", "").unwrap();
         assert_eq!((&h[0].ret_c, &h[0].params[0].c, &h[0].params[1].c, &h[0].params[2].c), (&int(8, true), &int(1, false), &int(4, true), &int(4, false)));
@@ -1947,6 +2075,38 @@ mod tests {
         assert!(err("int f(union u (*cb)(void));").starts_with("a callback's result: unions are not supported"));
         assert_eq!(err("int f(long double (*cb)(int));"), "a callback's result: type 'long double' is not supported");
         assert!(err("struct ops { union u (*f)(void); }; int g(struct ops* o);").starts_with("a callback's result"));
+    }
+
+    #[test]
+    fn types_the_compiler_has_otherwise() {
+        let before = "typedef int word; typedef struct s { word n; } *at; enum e { E }; struct t { struct s s; }; typedef void (*cb)(word);";
+        let parse = |head: &str, unlike: &[&str], d| parse_rich_head(before, head, d, &unlike.iter().map(|u| u.to_string()).collect::<Vec<_>>());
+        let ty = |head: &str, unlike: &[&str]| parse(head, unlike, Dialect::C).unwrap().params[0].c.clone();
+        let opaque = |t: &CTy| matches!(t, CTy::Ptr { to, .. } if matches!(to.get(), CTy::Opaque(_) | CTy::Later(_)));
+        // Behind a pointer, a native one; so is a struct with a field of it.
+        for (head, name) in [("int f(word* p)", "word"), ("int f(struct s* p)", "struct s"), ("int f(at p)", "at"), ("int f(at p)", "struct s"), ("int f(enum e* p)", "enum e"), ("int f(struct t* p)", "struct s"), ("int f(struct s* p)", "word")] {
+            assert!(!opaque(&ty(head, &[])) && opaque(&ty(head, &[name])), "{head} {name}");
+        }
+        // By value, and in a callback, it is refused by name.
+        for (head, name, said) in [
+            ("int f(word a)", "word", "word is refused: "),
+            ("word f(void)", "word", "the result: word is refused: "),
+            ("int f(struct t v)", "struct s", "struct t is refused: field 's': struct s is refused: "),
+            ("int f(enum e v)", "enum e", "enum e is refused: "),
+            ("int f(cb g)", "word", "cb is refused: word is refused: "),
+        ] {
+            assert_eq!(parse(head, &[name], Dialect::C).unwrap_err(), format!("{said}{UNLIKE}"), "{head}");
+        }
+        // A typedef that V2 can't read is declared all the same.
+        for (def, said) in [("typedef std::vector<int> t;", "cannot read this declaration"), ("typedef int (*t)(std::vector<int>);", "cannot read this declaration"), ("typedef long double real; typedef real (*t)(real x[2], real y);", "type 'long double' is not supported")] {
+            assert_eq!(parse_rich_head(def, "int f(t v)", Dialect::Cpp, &[]).unwrap_err(), format!("t is refused: {said}"), "{def}");
+        }
+        // C++'s own way to say a tag.
+        assert!(parse("int f(s v)", &["s"], Dialect::Cpp).unwrap_err().ends_with(UNLIKE));
+        // Only a type of the text's own has a name to give.
+        for (spelling, name) in [("const word*", Some("word")), ("struct s*", Some("struct s")), ("unsigned long*", None), ("const char* const*", None), ("double[3]", None), ("size_t", None)] {
+            assert_eq!(own_name(spelling).as_deref(), name, "{spelling}");
+        }
     }
 
     fn one(text: &str) -> Sig {
@@ -1995,7 +2155,7 @@ mod tests {
             "struct point is declared without its fields, so it can only be pointed at: declare its fields, as in struct point { int x; int y; };"
         );
         assert_eq!(err("union u f(void);"), "unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block");
-        assert_eq!(err("struct s { int x : 3; };"), "bitfields are not supported in extern: pass a pointer to the struct, or wrap the function in a @c block");
+        assert_eq!(err("struct s { int x : 3; }; int f(struct s x);"), "struct s is refused: bitfields are not supported in extern: pass a pointer to the struct, or wrap the function in a @c block");
         assert_eq!(err("int f(int a) { return a; }"), "a function's body can't be in extern: declare it, and define it in a @c block");
         assert_eq!(err("void f(int (*cb)(int, ...));"), "a callback can't take `...`");
         assert_eq!(err("struct s { struct t inner; };"), "field 'inner' has type struct t, which V2 can't lay out: declare its fields first, or make the field a pointer");
@@ -2126,6 +2286,10 @@ mod tests {
         assert_eq!(cpp("void f(std::string& s)").unwrap_err().message, "cannot read this declaration");
         assert_eq!(cpp("int f(int& x)").unwrap_err().message, "cannot read this declaration");
         assert_eq!(cpp("int A::f(void)").unwrap_err().message, "its signature cannot be read");
+        for list in ["const std::string& s", "int a, std::string s"] {
+            let e = parse_rich_head("", &format!("int f(int (*cb)({list}))"), Dialect::Cpp, &[]).unwrap_err();
+            assert_eq!(e, "a callback can't take a std::string: give it a const char*");
+        }
         // The C dialect has none of these.
         assert_eq!(parse_definition_head("std::string f(void)", Dialect::C).unwrap_err().message, "cannot read this declaration");
     }

@@ -1,7 +1,7 @@
 // requires: cpp
 // The review of 2.4 (INTERNALS 15.4, 15.7): user flags come after V2's, and V2's generated C++
-// builds under -Wall -Wextra -Werror (this folder's v2.toml), with or without a string result
-// and with a `*` that leaves every function out.
+// builds under this folder's strict ones, with or without a string result, with structs and a
+// callback, and with a `*` that leaves every function out.
 @cpp plain {
     int thrice(int x) { return 3 * x; }
     @export { thrice }
@@ -11,13 +11,22 @@
     std::string twice(const std::string& s) { return s + s; }
     @export { twice }
 }
+@cpp shape {
+    struct Box { int w, h; };
+    typedef double Side[2];
+    int area(const Box* b) { return b->w * b->h; }
+    double both(const Side s) { return s[0] + s[1]; }
+    int each(int (*f)(const Box* b, int n)) { Box b = {5, 6}; return f(&b, 7); }
+    @export { area, both, each }
+}
 @cpp none {
     static inline int hidden(int x) { return x; }
     @export { * }
 }
 import { thrice } from plain
 import { twice } from text
-print(thrice(14), twice("ab"))
+import { area, both, each } from shape
+print(thrice(14), twice("ab"), area({w: 3, h: 4}), both([1.0, 2.0]), each((b, n) => b.w * b.h + n))
 try {
     import { hidden } from none
 } catch e {

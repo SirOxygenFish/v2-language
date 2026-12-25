@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
+use crate::ffi::cdecl::own_name;
 use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, StructDef};
 
 /// A unit's generated files: the source, `v2.h` (library mode), the text that isn't the body
@@ -383,6 +384,10 @@ static inline char* __v2_owned(char* p, char**) {
 }
 "#;
 
+/// The type of a function's result (0) or of a parameter (from 1), only for a block that takes a callback: by its name
+/// it might be another one (a type of the struct that the callback stands in, a function called as a struct is).
+const CPP_PART: &str = "template <int K, class A, class... B> struct __v2_nth : __v2_nth<K - 1, B...> {};\ntemplate <class A, class... B> struct __v2_nth<0, A, B...> { typedef A type; };\ntemplate <int K, class R, class... A> typename __v2_nth<K, R, A...>::type* __v2_part(R (*)(A...));\ntemplate <int K, class R, class... A> typename __v2_nth<K, R, A...>::type* __v2_part(R (*)(A..., ...));\n";
+
 /// The `std::string` half of C++'s helpers, only for a block whose exports take or return a
 /// string (`<string>` alone costs a C++ build about 50 ms).
 const CPP_STRING_HELPERS: &str = r#"#include <string>
@@ -451,55 +456,101 @@ fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
     }
 }
 
-/// The layouts V2 read in the text for an export's types, held against the compiler's own (16.8): a macro that is
-/// `packed`, a header's typedef and a flag such as `-fshort-enums` show only there. `seen`: what is checked already.
+/// The types V2 read in the text for an export, held against the compiler's own (16.8): a `packed` behind a macro,
+/// another definition under an `#if` or in a header, and a flag such as `-fshort-enums` show only there. One line
+/// each, which doesn't compile when they differ and ends with what V2 then does without (`Generated::unlike`): the
+/// type's name, or the function (`f()`) where it has none; and that function. `seen`: what is checked already.
 fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
-    let word = if cpp { "static_assert" } else { "_Static_assert" };
     let mut out = String::new();
-    // Gives the type at `at` a name, so that the expressions stay short along a chain of structs.
-    let mut check = |what: &str, holds: String, at: &str| {
-        let new = seen.insert(format!("{what} {holds}"));
-        let (name, it) = (format!("__v2t{}", seen.len()), format!("(*(__v2t{}*)0)", seen.len()));
-        if new {
-            let _ = writeln!(out, "typedef __typeof__{at} {name}; __extension__ {word}({}, \"V2 cannot follow how {what} is laid out (packed, or another type of that name?): write a wrapper with a plain signature\");", holds.replace('@', &it));
+    // Gives the type at `at` a name, so that the expressions stay short along a chain of structs; that name's.
+    let mut check = |name: &str, key: String, holds: String, at: &str| {
+        if !seen.insert(format!("{key} {holds}")) {
+            return None;
         }
-        new.then_some(it)
+        let n = seen.len();
+        let it = format!("(*(__v2t{n}*)0)");
+        let _ = writeln!(out, "typedef __typeof__{at} __v2t{n}; typedef char __v2c{n}[{} ? 1 : -1]; /* {name} for {}() */", holds.replace('@', &it), sig.name);
+        Some(it)
     };
-    // The types to look at, each with what to call it and an expression of it: C++ knows a struct that stands in
-    // another one only by its field.
-    let spelled = |t, s: &str| (!s.contains(['(', '[', '&'])).then(|| (t, s.to_string(), format!("(*({s}*)0)")));
-    let by_layout = |t| matches!(t, CType::Ptr | CType::Struct);
-    let params = sig.params.iter().filter(|p| by_layout(p.ty));
-    let mut todo: Vec<(&CTy, String, String)> = params.filter_map(|p| Some((&p.c, p.spelling.to_string(), format!("(*({})0)", p.decl.as_ref()?.replace('@', "(*)"))))).collect();
-    todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| by_layout(sig.ret)));
-    while let Some((t, what, at)) = todo.pop() {
+    // What V2 would do without for the type written as `decl`; `None`: it is C's own.
+    let named = |decl: &str, spelling: &str| own_name(decl).map(|_| own_name(spelling).filter(|_| !spelling.contains(['(', '['])).unwrap_or_else(|| format!("{}()", sig.name)));
+    // The types to look at, each with that, what it is (as written, or its struct, `.` and the field) and an
+    // expression of it: C++ knows a struct that stands in another one only by its field.
+    let spelled = |t, s: &str| (!s.contains(['(', '[', '&'])).then(|| (t, named(s, s), s.to_string(), format!("(*({s}*)0)")));
+    let written = |p: &'_ Param| p.decl.as_ref().map(|d| (named(d, &p.spelling), d.replace('@', "").trim().to_string()));
+    // (A text's is a `const char*` or C++'s string.)
+    let text = |t| matches!(t, CType::Str | CType::OwnedStr);
+    let mut todo: Vec<(&CTy, Option<String>, String, String)> = Vec::new();
+    for p in sig.params.iter().filter(|p| !text(p.ty)) {
+        todo.extend(written(p).map(|(name, what)| (&p.c, name, what, format!("(*({})0)", p.decl.as_deref().unwrap_or_default().replace('@', "(*)")))));
+    }
+    todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| !text(sig.ret)));
+    while let Some((t, name, what, at)) = todo.pop() {
         match t.get() {
-            CTy::Ptr { to, .. } | CTy::Array(to, _) => {
-                let at = format!("(*{at})");
-                if let Some((size, _)) = to.size_align().filter(|_| !matches!(to.get(), CTy::Struct(_))) {
-                    check(&what, format!("sizeof@ == {size}"), &at);
+            CTy::Func(f) => {
+                let part = |k: usize| format!("(*__v2_part<{k}>{at})");
+                let result = if cpp {
+                    todo.extend(f.params.iter().enumerate().map(|(k, p)| (&p.c, named(&p.spelling, &p.spelling), p.spelling.to_string(), part(k + 1))));
+                    part(0)
+                } else {
+                    // In C the names mean the same everywhere, and a call of it (never made) has its result's type.
+                    let params: Vec<_> = f.params.iter().map(|p| spelled(&p.c, &p.spelling)).collect();
+                    let values: Vec<&str> = params.iter().map(|p| p.as_ref().map_or("0", |(.., at)| at)).collect();
+                    let call = format!("({at}({}))", values.join(", "));
+                    todo.extend(params.into_iter().flatten());
+                    call
+                };
+                if f.ret != CTy::Void {
+                    todo.push((&f.ret, Some(format!("{}()", sig.name)), f.ret.spelling(), result));
                 }
-                todo.push((to, what, at));
             }
-            // (The types of a callback that is a struct's field may have names that C++ knows only in the struct.)
-            CTy::Func(f) if !cpp || !what.contains('.') => {
-                todo.extend(f.params.iter().filter_map(|p| spelled(&p.c, &p.spelling)).chain(spelled(&f.ret, &f.ret.spelling())));
-            }
-            CTy::Struct(d) if !d.fields.is_empty() => {
-                let what = if d.name.contains('{') { what } else { d.name.to_string() };
+            // (One without fields has no value that could be wrong; its size is 0 in C and 1 in C++.)
+            CTy::Struct(d) if d.fields.is_empty() => {}
+            CTy::Struct(d) => {
+                let own = name.filter(|_| d.name.contains('{')).unwrap_or_else(|| d.name.to_string());
                 let mut holds = format!("sizeof@ == {}", d.size);
                 for f in &d.fields {
                     let size = f.ty.size_align().map_or(0, |(size, _)| size);
                     let _ = write!(holds, " && __builtin_offsetof(__typeof__@, {0}) == {1} && sizeof(@.{0}) == {size}", f.name, f.offset);
                 }
-                if let Some(at) = check(&what, holds, &at) {
-                    todo.extend(d.fields.iter().map(|f| (&f.ty, format!("{what}.{}", f.name), format!("({at}.{})", f.name))));
+                // C++ can have two structs of one name, each in another struct.
+                let key = if cpp { format!("{what} {own}") } else { own.clone() };
+                if let Some(at) = check(&own, key, holds, &at) {
+                    todo.extend(d.fields.iter().map(|f| (&f.ty, Some(own.clone()), format!("{own}.{}", f.name), format!("({at}.{})", f.name))));
                 }
             }
-            _ => {}
+            t => {
+                // (A pointer's size only where its type is a name: C writes the others with a `*`.)
+                let (size, pointer) = (t.size_align().map(|(size, _)| size), matches!(t, CTy::Ptr { .. }));
+                if let (Some(name), Some(size)) = (&name, size.filter(|_| !pointer || own_name(&what).as_deref() == Some(&*what))) {
+                    check(name, at.clone(), format!("sizeof@ == {size}"), &at);
+                }
+                if let CTy::Ptr { to, .. } | CTy::Array(to, _) = t {
+                    todo.push((to, name, what, format!("(*{at})")));
+                }
+            }
         }
     }
     out
+}
+
+/// The line before the generated tail of a C or C++ unit: its lines are `__v2_gen`'s, and the compiler gives no
+/// warning about them (`3`: a system header's), so a block's own `-Werror` never meets V2's code.
+const TAIL: &str = "#pragma GCC diagnostic ignored \"-Wpedantic\"\n# 1 \"__v2_gen\" 3\n";
+
+impl Generated {
+    /// The type that line `n` of the generated tail checks (`layouts`), with the function that needs it.
+    pub fn check(&self, n: u32) -> Option<(&str, &str)> {
+        let line = self.source.rsplit_once(TAIL)?.1.lines().nth((n as usize).checked_sub(1)?)?;
+        line.strip_suffix(" */")?.rsplit_once("/* ")?.1.rsplit_once(" for ")
+    }
+
+    /// The types that the compiler has otherwise than V2 read them, from what it said: those of the checks that
+    /// don't compile, when nothing else is wrong.
+    pub fn unlike(&self, output: &str) -> Vec<(&str, &str)> {
+        let errors = output.lines().filter_map(super::parse_gcc_line).filter(|(.., severity, _)| severity.ends_with("error"));
+        errors.map(|(generated, n, ..)| self.check(n).filter(|_| generated)).collect::<Option<_>>().unwrap_or_default()
+    }
 }
 
 /// A C shim (15.4): one signature for every export, `void __v2x_f(const v2_slot* v2_a, v2_slot*
@@ -525,8 +576,9 @@ fn cpp_shim(name: &str, sig: &Sig) -> String {
 }
 
 /// Library mode (15.4): `unit.c` with the body, one shim per export and the `__v2_*` functions; for C++ `unit.cpp`,
-/// its headers and helpers first, and shims with `try`.
-pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool) -> Generated {
+/// its headers and helpers first, and shims with `try`. `unlike`: the types that V2 does without (`layouts`), which
+/// the library names for the runs that find it in the cache.
+pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool, unlike: &[String]) -> Generated {
     let mut gen = String::from(if cpp { CPP_HELPERS } else { "" });
     // An owned result or a C++ string parameter, on either side of an `#ifdef` pair (15.2).
     if cpp && exports.iter().any(|(_, s)| s.ret == CType::OwnedStr || s.params.iter().any(|p| p.non_null) || s.ret_spelling.contains("std::string") || s.params.iter().any(|p| p.spelling.contains("std::string"))) {
@@ -534,7 +586,14 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool
     }
     let shim = if cpp { cpp_shim } else { c_shim };
     let mut seen = HashSet::new();
-    let shim_lines = append(&mut gen, exports.iter().enumerate().map(|(i, (name, sig))| (i, layouts(sig, cpp, &mut seen) + &shim(name, sig))));
+    let checks: Vec<String> = exports.iter().map(|(_, sig)| layouts(sig, cpp, &mut seen)).collect();
+    if checks.iter().any(|c| c.contains("__v2_part<")) {
+        gen.push_str(CPP_PART);
+    }
+    let shim_lines = append(&mut gen, exports.iter().zip(checks).enumerate().map(|(i, ((name, sig), checks))| (i, checks + &shim(name, sig))));
+    if !unlike.is_empty() {
+        let _ = writeln!(gen, "V2_EXTERN_C V2_EXPORT const char __v2_unlike[] = \"{}\";", unlike.join("\\n"));
+    }
     gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_init(const v2_host_api* api) {\n    v2__api = api;\n}\n");
     gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_free(char* p) {\n    free(p);\n}\n");
     // C++ also flushes std::cout, whose own buffer an unsynced stream (sync_with_stdio(false))
@@ -550,7 +609,7 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool
     };
     gen.push_str(&format!("V2_EXTERN_C V2_EXPORT int __v2_flush(void) {{\n{flush}}}\n"));
     let head = "#include \"v2.h\"\n#line 1 \"__v2_body\"\n";
-    let tail = format!("#line 1 \"__v2_gen\"\n{gen}");
+    let tail = format!("{TAIL}{gen}");
     let header = v2_h(imports);
     let source = format!("{head}{}{}{tail}", body, if body.ends_with('\n') { "" } else { "\n" });
     let file = if cpp { "unit.cpp" } else { "unit.c" };
@@ -624,22 +683,22 @@ mod tests {
     fn a_library_unit_holds_the_body_shims_and_tail() {
         let hyp = sig("hypot3", CType::F64, &[CType::F64, CType::F64, CType::F64]);
         let hello = sig("hello", CType::Void, &[]);
-        let g = library("double hypot3(double x, double y, double z) { return 0; }", &[("hypot3", &hyp), ("hello", &hello)], &[], false);
+        let g = library("double hypot3(double x, double y, double z) { return 0; }", &[("hypot3", &hyp), ("hello", &hello)], &[], false, &[]);
         assert!(g.source.starts_with("#include \"v2.h\"\n#line 1 \"__v2_body\"\ndouble hypot3"));
         // One signature for every shim (15.4): the arguments come out of their slots as the
         // lowered types, the result goes into `*v2_r`.
-        assert!(g.source.contains("#line 1 \"__v2_gen\"\nV2_EXTERN_C V2_EXPORT void __v2x_hypot3(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    v2_r->d = (double)hypot3(v2_a[0].d, v2_a[1].d, v2_a[2].d);\n}\n"), "{}", g.source);
+        assert!(g.source.contains("# 1 \"__v2_gen\" 3\nV2_EXTERN_C V2_EXPORT void __v2x_hypot3(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    v2_r->d = (double)hypot3(v2_a[0].d, v2_a[1].d, v2_a[2].d);\n}\n"), "{}", g.source);
         assert!(g.source.contains("V2_EXPORT void __v2x_hello(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    hello();\n}\n"));
         assert_eq!(g.shim_lines, [(1, 6, 0), (7, 12, 1)]);
         // Each type's way in and out.
         let int = |size, signed| CType::Int { size, signed };
         let mixed = sig("m", int(4, false), &[int(1, true), int(8, false), CType::F32, CType::Bool, CType::Str]);
-        let unit = library("", &[("m", &mixed)], &[], false);
+        let unit = library("", &[("m", &mixed)], &[], false, &[]);
         assert!(unit.source.contains("    v2_r->u = (uint64_t)m((int8_t)v2_a[0].i, (uint64_t)v2_a[1].u, (float)v2_a[2].d, (v2_a[3].i != 0), (const char*)v2_a[4].p);\n"), "{}", unit.source);
         assert!(v2_h(&[]).contains("typedef union v2_slot {\n    int64_t i;\n    uint64_t u;\n    double d;\n    const void* p;\n} v2_slot;\n"));
         assert!(!g.prelude.contains("hypot3(double x"), "the body isn't part of the prelude");
         // Position-independent: the same body gives the same prelude.
-        assert_eq!(g.prelude, library("double hypot3(double a, double b, double c) { return 1; }", &[("hypot3", &hyp), ("hello", &hello)], &[], false).prelude);
+        assert_eq!(g.prelude, library("double hypot3(double a, double b, double c) { return 1; }", &[("hypot3", &hyp), ("hello", &hello)], &[], false, &[]).prelude);
     }
 
     #[test]
@@ -649,7 +708,7 @@ mod tests {
         greet.params[0].non_null = true;
         let raw = sig("raw", CType::OwnedStr, &[CType::Str]);
         let hello = sig("hello", CType::Void, &[]);
-        let g = library("std::string greet(const std::string& n) { return n; }", &[("greet", &greet), ("raw", &raw), ("hello", &hello)], &[], true);
+        let g = library("std::string greet(const std::string& n) { return n; }", &[("greet", &greet), ("raw", &raw), ("hello", &hello)], &[], true, &[]);
         assert_eq!(g.file, "unit.cpp");
         assert!(g.source.contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_exception(typeid(e), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", g.source);
         // A char* result is the function's own malloc'd string: __v2_owned's char* overload.
@@ -657,13 +716,43 @@ mod tests {
         assert!(g.source.contains("int __v2_flush(void) {\n    int failed = 0;\n#if defined(_GLIBCXX_IOSTREAM)"));
         assert!(g.source.contains("#include <string>\n"), "a string export brings <string>");
         let plain = sig("plain", CType::Int { size: 4, signed: true }, &[CType::Int { size: 4, signed: true }]);
-        assert!(!library("int plain(int x) { return x; }", &[("plain", &plain)], &[], true).source.contains("<string>"), "no string export, no <string>");
+        assert!(!library("int plain(int x) { return x; }", &[("plain", &plain)], &[], true, &[]).source.contains("<string>"), "no string export, no <string>");
         assert!(g.source.contains("    try {\n        hello();\n    }"));
         // The shims' lines are counted after the helpers, in `__v2_gen`.
         let helpers = (CPP_HELPERS.lines().count() + CPP_STRING_HELPERS.lines().count()) as u32;
         assert_eq!(g.shim_lines[0].0, helpers + 1);
         // C's unit is unchanged by C++'s (its cache keys stay).
-        assert!(!library("int f(void) { return 0; }", &[], &[], false).source.contains("try"));
+        assert!(!library("int f(void) { return 0; }", &[], &[], false, &[]).source.contains("try"));
+    }
+
+    #[test]
+    fn the_compiler_checks_the_types_v2_read() {
+        let body = "typedef int word;\nstruct s { word n; double at[2]; };\nint f(const struct s* p, word* w) { }\nstruct s g(int (*c)(struct s* v)) { }\nint plain(int* xs, char* text) { }\n";
+        let defs = super::super::c::definitions(body, crate::ffi::cdecl::Dialect::C, &[]);
+        let sigs: Vec<(&str, &Sig)> = defs.iter().map(|d| (&*d.name, d.head.as_ref().unwrap())).collect();
+        let g = library(body, &sigs, &[], false, &[]);
+        let tail = g.source.rsplit_once(TAIL).unwrap().1;
+        // One line each for a typedef, a struct, its fields and their items (once), and for a callback's result, whose
+        // name V2 doesn't keep; nothing for C's own types.
+        let checks: Vec<&str> = tail.lines().filter_map(|l| l.strip_prefix("typedef __typeof__")?.rsplit_once("/* ")?.1.strip_suffix(" */")).collect();
+        assert_eq!(checks, ["word for f()", "struct s for f()", "struct s for f()", "struct s for f()", "struct s for f()", "g() for g()"], "{tail}");
+        assert!(tail.contains("sizeof(*(__v2t2*)0) == 24 && __builtin_offsetof(__typeof__(*(__v2t2*)0), n) == 0 && sizeof((*(__v2t2*)0).n) == 4 && __builtin_offsetof(__typeof__(*(__v2t2*)0), at) == 8 && sizeof((*(__v2t2*)0).at) == 16 ? 1 : -1]"), "{tail}");
+        // What the compiler refused says which types those are, unless something else is wrong too.
+        let line = |what: &str| tail.lines().position(|l| l.contains(what)).unwrap() + 1;
+        let (word, s, wrap) = (line("/* word for"), line("/* struct s for"), line("__v2x_f"));
+        let said = |n: usize, severity: &str| format!("__v2_gen:{n}:9: {severity}: size of array is negative\n");
+        assert_eq!(g.unlike(&said(word, "error")), [("word", "f()")]);
+        assert_eq!(g.unlike(&(said(wrap, "warning") + &said(s, "error") + &said(word, "error"))), [("struct s", "f()"), ("word", "f()")]);
+        assert_eq!(g.unlike(&(said(word, "error") + &said(wrap, "error"))), []);
+        assert_eq!(g.unlike(&(said(word, "error") + "__v2_body:1:1: error: expected ';'\n")), []);
+        assert_eq!(g.unlike("ld: cannot find -lnosuch\n"), []);
+        // C++ asks a callback for its types (`__v2_part`), only where there is one.
+        let cpp = |head: &str| {
+            let defs = super::super::c::definitions(&format!("struct s {{ int n; }};\n{head} {{ }}"), crate::ffi::cdecl::Dialect::Cpp, &[]);
+            library("", &[("f", defs[0].head.as_ref().unwrap())], &[], true, &[]).source
+        };
+        assert!(cpp("int f(int (*c)(s* v))").contains("(*__v2_part<1>(*(*(int ( * (*) ) ( s * v ))0)))"), "{}", cpp("int f(int (*c)(s* v))"));
+        assert!(!cpp("int f(s* v)").contains("__v2_part"));
     }
 
     #[test]

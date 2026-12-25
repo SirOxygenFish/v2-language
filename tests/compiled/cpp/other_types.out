@@ -1,0 +1,8 @@
+12
+ConvertError: argument 1 ('t', const Tree*) of 'tree_b': field 'root': expected a native pointer or null, got dict (V2 can't tell what is in struct Node)
+ConvertError: argument 1 ('l', const List*) of 'list_b': field 'first': expected a native pointer or null, got dict (V2 can't tell what is in struct Node)
+TypeError: native pointers support no operations — pass them to extern functions
+ConvertError: argument 1 ('a', const Asked*) of 'ask': expected a native pointer or null, got dict (V2 can't tell what is in Asked)
+'other' was left out of @export { * } in block 'lib': Small is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
+1
+'ask' was left out of @export { * } in block 'asks': one of its types: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)

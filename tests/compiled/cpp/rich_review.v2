@@ -59,3 +59,31 @@ print(span(line), last({end: {at: 4}, n: 2}))
 print(move(line, 10))
 handle()
 print(is_none(none()), made(handle()))
+// A callback in a struct's field, whose type C++ knows only inside the struct.
+@cpp own {
+    struct Walk {
+        struct Step { int x, y; } first;
+        int (*on)(const Step* s);
+    };
+    int fire(const Walk* w) { Walk::Step s = {3, 4}; return w->on(&s); }
+    @export { fire }
+}
+import { fire } from own
+print(fire({first: {x: 0, y: 0}, on: s => s.x * 10 + s.y}))
+// More types that the compiler is asked about (15.4): a callback that can't throw, one of a struct named as a function is,
+// callbacks with `...` in a list, and a struct without fields, whose size is 1 in C++.
+@cpp asked {
+    struct item { int a; };
+    struct Nothing {};
+    typedef int (*Quiet)(int x) noexcept;
+    typedef int (*Visit)(item* i);
+    typedef int (*Many[2])(int x, ...);
+    int once(Quiet f) { return f(20); }
+    int each(Visit f) { struct item i = {3}; return f(&i); }
+    int item(int x) { return x + 1; }
+    int both(Many fs) { return fs[0](1) + fs[1](2); }
+    int some(const Nothing* n) { return n != nullptr; }
+    @export { once, each, item, both, some }
+}
+import { once, each, item, both, some } from asked
+print(once(x => x + 1), each(i => i.a * 10), item(4), both([x => x, x => x * 100]), some({}))

@@ -511,7 +511,8 @@ c.free(p)
   `let db = [null]; sq.sqlite3_open(path, db)` leaves the pointer in `db[0]` (a list of lists
   for `int**` too). A pointer C returns to a known type reads and writes as `p.field` and `p[i]`
   (a struct may point at itself); a `char*` read so is a `str`. Unions, bitfields, an `#if` among
-  a struct's fields and packed or aligned layouts are refused; an enum has the size C gives it.
+  a struct's fields and packed or aligned layouts are refused by value and as dicts, and are native
+  pointers behind a pointer; an enum has the size C gives it.
 - Callbacks: a function-pointer parameter (`int (*cmp)(const int*, const int*)`) takes a V2
   function, valid for the rest of the run, one C pointer per function and C signature (read back, it
   is the V2 function again); its errors are raised when the C call returns. A declaration ending in

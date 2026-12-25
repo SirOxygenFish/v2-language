@@ -1,17 +1,11 @@
 3 {"x": 1, "y": 2}
 {"x": 11, "y": 12}
 2 [[1, 2], [3, 7]]
-6.0
+6.0 7.0
 6 2
 5000000000 6000000000 true
 BuildError: 'getb' can't be exported: struct pk is refused: 'packed' changes how the type is laid out, which V2 can't follow: pass a pointer to it — write a wrapper with a plain signature
-BuildError: 'getb' can't be exported: type 'pt' has several definitions (under #if and #else), so V2 can't tell which one C builds: define it once — write a wrapper with a plain signature
-BuildError: 'getn' can't be exported: struct item is refused: field 'kind' has type enum kind, which V2 can't lay out: declare its fields first, or make the field a pointer — write a wrapper with a plain signature
-BuildError 82 true
-BuildError 91 true
-BuildError 101 true
-BuildError 110 true
-BuildError 119 true
-7
-ConvertError: argument 1 ('i', const item*) of 'third': expected a native pointer or null, got dict
-BuildError: 'value' can't be exported: item is refused: this struct has an #if or #include among its fields, which V2 can't follow: pass a pointer to it — write a wrapper with a plain signature
+BuildError: 'getb' can't be exported: type 'pt' has several definitions (under #if and #else, or in two structs), so V2 can't tell which one C builds: define it once — write a wrapper with a plain signature
+BuildError: 'getn' can't be exported: struct item is refused: field 'kind': enum kind is refused: 'packed' changes how the type is laid out, which V2 can't follow: pass a pointer to it — write a wrapper with a plain signature
+BuildError: 'value' can't be exported: the result: item is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition) — write a wrapper with a plain signature
+3

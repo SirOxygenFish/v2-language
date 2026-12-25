@@ -9,7 +9,7 @@
 //! The C side of all of it is `v2rt/host.c`, with the two structs in `v2rt/v2host.h`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
@@ -343,8 +343,8 @@ const X_PLACED: u8 = 13;
 /// call raised (12.2, 16.8).
 const X_WROTE: u8 = 14;
 /// Before a list or dict of a native call's answer that is still the one the compiled code
-/// sent: its id there, so C's values are copied back into that one (12.2); a null after it when
-/// none were in the run (a `const` pointer, a call that failed).
+/// sent: its id there, then the items or fields that C's values gave it, which the compiled code
+/// copies into that one (12.2); a null when they gave none (a `const` pointer, a call that failed).
 const X_SAME: u8 = 15;
 
 const HOST_FUNC: u8 = 1;
@@ -353,12 +353,12 @@ const HOST_CALLABLE: u8 = 2;
 const HOST_NATIVE: u8 = 4;
 
 /// For a native call's answer (`X_SAME`): the lists and dicts the compiled code sent, by address
-/// here, with its id for each (each held, so no other takes its address meanwhile), and those that
-/// C's values went back into.
+/// here, with its id for each (each held, so no other takes its address meanwhile), and what C's
+/// values gave those that they went back into.
 #[derive(Default)]
 struct Same {
     sent: HashMap<usize, (u64, Value)>,
-    written: HashSet<usize>,
+    written: HashMap<usize, Value>,
 }
 
 struct Enc<'a> {
@@ -389,16 +389,16 @@ impl Enc<'_> {
         }
     }
 
-    /// The list or dict at `addr`, if the compiled code sent it: `X_SAME`, and whether that is all.
+    /// The list or dict at `addr`, and whether the compiled code sent it: then `X_SAME` and what C's values gave it.
     fn same(&mut self, addr: usize) -> bool {
-        let Some(&(id, _)) = self.same.sent.get(&addr) else { return false };
-        self.b.push(X_SAME);
-        self.u64(id);
-        let unwritten = !self.same.written.contains(&addr);
-        if unwritten {
-            self.b.push(X_NULL);
+        let id = self.same.sent.get(&addr).map(|(id, _)| *id);
+        if let Some(id) = id {
+            self.b.push(X_SAME);
+            self.u64(id);
+            let given = self.same.written.remove(&addr).unwrap_or(Value::Null);
+            self.value(&given);
         }
-        unwritten
+        id.is_some()
     }
 
     fn value(&mut self, v: &Value) {
@@ -899,7 +899,7 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
                 // function gives C's values back in the lists and dicts, also when it raised
                 // (12.2, 16.8).
                 let given: Vec<Value> = pos.iter().map(|v| if matches!(v, Value::List(_) | Value::Dict(_)) { v.clone() } else { Value::Null }).collect();
-                let outer = WRITTEN.replace(Some(HashSet::new()));
+                let outer = WRITTEN.replace(Some(HashMap::new()));
                 let r = it.call_value(&f, pos, named, at).map_err(|f| it.raise(f, at));
                 let written = WRITTEN.replace(outer).unwrap_or_default();
                 if !reached_native(&f) {

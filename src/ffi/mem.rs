@@ -8,6 +8,7 @@ use std::ffi::{c_void, CStr, CString};
 use std::rc::Rc;
 
 use super::types::{CTy, StructDef};
+use crate::codec::vep::MAX_DEPTH;
 use crate::engines::handles::HandleRef;
 use crate::runtime::value::{DictMap, Value};
 
@@ -23,12 +24,14 @@ pub(crate) struct Keep {
     /// The lists and dicts copied in, by the address of their copy: what a pointer C leaves at
     /// one reads back as (16.8).
     made: HashMap<usize, Made>,
+    /// The lists and dicts that are being copied in, by their address, outermost first.
+    open: Vec<usize>,
 }
 
 thread_local! {
-    /// The lists and dicts that C's values went back into, by address, while a built program's
-    /// call asks (23.6).
-    pub(crate) static WRITTEN: RefCell<Option<HashSet<usize>>> = const { RefCell::new(None) };
+    /// What C's values gave each list and dict that they went back into (its first items, or its
+    /// fields), by address, while a built program's call asks (23.6).
+    pub(crate) static WRITTEN: RefCell<Option<HashMap<usize, Value>>> = const { RefCell::new(None) };
 }
 
 /// A list (`count` items of `elem`) or a dict (`count` 1, `elem` its struct) copied in.
@@ -47,6 +50,38 @@ impl Keep {
         self.buffers.push(b);
         p
     }
+
+    /// A copy of `value` in memory of its own, for a pointer (16.8): `count` items of `elem`, each written by
+    /// `write`. 10.5's limits hold here too.
+    fn copy_in(&mut self, value: &Value, elem: &CTy, count: usize, write: impl FnOnce(*mut u8, &mut Keep) -> Result<(), String>) -> Result<usize, String> {
+        let (addr, kind) = match value {
+            Value::List(l) => (l.addr(), "list"),
+            Value::Dict(d) => (d.addr(), "dict"),
+            _ => unreachable!("only these are copied in"),
+        };
+        if self.open.contains(&addr) {
+            return Err(format!("cannot send a {kind} that contains itself"));
+        }
+        if self.open.len() >= MAX_DEPTH {
+            return Err(format!("{TOO_DEEP} {MAX_DEPTH} levels"));
+        }
+        let p = self.alloc(elem.size_align().map_or(0, |(size, _)| size) * count);
+        self.open.push(addr);
+        write(p, self)?;
+        self.open.pop();
+        self.made.insert(p as usize, Made { value: value.clone(), elem: elem.clone(), count });
+        Ok(p as usize)
+    }
+}
+
+const TOO_DEEP: &str = "value nested deeper than";
+
+/// `why`, with the place it is about before it; a value that is nested too deeply has too many of those.
+fn within(place: std::fmt::Arguments<'_>, why: String) -> String {
+    if why.starts_with(TOO_DEEP) {
+        return why;
+    }
+    format!("{place}: {why}")
 }
 
 /// A NUL-terminated copy of `text`, alive as long as `strings`: until the call returns.
@@ -244,7 +279,7 @@ pub(crate) fn write(p: *mut u8, ty: &CTy, v: &Value, keep: Option<&mut Keep>) ->
                 let size = t.size_align().map_or(0, |(s, _)| s);
                 let mut keep = keep;
                 for (i, item) in items.iter().enumerate() {
-                    write(p.add(i * size), t, item, keep.as_deref_mut()).map_err(|why| format!("item {i}: {why}"))?;
+                    write(p.add(i * size), t, item, keep.as_deref_mut()).map_err(|why| within(format_args!("item {i}"), why))?;
                 }
             }
             CTy::Void | CTy::Opaque(_) | CTy::Func(_) | CTy::Later(_) => return Err(format!("V2 can't write a value of type {}", ty.spelling())),
@@ -266,7 +301,7 @@ fn write_struct(p: *mut u8, def: &StructDef, v: &Value, keep: Option<&mut Keep>)
     for f in &def.fields {
         let value = &entries.iter().find(|(k, _)| *k == f.name).expect("checked above").1;
         // SAFETY: inside the struct `p` points at.
-        write(unsafe { p.add(f.offset) }, &f.ty, value, keep.as_deref_mut()).map_err(|why| format!("field '{}': {why}", f.name))?;
+        write(unsafe { p.add(f.offset) }, &f.ty, value, keep.as_deref_mut()).map_err(|why| within(format_args!("field '{}'", f.name), why))?;
     }
     Ok(())
 }
@@ -291,21 +326,15 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
             let Some(keep) = keep else { return Err("V2 can't store a list through a pointer: its copy would outlive the call".into()) };
             let items: Vec<Value> = l.borrow().clone();
             let size = to.size_align().map_or(0, |(s, _)| s);
-            let p = keep.alloc(size * items.len());
-            for (i, item) in items.iter().enumerate() {
+            keep.copy_in(v, to, items.len(), |p, keep| {
                 // SAFETY: inside the array just allocated.
-                write(unsafe { p.add(i * size) }, to, item, Some(keep)).map_err(|why| format!("item {i}: {why}"))?;
-            }
-            keep.made.insert(p as usize, Made { value: v.clone(), elem: to.clone(), count: items.len() });
-            Ok(p as usize)
+                let mut each = items.iter().enumerate();
+                each.try_for_each(|(i, item)| write(unsafe { p.add(i * size) }, to, item, Some(&mut *keep)).map_err(|why| within(format_args!("item {i}"), why)))
+            })
         }
         Value::Dict(_) if matches!(to, CTy::Struct(_)) => {
             let Some(keep) = keep else { return Err("V2 can't store a dict through a pointer: its copy would outlive the call".into()) };
-            let size = to.size_align().map_or(0, |(s, _)| s);
-            let p = keep.alloc(size);
-            write(p, to, v, Some(keep))?;
-            keep.made.insert(p as usize, Made { value: v.clone(), elem: to.clone(), count: 1 });
-            Ok(p as usize)
+            keep.copy_in(v, to, 1, |p, keep| write(p, to, v, Some(keep)))
         }
         Value::Str(_) if matches!(to, CTy::Int { size: 1, .. }) => Err("got str — declare the parameter const char* to pass a string".into()),
         other => {
@@ -319,7 +348,11 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
                 what.push("a function");
             }
             let last = what.pop().expect("two at least");
-            Err(format!("expected {} or {last}, got {}", what.join(", "), other.type_name()))
+            let unknown = match (to, other) {
+                (CTy::Opaque(_) | CTy::Later(_), Value::Dict(_) | Value::List(_)) => format!(" (V2 can't tell what is in {})", to.spelling()),
+                _ => String::new(),
+            };
+            Err(format!("expected {} or {last}, got {}{unknown}", what.join(", "), other.type_name()))
         }
     }
 }
@@ -330,33 +363,38 @@ pub(crate) fn copy_back(at: usize, keep: &Keep, done: &mut HashSet<usize>) -> Re
     let m = &keep.made[&at];
     let p = at as *const u8;
     done.insert(at);
-    WRITTEN.with_borrow_mut(|w| match (w, &m.value) {
-        (Some(w), Value::List(l)) => w.insert(l.addr()),
-        (Some(w), Value::Dict(d)) => w.insert(d.addr()),
-        _ => false,
-    });
+    let noted = WRITTEN.with_borrow(|w| w.is_some());
+    let note = |addr: usize, given: Value| WRITTEN.with_borrow_mut(|w| drop(w.as_mut().map(|w| w.insert(addr, given))));
     match &m.value {
         Value::List(l) => {
             let size = m.elem.size_align().map_or(0, |(s, _)| s);
-            for i in 0..m.count {
+            let mut given = Vec::new();
+            let r = (0..m.count).try_for_each(|i| {
                 // SAFETY: inside the array the call was given.
                 let v = read_in(unsafe { p.add(i * size) }, &m.elem, &mut Some((keep, &mut *done))).map_err(|why| format!("item {i}: {why}"))?;
-                let mut items = l.borrow_mut();
-                if i < items.len() {
-                    items[i] = v;
+                if noted {
+                    given.push(v.clone());
                 }
-            }
+                if let Some(item) = l.borrow_mut().get_mut(i) {
+                    *item = v;
+                }
+                Ok(())
+            });
+            note(l.addr(), Value::list(given));
+            r
         }
         Value::Dict(d) => {
-            let Value::Dict(fresh) = read_in(p, &m.elem, &mut Some((keep, done)))? else { return Ok(()) };
+            let fresh = read_in(p, &m.elem, &mut Some((keep, done)))?;
+            let Value::Dict(fields) = &fresh else { return Ok(()) };
             let mut map = d.borrow_mut();
-            for (k, v) in fresh.borrow().iter() {
+            for (k, v) in fields.borrow().iter() {
                 map.insert(k.clone(), v.clone());
             }
+            note(d.addr(), fresh.clone());
+            Ok(())
         }
-        _ => {}
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// `p.name` on a typed pointer to a struct (16.8).

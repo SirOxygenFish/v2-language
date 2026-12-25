@@ -1,0 +1,2 @@
+12 3.0 37
+argument 1 ('i', const struct item*) of 'getn': expected a native pointer or null, got dict (V2 can't tell what is in struct item)

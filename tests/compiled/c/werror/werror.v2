@@ -1,0 +1,17 @@
+// requires: c
+// The checks of what V2 read (INTERNALS 15.4) under this folder's flags: they bring no warning, and a type that the
+// compiler has otherwise is still found.
+@c lib {
+    #define PACKED __attribute__((packed))
+    struct box { int w, h; };
+    struct spot { double x, y; };
+    struct item { char tag; int n; } PACKED;
+    int area(const struct box* b) { return b->w * b->h; }
+    double sum(struct spot s) { return s.x + s.y; }
+    int getn(const struct item* i) { return i->n; }
+    int each(int (*f)(const struct box* b, int n)) { struct box b = {5, 6}; return f(&b, 7); }
+    @export { area, sum, getn, each }
+}
+import { area, sum, getn, each } from lib
+print(area({w: 3, h: 4}), sum({x: 1.0, y: 2.0}), each((b, n) => b.w * b.h + n))
+try { getn({tag: 1, n: 7}) } catch e { print(e.message) }

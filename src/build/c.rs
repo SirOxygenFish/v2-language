@@ -29,23 +29,36 @@ const STATEMENTS: &[&str] = &["if", "else", "for", "while", "do", "switch", "ret
 /// Attribute groups and calling conventions, left out when judging a head (15.3).
 const ATTRIBUTE_CALLS: &[&str] = &["__declspec", "__attribute__", "alignas", "_Alignas"];
 
-/// Every top-level function definition of `body`, in order (15.3).
-pub fn definitions(body: &str, dialect: Dialect) -> Vec<Def> {
-    let toks = cdecl::tokenize_in(body, dialect == Dialect::Cpp);
+/// Every top-level function definition of `body`, in order (15.3). `unlike`: the types that the
+/// compiler has otherwise than the text says, and functions (`f()`) with one that has no name (15.4).
+pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> {
+    let toks = cdecl::without_linkage(cdecl::tokenize_in(body, dialect == Dialect::Cpp));
     let mut defs = Vec::new();
     let mut head: Option<usize> = None;
     let mut paren = 0usize;
+    // Each open `#if`'s, which its other parts start with too.
+    let mut ifs: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < toks.len() {
         match toks[i].kind {
             CT::Preproc => {
-                head = None;
-                paren = 0;
+                let line = body[toks[i].lo + 1..toks[i].hi].trim_start();
+                if line.starts_with("if") {
+                    ifs.push(paren);
+                } else if line.starts_with("el") {
+                    paren = ifs.last().copied().unwrap_or(paren);
+                } else if line.starts_with("endif") {
+                    ifs.pop();
+                }
+                // (One in a parameter list is the head's own: V2 can't tell which parameters C builds.)
+                if paren == 0 {
+                    head = None;
+                }
             }
             CT::Punct(';') if paren == 0 => head = None,
             CT::Punct('{') if paren == 0 => {
                 if let Some(start) = head {
-                    if let Some(def) = definition(body, &toks[start..i], dialect) {
+                    if let Some(def) = definition(body, &toks[start..i], dialect, unlike) {
                         defs.push(def);
                     }
                 }
@@ -70,7 +83,7 @@ pub fn definitions(body: &str, dialect: Dialect) -> Vec<Def> {
 }
 
 /// `head` (the tokens before a depth-0 `{`) as a definition head, if it is one (15.3).
-fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
+fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect, unlike: &[String]) -> Option<Def> {
     if let Some(CT::Ident(first)) = head.first().map(|t| t.kind) {
         if STATEMENTS.contains(&first) {
             return None;
@@ -132,6 +145,13 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
     let text = &body[head[0].lo..head[head.len() - 1].hi];
     let line = body[..kept[open - 1].lo].matches('\n').count() as u32 + 1;
     let mut def = Def { name: name.to_string(), head: Err(String::new()), unsupported: None, rich: false, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]), line };
+    if head.iter().any(|t| t.kind == CT::Preproc) {
+        return Some(def);
+    }
+    if unlike.iter().any(|u| u.strip_suffix("()") == Some(name)) {
+        def.unsupported = Some(format!("one of its types: {}", cdecl::UNLIKE));
+        return Some(def);
+    }
     // 15.3's table first, so a plain head keeps its plain shim; otherwise 16.8's types, with the
     // body's types above it.
     let plain = cdecl::parse_definition_head(text, dialect).map_err(|e| e.message);
@@ -139,7 +159,7 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
         def.head = plain;
         return Some(def);
     }
-    match cdecl::parse_rich_head(&body[..head[0].lo], text, dialect) {
+    match cdecl::parse_rich_head(&body[..head[0].lo], text, dialect, unlike) {
         Ok(sig) => {
             def.head = Ok(sig);
             def.rich = true;
@@ -246,7 +266,7 @@ mod tests {
     use super::*;
 
     fn names(body: &str) -> Vec<String> {
-        definitions(body, Dialect::C).into_iter().map(|d| d.name).collect()
+        definitions(body, Dialect::C, &[]).into_iter().map(|d| d.name).collect()
     }
 
     #[test]
@@ -255,7 +275,7 @@ mod tests {
         // and the contents of braces are skipped.
         let body = "#include <math.h>\n#define TWICE(x) \\\n  ((x) * 2)\nint table[3] = {1, 2, 3};\nstruct point { int x; int y; };\nint proto(int a);\nstatic double hypot3(double x, double y, double z) {\n    if (x > 0) { return 1; }\n    for (int i = 0; i < 3; i++) { }\n    return sqrt(x * x + y * y + z * z);\n}\n__attribute__((noinline)) int __cdecl twice(int x) { return 2 * x; }\nconst char* name(void) { return \"}\"; }\nchar c = '{';\nint main(void) { return 0; }\n";
         assert_eq!(names(body), ["hypot3", "twice", "name", "main"]);
-        let defs = definitions(body, Dialect::C);
+        let defs = definitions(body, Dialect::C, &[]);
         assert!(defs[0].is_static && !defs[1].is_static && !defs[0].is_inline);
         assert_eq!(defs[0].head.as_ref().unwrap().params.len(), 3);
         // A statement block at the top level of a program (no main) is no head.
@@ -264,7 +284,7 @@ mod tests {
 
     /// The one lowered signature of the last function of `body`, or why not.
     fn low(body: &str, dialect: Dialect) -> Result<Sig, String> {
-        let defs = definitions(body, dialect);
+        let defs = definitions(body, dialect, &[]);
         lowered(&[defs.last().unwrap()]).map_err(|e| match e {
             Unexportable::Type(why) => why,
             Unexportable::Several => "several".into(),
@@ -317,13 +337,13 @@ mod tests {
         ] {
             assert!(typed(t).unwrap_err().starts_with(&format!("rec is refused: '{word}' changes how")), "{t}");
         }
-        for t in [
-            "typedef int rec [[gnu::mode(DI)]];",
-            "typedef float rec [[__gnu__::__vector_size__(16)]];",
-            "typedef int (*rec)(int) [[gnu::ms_abi]];",
-            "typedef int (*rec [[gnu::ms_abi]])(int);",
+        for (t, word) in [
+            ("typedef int rec [[gnu::mode(DI)]];", "mode"),
+            ("typedef float rec [[__gnu__::__vector_size__(16)]];", "vector_size"),
+            ("typedef int (*rec)(int) [[gnu::ms_abi]];", "ms_abi"),
+            ("typedef int (*rec [[gnu::ms_abi]])(int);", "ms_abi"),
         ] {
-            assert_eq!(typed(t).unwrap_err(), "unknown type 'rec' — declare it with a typedef, or remove macros from copied declarations", "{t}");
+            assert!(typed(t).unwrap_err().starts_with(&format!("rec is refused: '{word}' changes how")), "{t}");
         }
         assert_eq!(low("int f(int* p [[gnu::aligned(16)]]) { return 0; }", Dialect::Cpp).unwrap_err(), "'aligned' changes how the type is laid out, which V2 can't follow: pass a pointer to it");
         assert_eq!(low("int f(int (*g)(int) [[gnu::ms_abi]]) { return 0; }", Dialect::Cpp).unwrap_err(), "'ms_abi' changes how the function is called, which V2 can't follow");
@@ -339,8 +359,45 @@ mod tests {
     }
 
     #[test]
+    fn an_if_in_a_parameter_list_leaves_the_head_unreadable() {
+        // Its name is known, so an export says that its signature can't be read; what follows is found.
+        for list in ["int a\n#ifdef A\n, int b\n#endif\n", "int a,\n#ifdef A\nint b\n#else\nlong b\n#endif\n"] {
+            let defs = definitions(&format!("int f({list}) {{ return a; }}\nint g(void) {{ return 1; }}\n"), Dialect::C, &[]);
+            assert_eq!(defs.iter().map(|d| (&*d.name, d.head.is_ok())).collect::<Vec<_>>(), [("f", false), ("g", true)], "{list}");
+            assert_eq!(star_skip(&[&defs[0]]).as_deref(), Some("its signature cannot be read"));
+        }
+        // Parentheses that each part opens are open once.
+        assert_eq!(names("#if A\nint f(int a,\n#elif B\nint f(long a,\n#else\nint f(\n#endif\n int b) { }\nint g(void) { }"), ["f", "g"]);
+        assert_eq!(names("#endif\n#else\nint f(int a) { }"), ["f"]);
+    }
+
+    #[test]
+    fn types_that_are_others_for_the_compiler() {
+        // 15.4: such a type is a pointer's target only; `f()` is a function with one that has no name.
+        let body = "typedef struct { int a; } t;\nint at(t* p) { }\nint by(t v) { }\nint fn(int (*g)(int)) { }\nint ok(int a) { }";
+        let defs = definitions(body, Dialect::C, &["fn()".into(), "t".into()]);
+        let why = |k: usize| star_skip(&[&defs[k]]);
+        assert_eq!((why(0), why(3)), (None, None));
+        assert_eq!(why(1).unwrap(), format!("t is refused: {}", cdecl::UNLIKE));
+        assert_eq!(why(2).unwrap(), format!("one of its types: {}", cdecl::UNLIKE));
+        assert!(definitions(body, Dialect::C, &[]).iter().all(|d| star_skip(&[d]).is_none()));
+    }
+
+    #[test]
+    fn the_inside_of_extern_c_is_top_level() {
+        let guarded = "#ifdef __cplusplus\nextern \"C\" {\n#endif\ntypedef struct { int x; } spot;\nint f(const spot* s) { }\n#ifdef __cplusplus\n}\n#endif\nint g(spot s) { }";
+        for dialect in [Dialect::C, Dialect::Cpp] {
+            let defs = definitions(guarded, dialect, &[]);
+            assert_eq!(defs.iter().map(|d| (&*d.name, d.head.is_ok(), d.line)).collect::<Vec<_>>(), [("f", true, 5), ("g", true, 9)]);
+        }
+        // Only that brace and its own end are dropped, and only a linkage's.
+        assert_eq!(names("extern \"C\" { int f(int a) { if (a) { } } }\nint g(void) { }"), ["f", "g"]);
+        assert_eq!(names("struct s { int (*f)(int); };\nint g(void) { }"), ["g"]);
+    }
+
+    #[test]
     fn what_star_leaves_out() {
-        let defs = definitions("static int s(void) { }\ninline int i(void) { }\nint main(void) { }\nint p(int* x) { }\n#ifdef A\nint two(int a) { }\n#else\nint two(double a) { }\n#endif\n#ifdef B\nint same(int a) { }\n#else\nint same(int b) { }\n#endif\nint ok(int a) { }\n", Dialect::C);
+        let defs = definitions("static int s(void) { }\ninline int i(void) { }\nint main(void) { }\nint p(int* x) { }\n#ifdef A\nint two(int a) { }\n#else\nint two(double a) { }\n#endif\n#ifdef B\nint same(int a) { }\n#else\nint same(int b) { }\n#endif\nint ok(int a) { }\n", Dialect::C, &[]);
         let reason = |name: &str| star_skip(&defs.iter().filter(|d| d.name == name).collect::<Vec<_>>());
         assert_eq!(reason("s").as_deref(), Some("it is static"));
         assert_eq!(reason("i").as_deref(), Some("it is inline"));
@@ -357,7 +414,7 @@ mod tests {
         // literal, `[[…]]` and `noexcept` are read, and members defined outside their class or
         // namespace are no top-level functions.
         let body = "const char* doc = R\"x({ \"k\": \"}\" })x\";\nint after_raw(int a) { return a; }\nconst char* b2 = R\"({)\";\nlong big = 1'000'000;\nint after_sep(int a) { return a; }\nlong k = 1'000; int on_line(int a) { return a; }\n[[nodiscard]] int thrice(int x) noexcept { return 3 * x; }\nnamespace n { int inner(int x) { return x; } }\nstruct S { int get(); ~S(); };\nint S::get() { return 1; }\nS::~S() { }\nint n2::f(int x) { return x; }\nchar c = '{';\nint last(void) { return 0; }\n";
-        let defs = definitions(body, Dialect::Cpp);
+        let defs = definitions(body, Dialect::Cpp, &[]);
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["after_raw", "after_sep", "on_line", "thrice", "last"]);
         assert!(defs.iter().all(|d| d.head.is_ok()), "{defs:?}");
@@ -367,7 +424,7 @@ mod tests {
         // A delimiter longer than 16 characters is no raw string.
         assert_eq!(cdecl::tokenize_in("R\"aaaaaaaaaaaaaaaaa(x)aaaaaaaaaaaaaaaaa\"", true).len(), 2);
         // std::string in and out (15.3's table).
-        let one = |body: &str| definitions(body, Dialect::Cpp).remove(0).head.unwrap();
+        let one = |body: &str| definitions(body, Dialect::Cpp, &[]).remove(0).head.unwrap();
         let g = one("std::string greet(const std::string& name) { return name; }");
         assert_eq!((g.ret, g.params[0].ty, g.params[0].non_null), (CType::OwnedStr, CType::Str, true));
     }

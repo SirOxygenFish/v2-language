@@ -1,0 +1,47 @@
+// requires: cpp
+// INTERNALS 15.4, as in c/other_types.v2: the compiler has the last word on a type. C++'s own: two structs of one name,
+// each inside another one (V2 has one name for both), and the types of a callback in a struct's field.
+@cpp lib {
+    #ifdef NOT_DEFINED
+    typedef int word;
+    #else
+    #define word long
+    #endif
+    #define PACKED __attribute__((packed))
+    enum Small { LOW, HIGH } PACKED;
+    struct List { struct Node { int a, b; } *first; };
+    struct Tree { struct Node { word a, b; } *root; };
+    struct Ops { void (*on)(word* xs, int n); };
+    struct Asked { word (*f)(int x); };
+    struct Box { int w, h; };
+    int list_b(const List* l) { return l->first->b; }
+    long tree_b(const Tree* t) { return t->root->b; }
+    int run(const Ops* o) { word xs[2] = {1, 2}; o->on(xs, 2); return 0; }
+    int ask(const Asked* a) { return a->f(1) == 5000000000; }
+    Small other(Small s) { return s == LOW ? HIGH : LOW; }
+    int area(const Box* b) { return b->w * b->h; }
+    @export { * }
+}
+import { list_b, tree_b, run, ask, area } from lib
+func told(f) {
+    try { print(f()) } catch e { print(e.type + ": " + e.message) }
+}
+told(() => area({w: 3, h: 4}))
+told(() => tree_b({root: {a: 1, b: 2}}))
+told(() => list_b({first: {a: 1, b: 2}}))
+told(() => run({on: (xs, n) => { print(xs[0], xs[1]) }}))
+told(() => ask({f: x => 1}))
+try { import { other } from lib } catch e { print(e.message) }
+@cpp asks {
+    #ifdef NOT_DEFINED
+    typedef int word;
+    #else
+    #define word long
+    #endif
+    int ask(word (*f)(int x)) { return f(1) == 5000000000; }
+    int known(int x) { return x; }
+    @export { * }
+}
+import { known } from asks
+print(known(1))
+try { import { ask as asked } from asks } catch e { print(e.message) }

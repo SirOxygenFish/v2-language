@@ -12,6 +12,8 @@
     int mm(int g[][2], int n) { g[1][1] = 7; return g[0][1] + n; }
     typedef double vec3[3];
     double norm1(vec3 v) { return v[0] + v[1] + v[2]; }
+    typedef vec3 mat3[3];
+    double trace(const mat3 m) { return m[0][0] + m[1][1] + m[2][2]; }
     int apply(int f(int), int x) { return f(x); }
     typedef int fn(int);
     int apply2(fn f, int x) { return f(f(x)); }
@@ -20,16 +22,16 @@
     LONG big(void) { return 5000000000L; }
     LONG twice(LONG x) { return x * 2; }
     BOOL even(int n) { return n % 2 == 0; }
-    @export { sum, make, move, mm, norm1, apply, apply2, big, twice, even }
+    @export { sum, make, move, mm, norm1, trace, apply, apply2, big, twice, even }
 }
-import { sum, make, move, mm, norm1, apply, apply2, big, twice, even } from fw
+import { sum, make, move, mm, norm1, trace, apply, apply2, big, twice, even } from fw
 print(sum({x: 1, y: 2}), make(1))
 let p = {x: 1, y: 2}
 move(p, 10)
 print(p)
 let gg = [[1, 2], [3, 4]]
 print(mm(gg, 0), gg)
-print(norm1([1.0, 2.0, 3.0]))
+print(norm1([1.0, 2.0, 3.0]), trace([[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 4.0]]))
 print(apply(n => n * 3, 2), apply2(n => n + 1, 0))
 print(big(), twice(3000000000), even(2))
 try {
@@ -65,81 +67,7 @@ try {
 } catch e {
     print(e.type + ": " + e.message)
 }
-// What only the compiler sees: a struct that a macro packs, and an enum, also behind a struct's field, a result and
-// a callback's parameter.
-func refused(f, what) {
-    try {
-        f()
-    } catch e {
-        print(e.type, e.line, what in e.message)
-    }
-}
-func macro() {
-    @c mac {
-        #define PACKED __attribute__((packed))
-        struct item { char tag; int n; } PACKED;
-        int getn(const struct item* i) { return i->n; }
-        @export { getn }
-    }
-}
-refused(macro, "'getn': static assertion failed")
-func named() {
-    @c lon {
-        #define PACKED __attribute__((packed))
-        enum small { LOW, HIGH } PACKED;
-        void fill(enum small* xs, int n) { for (int i = 0; i < n; i++) xs[i] = HIGH; }
-        @export { fill }
-    }
-}
-refused(named, "V2 cannot follow how enum small* is laid out")
-func in_a_field() {
-    @c fld {
-        #define PACKED __attribute__((packed))
-        enum small { LOW, HIGH } PACKED;
-        struct run { int n; enum small* xs; };
-        int sum(const struct run* r) { int s = 0; for (int i = 0; i < r->n; i++) s += r->xs[i]; return s; }
-        @export { sum }
-    }
-}
-refused(in_a_field, "V2 cannot follow how struct run.xs is laid out")
-func given_back() {
-    @c giv {
-        #define PACKED __attribute__((packed))
-        enum small { LOW, HIGH } PACKED;
-        enum small* pair(void) { static enum small xs[2] = {LOW, HIGH}; return xs; }
-        @export { pair }
-    }
-}
-refused(given_back, "'pair': static assertion failed")
-func called_back() {
-    @c cbk {
-        #define PACKED __attribute__((packed))
-        enum small { LOW, HIGH } PACKED;
-        int each(int (*f)(enum small* xs)) { enum small xs[2] = {LOW, HIGH}; return f(xs); }
-        @export { each }
-    }
-}
-refused(called_back, "'each': static assertion failed")
-// V2 doesn't follow `#if`: a struct with one among its fields goes by pointer only.
-@c iff {
-    typedef struct {
-        int a;
-        #ifdef NOT_DEFINED
-        int b;
-        #endif
-        int c;
-    } item;
-    item* handle(int c) { static item i; i.c = c; return &i; }
-    int third(const item* i) { return i->c; }
-    @export { handle, third }
-}
-import { handle, third } from iff
-print(third(handle(7)))
-try {
-    third({a: 1, c: 3})
-} catch e {
-    print(e.type + ": " + e.message)
-}
+// V2 doesn't follow `#if`: a struct with one among its fields goes by value only where every field is built.
 try {
     @c ifv {
         typedef struct {
@@ -154,3 +82,17 @@ try {
 } catch e {
     print(e.type + ": " + e.message)
 }
+// `extern "C" {`, as in a file that C++ reads too.
+@c grd {
+    #ifdef __cplusplus
+    extern "C" {
+    #endif
+    typedef struct { int x, y; } spot;
+    int total(const spot* s) { return s->x + s->y; }
+    #ifdef __cplusplus
+    }
+    #endif
+    @export { total }
+}
+import { total } from grd
+print(total({x: 1, y: 2}))
