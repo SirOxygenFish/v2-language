@@ -1303,7 +1303,7 @@ void v2_out_held(void); /* what is held for stdout, written: the runtime's inter
 int v2_out_flush_held(void); /* before a call of the runtime: V2's output, not native code's (16.7) */
 int v2_out_ended(void);       /* the end of the output: 1 output lost (reported), 2 its reader gone */
 void v2_out_fork_lock(int lock); /* parallel (5.15): the output lock held while copies are made */
-void v2_out_drop(void);          /* in a copy: what the program held, dropped */
+void v2_out_in_copy(void);       /* in a copy: the lock let go of, what the program held dropped */
 double v2_now(void);             /* in seconds, by a clock that only goes on */
 #ifdef V2_CARRIED
 /* After an interrupt the program stops where the run's interpreter does (6.5): before a catch or

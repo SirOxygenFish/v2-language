@@ -411,6 +411,12 @@ impl Out {
         lock(self.pending).clear();
     }
 
+    /// In a copy that `parallel` made (5.15): what waits is the run's, and stdout a file in memory.
+    pub fn in_copy(&mut self) {
+        self.discard();
+        self.tty = false;
+    }
+
     /// A failed write's `IOError`. What it couldn't write goes with it: a program that catches
     /// it has handled that output, and the end of the run doesn't count it as lost (6.5).
     fn raise(&mut self, r: std::io::Result<()>) -> Exec<()> {

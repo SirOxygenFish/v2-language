@@ -677,7 +677,7 @@ mod copies {
         drop(err_lock);
         drop(pending);
         program.in_copy();
-        it.out.discard();
+        it.out.in_copy();
         IN_COPY.store(true, Ordering::Relaxed);
         // SAFETY: plain calls on this process's own descriptors and settings.
         unsafe {

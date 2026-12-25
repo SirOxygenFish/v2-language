@@ -867,13 +867,14 @@ void v2_carried_stopped(void) {
 void v2_stdin_take(Buf *b);
 
 __attribute__((visibility("default"))) void v2_carried_fork(int how) {
-    v2_out_fork_lock(how == 1);
-    if (how == 2) {
-        v2_out_drop();
-        Buf skip = {0};
-        v2_stdin_take(&skip);
-        free(skip.p);
+    if (how != 2) {
+        v2_out_fork_lock(how);
+        return;
     }
+    v2_out_in_copy();
+    Buf skip = {0};
+    v2_stdin_take(&skip);
+    free(skip.p);
 }
 
 int v2_carried_echo(int off) {

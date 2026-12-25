@@ -1005,25 +1005,31 @@ void v2_buf_int(Buf *b, int64_t i) {
     v2_buf_add(b, t, v2_int_text(t, i));
 }
 
-/* What fmt gives, at b's end; none of what goes in may be b's own text. */
-static void buf_vfmt(Buf *b, const char *fmt, va_list ap) {
+#define SMALL_TEXT 512
+
+/* What fmt gives, *n bytes: in `small` where they and a NUL fit, else malloc'd. */
+static char *vfmt(char small[SMALL_TEXT], size_t *n, const char *fmt, va_list ap) {
     va_list again;
     va_copy(again, ap);
-    v2_buf_room(b, 63);
-    size_t left = b->cap - b->len, n = (size_t)vsnprintf(b->p + b->len, left, fmt, ap);
-    if (n >= left) {
-        v2_buf_room(b, n);
-        vsnprintf(b->p + b->len, n + 1, fmt, again);
+    char *p = small;
+    *n = (size_t)vsnprintf(small, SMALL_TEXT, fmt, ap);
+    if (*n >= SMALL_TEXT) {
+        p = v2_alloc(*n + 1);
+        vsnprintf(p, *n + 1, fmt, again);
     }
     va_end(again);
-    b->len += n;
+    return p;
 }
 
 void v2_buf_fmt(Buf *b, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    buf_vfmt(b, fmt, ap);
+    char small[SMALL_TEXT];
+    size_t n;
+    char *p = vfmt(small, &n, fmt, ap);
     va_end(ap);
+    v2_buf_add(b, p, n);
+    if (p != small) free(p);
 }
 
 Str *v2_buf_take(Buf *b) {
@@ -1035,9 +1041,12 @@ Str *v2_buf_take(Buf *b) {
 }
 
 Str *v2_str_vfmt(const char *fmt, va_list ap) {
-    Buf b = {0};
-    buf_vfmt(&b, fmt, ap);
-    return v2_buf_take(&b);
+    char small[SMALL_TEXT];
+    size_t n;
+    char *p = vfmt(small, &n, fmt, ap);
+    Str *s = v2_str_new(p, n);
+    if (p != small) free(p);
+    return s;
 }
 
 /* -- floats as Rust's {:?} prints them (5.10) -------------------------------------------------- */

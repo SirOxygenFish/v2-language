@@ -940,11 +940,10 @@ int v2b_exists(V *a, int site, V *out) {
     return 0;
 }
 
-static int by_text(const void *x, const void *y) { return v2_order_text((Str *)((const V *)x)->o, (Str *)((const V *)y)->o); }
+int v2m_list_sort(V *self, V *a, int site, V *out);
 
 /* list_dir(path): the names, sorted by code point. */
 int v2b_list_dir(V *a, int site, V *out) {
-    (void)site;
     Str *s;
     if (v2_arg_str(a[0], "list_dir", "path", &s) || shorthand("list", s->p, s->len)) return 1;
     char z[PATH_MAX];
@@ -985,8 +984,9 @@ int v2b_list_dir(V *a, int site, V *out) {
         v2_decref_obj(&l->h);
         return file_error("list", s->p, s->len, e, NULL);
     }
-    qsort(l->items, l->len, sizeof(V), by_text);
-    v2_put(out, v2_obj(T_LIST, l));
+    V names = v2_obj(T_LIST, l), how[2] = {V2_NULLV, v2_bool(0)}, none = V2_NULLV;
+    v2m_list_sort(&names, how, site, &none);
+    v2_put(out, names);
     return 0;
 }
 

@@ -277,8 +277,7 @@ static void path_text(Buf *b, int n) {
 }
 
 _Noreturn static void copy_main(List *items, V f, int site, int k, int pipe_w, uint64_t *board, int same, pid_t parent) {
-    v2_out_fork_lock(0);
-    v2_out_drop();
+    v2_out_in_copy();
     v2_in_copy = 1;
     v2_copy_count = 0;
     prctl(PR_SET_PDEATHSIG, SIGTERM);

@@ -132,11 +132,17 @@ void v2_stop_signals(int how, sigset_t *old) {
     pthread_sigmask(how, &set, old);
 }
 
+static void out_drop(void) {
+    pthread_mutex_lock(&out_mu);
+    out_len = 0;
+    pthread_mutex_unlock(&out_mu);
+}
+
 /* A failed write's IOError; what it couldn't write goes with it (6.5). */
 static int out_raise(int e) {
     if (!e) return 0;
     if (e == EPIPE) broken_pipe();
-    v2_out_drop();
+    out_drop();
     return v2_fail("IOError", "cannot write to stdout: %s", v2_strerror(e));
 }
 
@@ -214,15 +220,15 @@ void v2_out_held(void) {
 }
 
 /* parallel (5.15): out_mu held while the copies are made, so the flusher thread isn't holding
- * it in one; a copy drops what the program still holds. */
+ * it in one. A copy drops what the program still holds, and its stdout is a file in memory. */
 void v2_out_fork_lock(int lock) {
     if (lock) pthread_mutex_lock(&out_mu);
     else pthread_mutex_unlock(&out_mu);
 }
-void v2_out_drop(void) {
-    pthread_mutex_lock(&out_mu);
-    out_len = 0;
-    pthread_mutex_unlock(&out_mu);
+void v2_out_in_copy(void) {
+    v2_out_fork_lock(0);
+    out_drop();
+    out_tty = 0;
 }
 
 /* A flush on the way (before input, a program, stderr text): a reader that went away stops the
