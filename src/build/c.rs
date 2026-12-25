@@ -162,7 +162,7 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
                 // cdecl speaks of `extern`; this is a compiled block.
                 def.unsupported = Some(why.replace(" in extern", "").replace(", or wrap the function in a @c block", ""));
             }
-            def.head = plain;
+            def.head = Err(why);
         }
     }
     Some(def)
@@ -324,6 +324,30 @@ mod tests {
         let s = low("int f(int* p [[maybe_unused]], int m[2][3] [[maybe_unused]], int n [[maybe_unused]]) [[gnu::pure]] { return n; }", Dialect::Cpp).unwrap();
         let decls: Vec<_> = s.params.iter().map(|p| p.decl.as_deref().unwrap()).collect();
         assert_eq!(decls, ["int * @", "int ( * @ ) [ 3 ]", "int @"]);
+        // One that changes how a type is laid out or called refuses the type, as `__attribute__` does.
+        let typed = |body: &str| low(&format!("{body}\nint f(rec r) {{ return 0; }}"), Dialect::Cpp);
+        assert!(typed("struct rec { char c; int x [[maybe_unused]]; };").is_ok_and(|s| matches!(&s.params[0].c, CTy::Struct(d) if d.size == 8)));
+        for t in [
+            "struct rec { char c; int x [[gnu::packed]]; };",
+            "struct rec { char c; int x [[using gnu: aligned(16)]]; };",
+            "typedef int rec [[gnu::mode(DI)]];",
+            "typedef float rec [[__gnu__::__vector_size__(16)]];",
+            "typedef int (*rec)(int) [[gnu::ms_abi]];",
+            "typedef int (*rec [[gnu::ms_abi]])(int);",
+        ] {
+            assert_eq!(typed(t).unwrap_err(), "unknown type 'rec' — remove macros from copied declarations", "{t}");
+        }
+        assert_eq!(low("int f(int* p [[gnu::aligned(16)]]) { return 0; }", Dialect::Cpp).unwrap_err(), "'aligned' changes how the type is laid out, which V2 can't follow: pass a pointer to it");
+        assert_eq!(low("int f(int (*g)(int) [[gnu::ms_abi]]) { return 0; }", Dialect::Cpp).unwrap_err(), "'ms_abi' changes how the function is called, which V2 can't follow");
+        // A function named as a type or a qualifier is to V2 can't be read, whatever its parameters are.
+        for head in ["char* bool(int* p)", "int* _Nonnull(int g[2][2])", "int* _Nonnull(int x)"] {
+            assert_eq!(c(&format!("{head} {{ }}")).unwrap_err(), "unreadable", "{head}");
+        }
+        // A template is unreadable, in a `@c` block too; a C type can be named `template`.
+        assert!(c("typedef struct { int x; } template;\ntemplate* f(template t) { }").is_ok());
+        for dialect in [Dialect::C, Dialect::Cpp] {
+            assert_eq!(low("template <class T> T* f(T* x) { return x; }", dialect).unwrap_err(), "unreadable");
+        }
     }
 
     #[test]

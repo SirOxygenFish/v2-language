@@ -16,6 +16,16 @@ print(twice(21), thrice(5))
 }
 import { WORD, LONG } from names
 print(WORD(6, 7), LONG(2, [30, 40]))
+// So are C++'s keywords.
+@c words {
+    typedef struct { int x; } template;
+    static template one = {7};
+    template* first(void) { return &one; }
+    template more(template this, int new) { this.x += new; return this; }
+    @export { first, more }
+}
+import { first, more } from words
+print(first().x, more({x: 40}, 2))
 // A `register` parameter is one of its type.
 @c old {
     int sum(register const int* xs, register int n) {

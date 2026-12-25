@@ -49,8 +49,7 @@ pub fn load(spec: &str, file_dir: &Path) -> Result<&'static LoadedLib, LoadError
         LoadError { message, hint }
     };
     let (candidates, search_dir) = match spec {
-        "c" => (vec!["libc.so.6".into(), "libc.so".into()], false),
-        "m" => (vec!["libm.so.6".into(), "libm.so".into(), "libc.so.6".into(), "libc.so".into()], false),
+        "c" | "m" => (candidates(spec), false),
         _ if spec.contains('/') => {
             let path = std::path::absolute(file_dir.join(spec)).unwrap_or_else(|_| file_dir.join(spec));
             // Only a failed load of a path that isn't there is "not found".
@@ -62,8 +61,7 @@ pub fn load(spec: &str, file_dir: &Path) -> Result<&'static LoadedLib, LoadError
                 }
             });
         }
-        _ if is_file_name(spec) => (vec![spec.to_string()], true),
-        _ => (vec![format!("lib{spec}.so"), format!("{spec}.so")], true),
+        _ => (candidates(spec), true),
     };
     // 1. The `.v2` file's folder: the first candidate there is loaded, and the search stops,
     // even when that load fails (a 32-bit library is never silently replaced by another).
@@ -79,6 +77,16 @@ pub fn load(spec: &str, file_dir: &Path) -> Result<&'static LoadedLib, LoadError
     match system(&candidates, &mut tried) {
         Some(lib) => Ok(lib),
         None => Err(refused(tried, Some(HINT))),
+    }
+}
+
+/// The files a library's name stands for, in the order they are tried (16.2).
+fn candidates(spec: &str) -> Vec<String> {
+    match spec {
+        "c" => vec!["libc.so.6".into(), "libc.so".into()],
+        "m" => vec!["libm.so.6".into(), "libm.so".into(), "libc.so.6".into(), "libc.so".into()],
+        _ if is_file_name(spec) => vec![spec.into()],
+        _ => vec![format!("lib{spec}.so"), format!("{spec}.so")],
     }
 }
 
@@ -184,6 +192,10 @@ mod tests {
     fn file_names() {
         assert!(is_file_name("libfoo.so") && is_file_name("foo.DLL") && is_file_name("libz.so.1.3") && is_file_name("x.dylib"));
         assert!(!is_file_name("sqlite3") && !is_file_name("libz.so.x") && !is_file_name("libz.so.") && !is_file_name("libz.so.1.") && !is_file_name("libsomething"));
+        assert_eq!(candidates("m"), ["libm.so.6", "libm.so", "libc.so.6", "libc.so"]);
+        assert_eq!(candidates("c"), ["libc.so.6", "libc.so"]);
+        assert_eq!(candidates("sqlite3"), ["libsqlite3.so", "sqlite3.so"]);
+        assert_eq!(candidates("libz.so.1"), ["libz.so.1"]);
     }
 
     #[test]

@@ -353,7 +353,7 @@ fn typedef(name: &str) -> Option<Base> {
 const QUALS: &[&str] = &["const", "volatile", "restrict", "__restrict", "__restrict__"];
 const CALLCONV: &[&str] = &["__cdecl", "_cdecl", "__stdcall", "_stdcall", "__fastcall", "_fastcall", "WINAPI", "WINAPIV", "APIENTRY", "CALLBACK"];
 const IGNORED: &[&str] = &[
-    "extern", "static", "inline", "register", "__inline", "__inline__", "__extension__", "WINBASEAPI", "WINUSERAPI", "_Noreturn", "__noreturn__",
+    "extern", "static", "inline", "__inline", "__inline__", "__extension__", "WINBASEAPI", "WINUSERAPI", "_Noreturn", "__noreturn__",
     "_Nullable", "_Nonnull", "_Null_unspecified", "__nullable", "__nonnull",
 ];
 pub(crate) const INT_WORDS: &[&str] = &["signed", "unsigned", "char", "short", "int", "long"];
@@ -448,7 +448,8 @@ impl<'a> P<'a> {
     /// A compiled definition head (15.3): `specs declarator` and nothing after but attributes and
     /// C++'s `noexcept`; C++'s `std::string` as 15.3's table has it.
     fn rich_head(&mut self) -> Result<Sig, CdeclError> {
-        if matches!(self.peek(), Some(CT::Ident("template"))) {
+        // `template <…>`; in C, `template` can be a type's name.
+        if matches!((self.peek(), self.peek_at(1)), (Some(CT::Ident("template")), Some(CT::Punct('<')))) {
             return Err(self.err_here("its signature cannot be read"));
         }
         let specs = self.specs()?;
@@ -533,20 +534,28 @@ impl<'a> P<'a> {
         self.packs.iter().take_while(|(at, _)| *at <= i).last().and_then(|(_, n)| *n)
     }
 
-    /// `__attribute__((…))` or `__declspec(…)` with the cursor past its word: skipped, unless it
-    /// changes how a type is laid out (`packed`, `aligned`, `mode`, `vector_size`), which
-    /// `extern` can't follow (16.8).
+    /// `__attribute__((…))` or `__declspec(…)` with the cursor past its word, or C++'s `[[…]]` at
+    /// the cursor: skipped, unless it changes how a type is laid out (`packed`, `aligned`, `mode`,
+    /// `vector_size`), which `extern` can't follow (16.8), or, in `[[…]]`, how it is called.
     fn attribute(&mut self) -> Result<(), CdeclError> {
-        let word = self.pos.saturating_sub(1);
-        let start = self.pos;
-        self.skip_parens()?;
+        let cpp = self.cpp_attribute_at(self.pos);
+        let start = if cpp { self.pos } else { self.pos.saturating_sub(1) };
+        if cpp {
+            self.skip_attribute()?;
+        } else {
+            self.skip_parens()?;
+        }
         for t in &self.toks[start..self.pos] {
             let CT::Ident(w) = t.kind else { continue };
             let bare = w.trim_start_matches("__").trim_end_matches("__");
-            if matches!(bare, "packed" | "aligned" | "align" | "mode" | "vector_size") {
-                let (lo, hi) = (self.toks[word].lo, self.toks[self.pos - 1].hi);
-                return Err(CdeclError::new(format!("'{bare}' changes how the type is laid out, which V2 can't follow: pass a pointer to it, or wrap the function in a @c block"), lo, hi));
-            }
+            let what = match bare {
+                "packed" | "aligned" | "align" | "mode" | "vector_size" => "the type is laid out, which V2 can't follow: pass a pointer to it",
+                // `__attribute__((ms_abi))` can be an exported function's own: its compiler follows it.
+                "ms_abi" if cpp => "the function is called, which V2 can't follow",
+                _ => continue,
+            };
+            let (lo, hi) = (self.toks[start].lo, self.toks[self.pos - 1].hi);
+            return Err(CdeclError::new(format!("'{bare}' changes how {what}, or wrap the function in a @c block"), lo, hi));
         }
         Ok(())
     }
@@ -667,6 +676,8 @@ impl<'a> P<'a> {
 
     /// Qualifiers, ignored words and exactly one base type.
     fn specs(&mut self) -> Result<Specs, CdeclError> {
+        // A parameter, after `(` or `,`, is what C lets be `register`.
+        let param = self.pos > 0 && matches!(self.toks[self.pos - 1].kind, CT::Punct('(' | ','));
         let mut is_const = false;
         let mut words: Vec<&str> = Vec::new();
         let mut base: Option<Base> = None;
@@ -709,7 +720,7 @@ impl<'a> P<'a> {
                 self.pos += 1;
                 continue;
             }
-            if IGNORED.contains(&w) || CALLCONV.contains(&w) {
+            if IGNORED.contains(&w) || CALLCONV.contains(&w) || param && w == "register" {
                 self.pos += 1;
                 continue;
             }
@@ -1402,7 +1413,7 @@ impl<'a> P<'a> {
                     }
                 }
                 Some(CT::Ident(w)) if QUALS.contains(&w) || IGNORED.contains(&w) => self.pos += 1,
-                _ if self.cpp_attribute_at(self.pos) => self.skip_attribute()?,
+                _ if self.cpp_attribute_at(self.pos) => self.attribute()?,
                 _ => break,
             }
         }
@@ -1980,6 +1991,13 @@ mod tests {
         assert_eq!(err("int A::f(void);"), "cannot read this declaration");
         assert_eq!(err("int f(void); int f(void);"), "'f' is declared twice in this extern block");
         assert_eq!(err("double cos(double x)"), "expected `;` after the declaration");
+        // `register` is a parameter's alone, among its type's words.
+        assert!(parse_extern("int f(const register int x, int register y);").is_ok());
+        for t in ["struct s { register int x; };", "typedef register int n;", "register int f(void);"] {
+            assert_eq!(err(t), "unknown type 'register' — remove macros from copied declarations", "{t}");
+        }
+        assert_eq!(err("int f(int * register p);"), "cannot read this declaration");
+        assert_eq!(err("int f(int x) register;"), "expected `;` after the declaration");
     }
 
     #[test]
