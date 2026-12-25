@@ -21,6 +21,8 @@ const MARK: &[u8] = b"\x01v2-lang/";
 pub const EXEC: &str = "exec()";
 /// `mark`'s name for a compiled block's own program, which is in the built program already.
 pub const BLOCK: &str = "block()";
+/// `mark`'s name for a program V2 asks its version, which the report leaves out.
+pub const PROBE: &str = "probe()";
 
 /// What one language did in the trial run.
 #[derive(Default, Debug)]
@@ -211,7 +213,10 @@ fn run(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
                 let mut e = [0u8; 4];
                 return match why.read_exact(&mut e) {
                     Ok(()) => Err(told("cannot start it", &std::io::Error::from_raw_os_error(i32::from_le_bytes(e)))),
-                    Err(_) => Ok(Trial { status, langs: rec.langs, libs: rec.libs, ..Trial::default() }),
+                    Err(_) => {
+                        rec.langs.shift_remove(PROBE);
+                        Ok(Trial { status, langs: rec.langs, libs: rec.libs, ..Trial::default() })
+                    }
                 };
             }
             continue;
@@ -337,16 +342,21 @@ impl Recorder {
     /// `pid` runs the program of `argv` (its path first) now.
     fn ran(&mut self, pid: pid_t, argv: Vec<OsString>) {
         let Some(p) = self.procs.get_mut(&pid) else { return };
-        let Some(lang) = p.lang.clone() else {
-            // V2 itself, then a program it asks something (a language's version).
-            p.other = std::mem::replace(&mut p.runs, true);
-            return;
+        let lang = match p.lang.clone() {
+            Some(lang) => lang,
+            // V2 itself; then a program that a compiled block's function, or an `extern` one, starts in it.
+            None if !std::mem::replace(&mut p.runs, true) => return,
+            None => {
+                p.other = true;
+                BLOCK.into()
+            }
         };
         let Some(program) = argv.first().map(PathBuf::from) else { return };
         let run = self.langs.entry(lang.clone()).or_default();
         // A script's interpreter too, which the kernel starts.
         let another = |run: &mut LangRun| run.others.extend(shebang(&program).map(|(p, _)| p.into()).into_iter().chain([program.clone()]));
-        if p.first {
+        // (exec() and a compiled block have no shim: what their program becomes is another one.)
+        if p.first && !(p.runs && (lang == EXEC || lang == BLOCK)) {
             if std::mem::replace(&mut p.runs, true) {
                 // What the shim before it used: the language starts without that.
                 run.files.truncate(p.since.0);
@@ -400,7 +410,9 @@ impl Recorder {
         };
         let opened = matches!(nr, libc::SYS_open | libc::SYS_openat | libc::SYS_openat2);
         let Some(lang) = p.lang.clone() else {
-            if opened && is_library(&path) {
+            if exec {
+                p.exec = vec![path.into_os_string()];
+            } else if opened && is_library(&path) {
                 self.libs.insert(path);
             }
             return;

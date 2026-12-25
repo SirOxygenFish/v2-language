@@ -87,6 +87,7 @@ pub struct RealProber;
 
 impl Prober for RealProber {
     fn probe(&self, argv: &[OsString], env: &[(OsString, OsString)], limit: Option<Duration>) -> ProbeOutcome {
+        crate::build::packed::starting(crate::build::trial::PROBE, "".as_ref(), &mut Vec::new());
         match process::run_captured(argv, env, limit, None) {
             Err(e) => ProbeOutcome::SpawnFailed(e.message),
             Ok(c) if c.timed_out => ProbeOutcome::TimedOut,

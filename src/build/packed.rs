@@ -315,7 +315,7 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
             left_lines.push((id.clone(), "not named in --pack=…: it must be on the machine".to_string()));
         } else if is_lang {
             command = match run {
-                Some(run) => run.program().map_err(|got| format!("{id} can't be packed: its command starts another one with other arguments ({got}): name the program itself, as in v2.toml's [lang.{id}] program"))?,
+                Some(run) => run.program().map_err(|got| format!("{id} can't be packed: its command starts another one with other arguments ({got}): name the program itself in its command (v2.toml's [lang.{id}], or its lang statement)"))?,
                 // The section of the program V2 would start now.
                 None => {
                     let (all, path) = (list.commands(id), now(id).0);
@@ -480,13 +480,13 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
                 let v = now(id).1;
                 let program = command[0].to_string_lossy().into_owned();
                 lines.push((label.clone(), format!("{what} ({program}{})", v.map(|v| format!(", {v}")).unwrap_or_default())));
-                left_lines.extend(run.and_then(|r| started(&r.others, true)).map(|s| (id.clone(), s)));
                 out.langs.push((id.clone(), v, command));
             } else if count > 0 {
                 lines.push((label.clone(), what));
             }
             lines.extend(installed.iter().map(|(folder, n)| (label.clone(), format!("{}: {}, {}", shown(folder, home.as_deref()), n.text(), mb(n.size)))));
         }
+        left_lines.extend(run.and_then(|r| started(&r.others, true)).map(|s| (id.clone(), s)));
     }
     let closed: Vec<String> = closed.iter().map(|p| shown(p.strip_prefix(&project).unwrap_or(p), home.as_deref())).collect();
     for (names, what) in [(&gone, "not there any more"), (&closed, "can't be read"), (&old, "used by another program than its language runs on now"), (&theirs, "only the machine's own works there")] {
@@ -494,8 +494,8 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
             left_lines.push((list.name(), format!("{}: {what}", first_of(names))));
         }
     }
-    // What exec() and a compiled block's program start they look for where the program runs, not in the copy.
-    for (by, label) in [(EXEC, EXEC), (BLOCK, "a block")] {
+    // What exec() and compiled code start they look for where the program runs, not in the copy.
+    for (by, label) in [(EXEC, EXEC), (BLOCK, "compiled code")] {
         left_lines.extend(trial.langs.get(by).and_then(|run| started(&run.others, false)).map(|s| (label.to_string(), s)));
     }
     // V2 loads a library of the project from the copy too; the others the machine's loader finds.
