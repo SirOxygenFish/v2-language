@@ -117,8 +117,9 @@ pub struct Session {
     pub releases: ReleaseQueue,
     pub callables: CallableTable,
     timeouts: Timeouts,
-    /// The V2 errors sent into this worker during the outermost request, by their tag's `ref`,
-    /// so one that comes back gets its own data and cause, not the worker's copy (9.6).
+    /// The V2 errors sent into this worker during the outermost request (for the first one, during
+    /// `init` too), by their tag's `ref`, so one that comes back gets its own data and cause, not the
+    /// worker's copy (9.6).
     sent_errors: Vec<(u64, Rc<ErrorValue>)>,
     next_ref: u64,
 }
@@ -757,7 +758,8 @@ impl Interp {
         if let Some(i) = session.pending.iter().position(|p| p.id == id) {
             session.pending.truncate(i);
         }
-        if session.pending.is_empty() {
+        // Not at the end of `init`: the worker's first block may raise what it was sent during it.
+        if session.pending.is_empty() && matches!(session.state, State::Ready) {
             session.sent_errors.clear();
         }
         result

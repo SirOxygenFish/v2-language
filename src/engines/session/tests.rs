@@ -358,6 +358,39 @@ fn a_convert_error_is_a_marshal_error_on_the_wire() {
     t.join().unwrap();
 }
 
+fn refuse(_: &mut Interp, _: Vec<Value>, _: Span) -> Exec<Value> {
+    let mut e = ErrorValue::new("Mine", "no good");
+    e.data = Value::Int(7);
+    Err(Flow::Error(Rc::new(e)))
+}
+
+static REFUSE: BuiltinDef = BuiltinDef { name: "refuse", params: &[], f: refuse };
+
+#[test]
+fn an_error_sent_during_init_comes_back_whole_from_the_first_block() {
+    // 9.6, 9.8: a worker may call V2 while it answers `init` too, and raise the error it got when
+    // its first block runs. What its language couldn't keep of the error, here its data, V2 still has.
+    let (mut it, _) = interp();
+    let (s, t) = scripted(&mut it, |mut w| {
+        w.hello("3.12.1");
+        let init = w.recv_t("init");
+        w.send(json!({"t":"call","id":1,"target":{"route":0},"args":[],"kwargs":{}}));
+        let mut error = w.recv_t("err")["error"].clone();
+        error["v2"]["data"] = Json::Null;
+        w.ret(&init, Json::Null);
+        let c = w.recv_t("call");
+        w.send(json!({"t":"err","id":c["id"],"error":error}));
+        w.recv_t("bye");
+    });
+    it.routes.push(crate::engines::imports::Route::Target(func(&REFUSE)));
+    it.handshake(s, at()).unwrap();
+    let e = err_of(it.request(s, call("f"), "a call to 'f'", at()));
+    assert_eq!((&*e.kind, &*e.message), ("Mine", "no good"));
+    assert!(matches!(e.data, Value::Int(7)), "{:?}", e.data);
+    it.shutdown_sessions();
+    t.join().unwrap();
+}
+
 #[test]
 fn exit_in_a_callback_sends_no_reply() {
     let (mut it, _) = interp();

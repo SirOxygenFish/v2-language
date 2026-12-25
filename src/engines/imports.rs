@@ -1766,7 +1766,8 @@ impl Interp {
         Ok(entries)
     }
 
-    /// A call of a route stub passed back to V2, or of a built program's route (13.6).
+    /// A call of a route stub passed back to V2 (13.6), or of a name that a compiled block imports
+    /// (15.9).
     pub(crate) fn call_route(&mut self, n: usize, pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, at: Span) -> Exec<Value> {
         let f = self.route_target(n, at)?;
         self.call_value(&f, pos, named, at)

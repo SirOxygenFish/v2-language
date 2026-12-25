@@ -42,15 +42,25 @@ pub(crate) fn executable(p: &Path) -> bool {
     unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
 }
 
-/// The program `name` (7.5): with a separator, `name` joined to `l.cwd`; otherwise the first in
-/// the absolute `PATH` entries (never the cwd).
+/// The folders of `PATH` where a program is looked for: its absolute entries, never the cwd (7.5).
+fn path_folders(path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
+    std::env::split_paths(path).filter(|d| d.is_absolute())
+}
+
+/// The program `name` in `folder`: a file that can be executed (7.5).
+fn program_in(folder: &Path, name: &str) -> Option<PathBuf> {
+    Some(folder.join(name)).filter(|p| p.is_file() && executable(p))
+}
+
+/// The program `name` (7.5): with a separator, `name` joined to `l.cwd`; otherwise the first on
+/// `PATH`.
 pub fn first_program(name: &str, l: &Lookup) -> Option<PathBuf> {
     if name.contains('/') {
         // `./x` without the `.`. No `X_OK` here: a named file that can't run fails its probe with
         // the OS message instead of looking missing (7.5).
         return Some(l.cwd.join(name).components().collect::<PathBuf>()).filter(|p| p.is_file());
     }
-    std::env::split_paths(l.path.as_ref()?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file() && executable(p))
+    path_folders(l.path.as_ref()?).find_map(|d| program_in(&d, name))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -449,7 +459,8 @@ pub struct NotFound {
 }
 
 impl NotFound {
-    /// `from`: doctor's FROM (19.2), which says `venv` for a `[python] venv`, as for one that works.
+    /// `from`: doctor's FROM (19.2): `venv` for a `[python] venv`, as for one that works, but
+    /// `v2.toml` when an escape changed its path.
     fn broken(message: String, command: String, from: String) -> NotFound {
         NotFound { status: Status::Broken, message, command: Some(command), from: Some(from), skipped: Vec::new() }
     }
@@ -1044,10 +1055,10 @@ impl Resolver<'_> {
         // `python3` further down (7.6). Each folder is looked in only when the ones before it had
         // nothing usable: on WSL, PATH holds dozens of Windows folders, each slow to look in.
         let path = self.lookup.path.clone().unwrap_or_default();
-        for dir in std::env::split_paths(&path).filter(|d| d.is_absolute()) {
+        for dir in path_folders(&path) {
             for name in &spec.candidates {
-                let hit = dir.join(&**name);
-                if !hit.is_file() || !executable(&hit) || !seen.insert(std::fs::canonicalize(&hit).unwrap_or_else(|_| hit.clone())) {
+                let Some(hit) = program_in(&dir, name) else { continue };
+                if !seen.insert(std::fs::canonicalize(&hit).unwrap_or_else(|_| hit.clone())) {
                     continue;
                 }
                 let argv = vec![hit.clone().into_os_string()];
@@ -1142,7 +1153,7 @@ fn tilde_skips(spec: &EngineSpec, path: &std::ffi::OsStr, upto: Option<&Path>, h
     for entry in &raw[..end] {
         let text = entry.to_string_lossy();
         let Some((folder, write)) = expand_tilde(&text, home) else { continue };
-        let found = spec.candidates.iter().map(|name| (folder.join(&**name), name)).find(|(p, _)| p.is_file() && executable(p));
+        let found = spec.candidates.iter().find_map(|name| Some((program_in(&folder, name)?, name)));
         let Some((program, name)) = found else { continue };
         let file = std::fs::canonicalize(&program).unwrap_or(program);
         let shown = entry.join(&**name);
@@ -1618,7 +1629,10 @@ mod tests {
         let good = exe(&abs, "node");
         let path = std::env::join_paths([PathBuf::new(), PathBuf::from("."), rel.clone(), abs.clone()]).unwrap();
         let l = Lookup { path: Some(path), cwd: std::env::current_dir().unwrap(), startup: Vec::new() };
-        assert_eq!(first_program("node", &l), Some(good));
+        assert_eq!(first_program("node", &l), Some(good.clone()));
+        // The search for a language's program is the same.
+        let e = resolve_with(&Config::default(), &l, &fake(|_| says("v24.11.1")), &mut ProbeCache::off(), "js").unwrap();
+        assert_eq!(e.argv, [good.into_os_string()]);
         let _ = std::fs::remove_dir_all(&rel);
     }
 
@@ -1638,6 +1652,10 @@ mod tests {
         std::fs::write(d.join("node"), b"").unwrap();
         let l = lookup(&[&d]);
         assert_eq!(first_program("node", &l), None);
+        // The search for a language's program doesn't start it, nor say that it skipped it (7.5).
+        let p = fake(|_| says("v24.11.1"));
+        let nf = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "js").unwrap_err();
+        assert_eq!((nf.status, nf.skipped, p.calls.get()), (Status::Missing, Vec::new(), 0));
         let good = exe(&d, "node");
         assert_eq!(first_program("node", &l), Some(good));
     }
