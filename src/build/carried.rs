@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use crate::ffi::mem::WRITTEN;
-use crate::runtime::error::{ErrorValue, Exec, Flow};
+use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::parallel::Reader;
 use crate::runtime::value::{Callable, DictMap, Func, Value};
@@ -1270,7 +1270,7 @@ pub(crate) fn header(x: &crate::syntax::ast::Extern) -> String {
 /// library in a memfd, which stays open for the run, and a program where a run keeps the
 /// programs it builds (the build cache, by the sha256 of its bytes: a temp folder may forbid
 /// running programs), each in a file of the run folder when that can't be. `Err` is why not.
-pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
+pub(crate) fn artifact(name: &str, library: bool) -> Exec<PathBuf> {
     use std::io::Write;
     use std::os::fd::IntoRawFd;
     use std::os::unix::fs::OpenOptionsExt;
@@ -1278,7 +1278,7 @@ pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
         return Ok(p);
     }
     let Some(bytes) = STATE.with(|s| s.borrow_mut().artifacts.remove(name)) else {
-        return Err("v2 build didn't compile this block (a language's settings changed after the build?): build the program again".into());
+        return Err(flow("BuildError", "v2 build didn't compile this block (a language's settings changed after the build?): build the program again"));
     };
     let kept = if library {
         in_memory(c"v2-block", &bytes).map(|(f, path)| {
@@ -1291,9 +1291,9 @@ pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
     let path = match kept {
         Some(p) => p,
         None => {
-            let p = crate::config::rundir::run_dir()?.join(name.replace('/', "-"));
+            let p = crate::config::rundir::run_dir().map_err(|m| flow("IOError", m))?.join(name.replace('/', "-"));
             let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&p).and_then(|mut f| f.write_all(&bytes));
-            written.map_err(|e| format!("cannot write {}: {}", p.display(), crate::syntax::span::os_message(&e)))?;
+            written.map_err(|e| flow("IOError", format!("cannot write {}: {}", p.display(), crate::syntax::span::os_message(&e))))?;
             p
         }
     };

@@ -671,7 +671,7 @@ impl Interp {
             if let Some(f) = carried::lang_missing(tag) {
                 return Err(self.raise(f, at));
             }
-            let path = carried::artifact(&carried::unit_entry(b.unit_id), library).map_err(|m| self.raise(flow("BuildError", m), at))?;
+            let path = carried::artifact(&carried::unit_entry(b.unit_id), library).map_err(|f| self.raise(f, at))?;
             let path = if library { carried::beside_libraries(path, &dir) } else { path };
             let exports = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
             return Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: true, library, exports }));
@@ -1061,7 +1061,7 @@ impl Interp {
             if let Some(f) = carried::lang_missing(&engine.spec.id) {
                 return Err(self.raise(f, at));
             }
-            return carried::artifact(&carried::unit_entry(b.unit_id), false).map_err(|m| self.raise(flow("BuildError", m), at));
+            return carried::artifact(&carried::unit_entry(b.unit_id), false).map_err(|f| self.raise(f, at));
         }
         let tag = &*engine.spec.id;
         let cfg = engine.spec.custom.clone().expect("a custom language");
@@ -1447,7 +1447,7 @@ impl Interp {
             if let Some(f) = carried::lang_missing("go") {
                 return Err(self.raise(f, at));
             }
-            let path = carried::artifact("go", true).map_err(|m| self.raise(flow("BuildError", m), at))?;
+            let path = carried::artifact("go", true).map_err(|f| self.raise(f, at))?;
             return Ok(Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: true, library: true, exports: Vec::new() })));
         }
         let main = go::main_go(&ready.iter().map(|u| (u.index, u.exports.len())).collect::<Vec<_>>());

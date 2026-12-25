@@ -4983,6 +4983,13 @@ fn a_temp_folder_that_doesnt_exist_is_named() {
     let (code, _out, err) = run_in_home(&home.0, &["b.v2"], &env);
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("IOError: cannot create a private temp folder in ") && err.contains(&format!("; {problem}")), "{err}");
+    // 23.6: a built program without a home folder keeps a compiled block's program there: the same error.
+    needs!("c");
+    std::fs::write(home.0.join("c.v2"), "try { @c { return 0; } } catch e { print(e.type) }\n").unwrap();
+    for (kind, mut cmd) in built_kinds(&home, "c") {
+        let out = cmd.env_remove("HOME").env(var, &missing).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "IOError\n", "{kind}: {}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 #[test]
