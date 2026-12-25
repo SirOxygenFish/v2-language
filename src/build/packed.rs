@@ -65,6 +65,13 @@ pub struct Chosen {
     pub new: Vec<New>,
 }
 
+impl Chosen {
+    /// Whether there is anything for the program to unpack.
+    pub fn any(&self) -> bool {
+        !self.items.is_empty()
+    }
+}
+
 /// The program V2 would start for a language now, and its version, as far as it finds them.
 pub type Now = (Option<PathBuf>, Option<Version>);
 
@@ -541,10 +548,12 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
     }
     lines.extend(linked.iter().map(|(folder, n)| ("project".into(), format!("{}: {}, {}", shown(folder, home.as_deref()), n.text(), mb(n.size)))));
     // The settings the languages ran with; an empty file without any, so that no `v2.toml` in a
-    // folder above the copy counts.
-    let toml = cfg.file.as_ref().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
-    out.items.insert(project.join("v2.toml"), Item::File(From::Text(toml)));
-    out.items.entry(script.to_path_buf()).or_insert(Item::Folder);
+    // folder above the copy counts. A program that only loads libraries, none of its own, has no copy.
+    if out.any() || !needs.is_empty() {
+        let toml = cfg.file.as_ref().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+        out.items.insert(project.join("v2.toml"), Item::File(From::Text(toml)));
+        out.items.entry(script.to_path_buf()).or_insert(Item::Folder);
+    }
     let table = |title: &str, rows: &[(String, String)]| {
         let width = rows.iter().map(|(a, _)| a.chars().count()).max().unwrap_or(0);
         let rows: String = rows.iter().map(|(a, b)| format!("  {a:width$}  {}\n", shown_path(b))).collect();
@@ -854,6 +863,11 @@ pub fn starting(id: &str, program: &std::ffi::OsStr, env: &mut Vec<(OsString, Os
     if let Ok(v) = std::env::join_paths(value) {
         env.push((VAR.into(), v));
     }
+}
+
+/// Whether this is `v2 build --pack`'s trial run.
+pub fn on_trial() -> bool {
+    TRIAL.get().is_some()
 }
 
 /// `hint` for error `e` of language `id` (`code`: the one Node gave it). In a packed program a module

@@ -9082,6 +9082,43 @@ fn a_packed_program_carries_what_blocks_import_and_extern_loads() {
 }
 
 #[test]
+fn a_built_program_finds_the_library_that_a_block_links() {
+    // DOCS 11.1, 15.1, INTERNALS 23.6, 23.7: in the program's own folder, wherever that is by now, or packed in it,
+    // which takes a trial run also where no language needs a program.
+    needs!("c");
+    let home = TempHome::new();
+    let at = |name: &str| home.0.join(name);
+    for dir in ["project", "plain", "packed"] {
+        std::fs::create_dir(at(dir)).unwrap();
+    }
+    if !build_library("int twice(int n) { return 2 * n; }\n", &at("project/libtwice.so")) {
+        return;
+    }
+    let src = "@c n {\n    int twice(int n);\n    int eight(void) { return twice(4); }\n    @export { eight }\n}\nimport { eight } from n\nprint(eight())\n";
+    let ext = "extern \"./libtwice.so\" { int twice(int n); }\nprint(twice(4))\n";
+    write_files(&at("project"), &[("v2.toml", "[lang.c]\nflags = [\"-L./\", \"-ltwice\"]\n"), ("app.v2", src), ("ext.v2", ext)]);
+    for (args, to) in [(&["app.v2"][..], "plain/app"), (&["--pack", "app.v2"], "packed/app"), (&["--pack", "ext.v2"], "packed/ext")] {
+        let (code, out, err) = build_in(&at("project"), &home.0, args);
+        assert_eq!(code, Some(0), "{out}{err}");
+        let name = to.split_once('/').unwrap().1;
+        if args.len() == 2 {
+            assert!(out.starts_with(&format!("8\nbuilt {name} (1 file)\npacked:\n  project  libtwice.so, ")) && !out.contains("not packed"), "{out}{err}");
+        }
+        std::fs::rename(at("project").join(name), at(to)).unwrap();
+    }
+    std::fs::rename(at("project/libtwice.so"), at("plain/libtwice.so")).unwrap();
+    std::fs::remove_dir_all(at("project")).unwrap();
+    let other = TempHome::new();
+    for to in ["plain/app", "packed/app", "packed/ext"] {
+        assert_eq!(run_packed(&at(to), Some(&other.0), &[], &[]), (Some(0), "8\n".into(), String::new()), "{to}");
+    }
+    std::fs::remove_file(at("plain/libtwice.so")).unwrap();
+    let (code, out, err) = run_packed(&at("plain/app"), Some(&other.0), &[], &[]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(err.contains("LibraryError: cannot load the library of block 'n': libtwice.so: "), "{err}");
+}
+
+#[test]
 fn trial_runs_add_up_in_the_packlist() {
     // DOCS 15.1, INTERNALS 23.7: each trial run adds what it used to the list beside the script, and
     // the program has what every one of them used, a language that the last one never started too.
@@ -9408,6 +9445,13 @@ fn a_trial_run_that_fails_builds_nothing() {
     write("app.v2", "print(\"ran\")\n");
     let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "built app (1 file)\n", "v2: nothing to pack: app.v2 uses no language that needs a program where it runs\n"));
+    // Where that one shows that nothing needs to be packed, the program unpacks nothing.
+    write("app.v2", "extern \"c\" { int abs(int n); }\nprint(abs(-3))\n");
+    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
+    assert_eq!((code, out.as_str(), err.lines().count()), (Some(0), "3\nbuilt app (1 file)\n", 1), "{err}");
+    let other = TempHome::new();
+    assert_eq!(run_packed(&home.0.join("app"), Some(&other.0), &[], &[]), (Some(0), "3\n".into(), String::new()));
+    assert!(!other.0.join(".v2/cache/packed").exists());
 }
 
 #[test]

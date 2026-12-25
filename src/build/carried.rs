@@ -1301,6 +1301,23 @@ pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// `lib` by a link that stands beside links to `dir`'s libraries: `$ORIGIN` in its run path finds one that it links.
+pub(crate) fn beside_libraries(lib: PathBuf, dir: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::symlink;
+    let theirs: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| super::trial::is_library(p)).collect();
+    // A trial run finds them in the folder of the sources, and packs them from there.
+    if theirs.is_empty() || super::packed::on_trial() {
+        return lib;
+    }
+    let Ok(run) = crate::config::rundir::run_dir() else { return lib };
+    let to = run.join(format!("libraries{}", lib.display().to_string().replace('/', "-")));
+    let made = std::fs::create_dir(&to).and_then(|()| theirs.iter().try_for_each(|p| symlink(p, to.join(p.file_name().unwrap_or_default()))));
+    match made.and_then(|()| symlink(&lib, to.join("block"))) {
+        Ok(()) => to.join("block"),
+        Err(_) => lib,
+    }
+}
+
 // -- the run -----------------------------------------------------------------------------------------
 
 /// `bytes` in a memfd, and the path a library in it loads from; `None` when that can't be. Once loaded it stays open
@@ -1386,6 +1403,8 @@ fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc
 pub(crate) struct Compiled {
     pub entries: Vec<(String, Vec<u8>)>,
     pub needs: Vec<(String, String)>,
+    /// Whether the program loads libraries, by `extern` or with a compiled block: the project's own among them, maybe.
+    pub loads: bool,
 }
 
 /// `v2 build`'s part of a program that carries the runtime (23.6): each compiled block and each
@@ -1409,6 +1428,7 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
     // them has `build:`: which one the program reaches decides how its blocks compile (23.1).
     let mut decls: Vec<_> = sites.decls.into_iter().collect();
     decls.sort_by_key(|(k, _)| *k);
+    let mut loads = decls.iter().any(|(_, d)| matches!(d, Decl::Extern(_)));
     let mut out = Vec::new();
     let failed = |it: &Interp, f: Flow| match f {
         Flow::Error(e) => {
@@ -1461,6 +1481,7 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
         }
         let at = b.tag.span;
         let built: Exec<Option<(String, PathBuf)>> = if spec.kind == EngineKind::Compiled {
+            loads |= b.directives.exports.is_some();
             let tag = super::compiled_tag(&spec.id);
             if tag == "go" && b.directives.exports.is_some() {
                 // The run's Go library: one, from every Go block with `@export` (15.4).
@@ -1518,7 +1539,7 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
         let spec = it.registry.canonical(t)?;
         Some((t.to_string(), spec.session_of.as_ref().unwrap_or(&spec.id).to_string()))
     });
-    Ok(Compiled { needs: needs.collect(), entries: out })
+    Ok(Compiled { needs: needs.collect(), entries: out, loads })
 }
 
 /// Whether `v2 build` built the blocks of language `id` (23.6): `None` when the program has

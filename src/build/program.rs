@@ -159,12 +159,12 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
     });
     // And what its compiled blocks and `build:` languages' blocks compile to, compiled now, so
     // no toolchain is looked for when it runs.
-    let mut needs = Vec::new();
+    let (mut needs, mut loads) = (Vec::new(), false);
     if let Some(entries) = sources.as_mut() {
         match super::carried::compile_blocks(&sm, &sm.file(file).path, cfg.clone(), path) {
             Ok(built) => {
                 entries.extend(built.entries);
-                needs = built.needs;
+                (needs, loads) = (built.needs, built.loads);
             }
             Err(code) => return code,
         }
@@ -174,7 +174,7 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
             stderrln!("v2: {}", shown_path(&msg));
             return 2;
         }
-        Some(Ok(p)) if p.needs.is_empty() => {
+        Some(Ok(p)) if p.needs.is_empty() && !loads => {
             stderrln!("v2: nothing to pack: {} uses no language that needs a program where it runs", sm.file(file).display);
             None
         }
@@ -383,7 +383,7 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
     }
     match carry {
         None => put_in_place(&prog, out),
-        Some(entries) if chosen.is_some() => {
+        Some(entries) if chosen.as_ref().is_some_and(super::packed::Chosen::any) => {
             // Made in the temp folder: a build that is ended while it compresses leaves nothing beside `out`.
             let whole = tmp.join("whole");
             carry_in_place(&prog, entries, chosen.as_ref(), &whole).map_err(|e| unwritten(&whole, e))?;

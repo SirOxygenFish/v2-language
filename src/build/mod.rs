@@ -409,7 +409,7 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         let mut args: Vec<String> = if library { vec!["build-lib".into(), "-dynamic".into()] } else { vec!["build-exe".into()] };
         args.extend(["-O".into(), "ReleaseSafe".into(), "-lc".into()]);
         if library {
-            args.extend(["-rpath".into(), dir]);
+            args.extend(["-rpath".into(), format!("$ORIGIN:{dir}")]);
         }
         args.extend(["--cache-dir".into(), "zig-cache".into(), "{src}".into()]);
         args.extend(flags.iter().cloned());
@@ -421,7 +421,7 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         if library {
             // The .v2 folder in the library's dependency search; `-Xlinker`, as `-Wl,` would
             // split a folder's name at its commas.
-            for a in ["-Xlinker", "-rpath", "-Xlinker", &dir] {
+            for a in ["-Xlinker", "-rpath", "-Xlinker", &format!("$ORIGIN:{dir}")] {
                 args.extend(["-C".into(), format!("link-arg={a}")]);
             }
         }
@@ -436,7 +436,7 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         args.extend(["-shared".into(), "-fPIC".into(), "-fvisibility=hidden".into(), "-Wl,--no-undefined".into()]);
         args.push(format!("-I{dir}"));
         // Not `-Wl,-rpath,DIR`: -Wl splits at commas, and a folder's name may have one.
-        args.extend(["-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), dir.clone()]);
+        args.extend(["-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), format!("$ORIGIN:{dir}")]);
     } else {
         args.push(format!("-I{dir}"));
     }
@@ -490,7 +490,7 @@ fn cargo_args(library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
     }
     args.extend(["--".into(), "-C".into(), "opt-level=2".into()]);
     if library {
-        for a in ["-Xlinker", "-rpath", "-Xlinker", &dir.display().to_string()] {
+        for a in ["-Xlinker", "-rpath", "-Xlinker", &format!("$ORIGIN:{}", dir.display())] {
             args.extend(["-C".into(), format!("link-arg={a}")]);
         }
     }
@@ -672,6 +672,7 @@ impl Interp {
                 return Err(self.raise(f, at));
             }
             let path = carried::artifact(&carried::unit_entry(b.unit_id), library).map_err(|m| self.raise(flow("BuildError", m), at))?;
+            let path = if library { carried::beside_libraries(path, &dir) } else { path };
             let exports = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
             return Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: true, library, exports }));
         }
@@ -1851,13 +1852,13 @@ mod tests {
     #[test]
     fn command_lines_put_user_flags_after_the_source() {
         let args = compile_args(Lang::C, true, Path::new("/proj"), &["-O3".into(), "-lfoo".into()]);
-        assert_eq!(args.join(" "), "-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -I/proj -Xlinker -rpath -Xlinker /proj {src} -O3 -lfoo -o {out} -lm");
+        assert_eq!(args.join(" "), "-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -I/proj -Xlinker -rpath -Xlinker $ORIGIN:/proj {src} -O3 -lfoo -o {out} -lm");
         assert_eq!(compile_args(Lang::C, false, Path::new("/proj"), &[]).join(" "), "-std=gnu11 -O2 -I/proj {src} -o {out} -lm");
         // C++: the c row with -std=gnu++17 and no -lm (15.7).
         assert_eq!(compile_args(Lang::Cpp, false, Path::new("/proj"), &[]).join(" "), "-std=gnu++17 -O2 -I/proj {src} -o {out}");
         assert_eq!(
             compile_args(Lang::Rust, true, Path::new("/a,b"), &["-C".into(), "opt-level=3".into()]).join(" "),
-            "--crate-type cdylib --edition 2021 -C opt-level=2 -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=/a,b --crate-name v2block --error-format=json {src} -C opt-level=3 -o {out}"
+            "--crate-type cdylib --edition 2021 -C opt-level=2 -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN:/a,b --crate-name v2block --error-format=json {src} -C opt-level=3 -o {out}"
         );
         assert_eq!(compile_args(Lang::Rust, false, Path::new("/p"), &[]).join(" "), "--crate-type bin --edition 2021 -C opt-level=2 --crate-name v2block --error-format=json {src} -o {out}");
     }
