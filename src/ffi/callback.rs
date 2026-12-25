@@ -53,10 +53,7 @@ pub(crate) fn take_pending() -> Option<Flow> {
 
 fn pend(flow: Flow) {
     PENDING.with(|p| {
-        let mut p = p.borrow_mut();
-        if p.is_none() {
-            *p = Some(flow);
-        }
+        p.borrow_mut().get_or_insert(flow);
     });
 }
 
@@ -143,21 +140,14 @@ fn run(result: &mut u64, args: *const *const c_void, data: &Callback) {
     }
 }
 
-/// The callback's result into libffi's return slot: small integers widened to the full slot.
+/// The callback's result into libffi's return slot, 0 until now: an integer widened to all of it.
 fn give(result: &mut u64, ty: &CTy, v: &Value) -> Result<(), String> {
-    match ty {
-        CTy::Void => Ok(()),
-        CTy::Bool | CTy::Int { .. } => {
-            let mut buf = [0u8; 8];
-            super::mem::write(buf.as_mut_ptr(), ty, v, None)?;
-            *result = match ty {
-                CTy::Int { size: 1, signed: true, .. } => buf[0] as i8 as i64 as u64,
-                CTy::Int { size: 2, signed: true, .. } => i16::from_ne_bytes([buf[0], buf[1]]) as i64 as u64,
-                CTy::Int { size: 4, signed: true, .. } => i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as i64 as u64,
-                _ => u64::from_ne_bytes(buf),
-            };
-            Ok(())
-        }
-        _ => super::mem::write((result as *mut u64).cast::<u8>(), ty, v, None),
+    if *ty == CTy::Void {
+        return Ok(());
     }
+    super::mem::write((result as *mut u64).cast::<u8>(), ty, v, None)?;
+    if let (CTy::Int { .. }, Value::Int(n)) = (ty, v) {
+        *result = *n as u64;
+    }
+    Ok(())
 }

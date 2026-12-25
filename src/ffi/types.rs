@@ -1,4 +1,4 @@
-//! `CType`, signatures and platform sizes (INTERNALS 16.4).
+//! `CType`, whole C types and signatures (INTERNALS 16.4).
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -165,7 +165,7 @@ impl CTy {
             CType::Int { size, signed } => CTy::Int { size, signed, plain_char: false },
             CType::F32 => CTy::F32,
             CType::F64 => CTy::F64,
-            CType::Str | CType::OwnedStr => CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: CHAR_SIGNED, plain_char: true }), konst: true },
+            CType::Str | CType::OwnedStr => CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: true, plain_char: true }), konst: true },
             CType::Ptr | CType::Struct => CTy::Ptr { to: Rc::new(CTy::Void), konst: false },
         }
     }
@@ -244,14 +244,5 @@ impl CTy {
     }
 }
 
-/// `long` / `unsigned long`.
-pub const LONG_SIZE: u8 = 8;
-
-/// Plain `char` is signed on x86-64.
-pub const CHAR_SIGNED: bool = true;
-
 /// The largest type V2 lays out: what one allocation can hold.
 pub const MAX_SIZE: usize = isize::MAX as usize;
-
-/// Pointer-sized integers (`size_t`, `intptr_t`, …): V2 supports 64-bit targets only.
-pub const PTR_SIZE: u8 = 8;

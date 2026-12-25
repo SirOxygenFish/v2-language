@@ -7,7 +7,8 @@ int float plain
     1,
     {
       "b": null
-    }
+    },
+    {}
   ],
   "c": []
 }
@@ -29,7 +30,9 @@ ValueError: to_json() argument 'indent' must be >= 0, got -1
 TypeError: from_json() argument 'text' must be a str, got int
 {"lr": 0.01}
 ValueError: invalid JSON at line 1 column 1: expected value
-TypeError: cannot convert the float -inf to JSON at [0]
+TypeError: cannot convert the float inf to JSON at [0]
+  hint: JSON has no NaN or infinity: store null instead (x != x is true for NaN), or write it with Python's json in a block, as in @py(v) { __import__("json").dumps(v) }
+TypeError: cannot convert the float -inf to JSON at ["a b"]
   hint: JSON has no NaN or infinity: store null instead (x != x is true for NaN), or write it with Python's json in a block, as in @py(v) { __import__("json").dumps(v) }
 TypeError: cannot convert error to JSON at ["e"]
   hint: an error isn't data: store its fields, as in {type: e.type, message: e.message}

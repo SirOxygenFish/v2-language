@@ -16,7 +16,9 @@ use crate::runtime::value::{DictMap, Value};
 pub(crate) struct Keep {
     pub strings: Vec<CString>,
     buffers: Vec<Vec<u64>>,
-    pub writeback: Vec<WriteBack>,
+    /// The copies to copy back, by their address in `made`, each with its argument, for messages:
+    /// `argument 2 ('db', sqlite3**) of 'sqlite3_open'`.
+    pub writeback: Vec<(usize, String)>,
     /// The lists and dicts copied in, by the address of their copy: what a pointer C leaves at
     /// one reads back as (16.8).
     made: HashMap<usize, Made>,
@@ -29,16 +31,6 @@ struct Made {
     count: usize,
 }
 
-/// A list (`count` items of `elem`) or a dict (one struct) whose C copy is at `ptr`.
-pub(crate) struct WriteBack {
-    pub ptr: *mut u8,
-    pub elem: CTy,
-    pub target: Value,
-    pub count: usize,
-    /// The argument, for messages: `argument 2 ('db', sqlite3**) of 'sqlite3_open'`.
-    pub which: String,
-}
-
 impl Keep {
     /// Zeroed memory for `bytes` bytes, aligned for anything V2 lays out (8 bytes), alive until
     /// the call returns.
@@ -48,17 +40,14 @@ impl Keep {
         self.buffers.push(b);
         p
     }
+}
 
-    /// A NUL-terminated copy of `text`, alive until the call returns.
-    pub fn string(&mut self, text: &str) -> Result<*const c_void, String> {
-        if let Some(at) = text.find('\0') {
-            return Err(format!("string contains a NUL byte at index {}", text[..at].chars().count()));
-        }
-        let c = CString::new(text).expect("checked for NUL above");
-        let p = c.as_ptr().cast::<c_void>();
-        self.strings.push(c);
-        Ok(p)
-    }
+/// A NUL-terminated copy of `text`, alive as long as `strings`: until the call returns.
+pub(crate) fn c_string(text: &str, strings: &mut Vec<CString>) -> Result<*const c_void, String> {
+    let c = CString::new(text).map_err(|e| format!("string contains a NUL byte at index {}", text[..e.nul_position()].chars().count()))?;
+    let p = c.as_ptr().cast::<c_void>();
+    strings.push(c);
+    Ok(p)
 }
 
 /// A type whose values V2 reads and writes: what a typed pointer points at and a list's items
@@ -106,6 +95,13 @@ fn text_at(p: *const u8) -> Result<Value, String> {
 
 /// The value of type `ty` at `p` (16.8).
 pub(crate) fn read(p: *const u8, ty: &CTy) -> Result<Value, String> {
+    read_in(p, ty, &mut None)
+}
+
+/// `read`; after a call also with its `keep`: a pointer to a list's or dict's copy then gives that
+/// list or dict, itself copied back unless it points at `const`, never a pointer into memory that
+/// goes with the call (16.8). `done`: the copies already copied back.
+fn read_in(p: *const u8, ty: &CTy, call: &mut Option<(&Keep, &mut HashSet<usize>)>) -> Result<Value, String> {
     let ty = ty.get();
     // SAFETY: `p` points at a value of `ty`, as the declaration says (extern is trusted, 16.8).
     unsafe {
@@ -126,8 +122,26 @@ pub(crate) fn read(p: *const u8, ty: &CTy) -> Result<Value, String> {
             }
             CTy::F32 => Value::Float(f64::from(p.cast::<f32>().read_unaligned())),
             CTy::F64 => Value::Float(p.cast::<f64>().read_unaligned()),
-            CTy::Ptr { .. } => pointer_value(p.cast::<usize>().read_unaligned(), ty)?,
-            CTy::Struct(def) => read_struct(p, def)?,
+            CTy::Ptr { konst, .. } => {
+                let addr = p.cast::<usize>().read_unaligned();
+                match call.as_mut().and_then(|(keep, done)| Some((*keep, keep.made.get(&addr)?, done))) {
+                    Some((keep, m, done)) => {
+                        if !*konst && !done.contains(&addr) {
+                            copy_back(addr, keep, done)?;
+                        }
+                        m.value.clone()
+                    }
+                    None => pointer_value(addr, ty)?,
+                }
+            }
+            CTy::Struct(def) => {
+                let mut map = DictMap::new();
+                for f in &def.fields {
+                    let v = read_in(p.add(f.offset), &f.ty, call).map_err(|why| format!("field '{}': {why}", f.name))?;
+                    map.insert(f.name.clone(), v);
+                }
+                Value::dict(map)
+            }
             CTy::Array(t, n) if matches!(**t, CTy::Int { plain_char: true, .. }) => {
                 let bytes = std::slice::from_raw_parts(p, *n);
                 let end = bytes.iter().position(|b| *b == 0).unwrap_or(*n);
@@ -140,7 +154,7 @@ pub(crate) fn read(p: *const u8, ty: &CTy) -> Result<Value, String> {
                 let size = t.size_align().map_or(0, |(s, _)| s);
                 let mut items = Vec::with_capacity(*n);
                 for i in 0..*n {
-                    items.push(read(p.add(i * size), t)?);
+                    items.push(read_in(p.add(i * size), t, call)?);
                 }
                 Value::list(items)
             }
@@ -149,18 +163,8 @@ pub(crate) fn read(p: *const u8, ty: &CTy) -> Result<Value, String> {
     }
 }
 
-fn read_struct(p: *const u8, def: &StructDef) -> Result<Value, String> {
-    let mut map = DictMap::new();
-    for f in &def.fields {
-        // SAFETY: inside the struct `p` points at.
-        let v = read(unsafe { p.add(f.offset) }, &f.ty).map_err(|why| format!("field '{}': {why}", f.name))?;
-        map.insert(f.name.clone(), v);
-    }
-    Ok(Value::dict(map))
-}
-
 /// The C range of an integer type, for checks and messages.
-fn int_range(size: u8, signed: bool) -> (i128, i128) {
+pub(crate) fn int_range(size: u8, signed: bool) -> (i128, i128) {
     let bits = 8 * u32::from(size);
     if signed {
         (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
@@ -273,7 +277,7 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
             super::callback::make(v, f).map(|p| p as usize)
         }
         Value::Str(s) if ty.is_text_pointer() => match keep {
-            Some(k) => k.string(s).map(|p| p as usize),
+            Some(k) => c_string(s, &mut k.strings).map(|p| p as usize),
             None => Err("V2 can't store a str through a pointer: its copy would outlive the call; store a native pointer".into()),
         },
         Value::List(l) if knowable(to) => {
@@ -313,20 +317,18 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
     }
 }
 
-/// After the call (16.8): C's values, copied back into the list or dict. `done`: the copies
-/// already copied back during this call's write-back.
-pub(crate) fn write_back(w: &WriteBack, keep: &Keep, done: &mut HashSet<usize>) -> Result<(), String> {
-    copy_back(w.ptr, &w.elem, &w.target, w.count, keep, done)
-}
-
-fn copy_back(p: *const u8, elem: &CTy, target: &Value, count: usize, keep: &Keep, done: &mut HashSet<usize>) -> Result<(), String> {
-    done.insert(p as usize);
-    match target {
+/// After the call (16.8): C's values, from the copy at `at`, back into its list or dict. `done`: the
+/// copies already copied back during this call's write-back.
+pub(crate) fn copy_back(at: usize, keep: &Keep, done: &mut HashSet<usize>) -> Result<(), String> {
+    let m = &keep.made[&at];
+    let p = at as *const u8;
+    done.insert(at);
+    match &m.value {
         Value::List(l) => {
-            let size = elem.size_align().map_or(0, |(s, _)| s);
-            for i in 0..count {
+            let size = m.elem.size_align().map_or(0, |(s, _)| s);
+            for i in 0..m.count {
                 // SAFETY: inside the array the call was given.
-                let v = back(unsafe { p.add(i * size) }, elem, keep, done).map_err(|why| format!("item {i}: {why}"))?;
+                let v = read_in(unsafe { p.add(i * size) }, &m.elem, &mut Some((keep, &mut *done))).map_err(|why| format!("item {i}: {why}"))?;
                 let mut items = l.borrow_mut();
                 if i < items.len() {
                     items[i] = v;
@@ -334,53 +336,15 @@ fn copy_back(p: *const u8, elem: &CTy, target: &Value, count: usize, keep: &Keep
             }
         }
         Value::Dict(d) => {
-            let Value::Dict(fresh) = back(p, elem, keep, done)? else { return Ok(()) };
-            let fields: Vec<(Rc<str>, Value)> = fresh.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let Value::Dict(fresh) = read_in(p, &m.elem, &mut Some((keep, done)))? else { return Ok(()) };
             let mut map = d.borrow_mut();
-            for (k, v) in fields {
-                map.insert(k, v);
+            for (k, v) in fresh.borrow().iter() {
+                map.insert(k.clone(), v.clone());
             }
         }
         _ => {}
     }
     Ok(())
-}
-
-/// The value of type `ty` at `p` after the call, as `read` gives it, except that a pointer to a
-/// list's or dict's copy is that list or dict, itself copied back unless it points at `const`:
-/// never a pointer into memory gone with the call (16.8).
-fn back(p: *const u8, ty: &CTy, keep: &Keep, done: &mut HashSet<usize>) -> Result<Value, String> {
-    let ty = ty.get();
-    match ty {
-        CTy::Ptr { konst, .. } => {
-            // SAFETY: a pointer in the call's own memory.
-            let addr = unsafe { p.cast::<usize>().read_unaligned() };
-            let Some(m) = keep.made.get(&addr) else { return read(p, ty) };
-            if !*konst && !done.contains(&addr) {
-                copy_back(addr as *const u8, &m.elem, &m.value, m.count, keep, done)?;
-            }
-            Ok(m.value.clone())
-        }
-        CTy::Struct(def) => {
-            let mut map = DictMap::new();
-            for f in &def.fields {
-                // SAFETY: inside the struct `p` points at.
-                let v = back(unsafe { p.add(f.offset) }, &f.ty, keep, done).map_err(|why| format!("field '{}': {why}", f.name))?;
-                map.insert(f.name.clone(), v);
-            }
-            Ok(Value::dict(map))
-        }
-        CTy::Array(t, n) if !matches!(**t, CTy::Int { plain_char: true, .. }) => {
-            let size = t.size_align().map_or(0, |(s, _)| s);
-            let mut items = Vec::with_capacity(*n);
-            for i in 0..*n {
-                // SAFETY: inside the array `p` points at.
-                items.push(back(unsafe { p.add(i * size) }, t, keep, done)?);
-            }
-            Ok(Value::list(items))
-        }
-        _ => read(p, ty),
-    }
 }
 
 /// `p.name` on a typed pointer to a struct (16.8).
@@ -412,29 +376,22 @@ fn field(h: &HandleRef, to: &CTy, name: &str) -> Result<(usize, CTy), (&'static 
     }
 }
 
-/// The address of item `k` of a typed pointer.
-fn item(h: &HandleRef, to: &CTy, k: &Value) -> Result<usize, (&'static str, String)> {
+/// The address of item `k` of a typed pointer, and `k`.
+fn item(h: &HandleRef, to: &CTy, k: &Value) -> Result<(usize, i64), (&'static str, String)> {
     let Value::Int(i) = *k else { return Err(("TypeError", format!("a pointer's index must be an int, got {}", k.type_name()))) };
     let size = to.size_align().map_or(0, |(s, _)| s) as i64;
     let offset = i.checked_mul(size).ok_or(("IndexError", format!("index {i} is too far from the pointer")))?;
-    Ok((h.id as i64).wrapping_add(offset) as usize)
+    Ok(((h.id as i64).wrapping_add(offset) as usize, i))
 }
 
 /// `p[i]` on a typed pointer: the item `i` places past what it points at.
 pub(crate) fn get_item(h: &HandleRef, to: &CTy, k: &Value) -> Result<Value, (&'static str, String)> {
-    let at = item(h, to, k)?;
-    read(at as *const u8, to).map_err(|why| ("ConvertError", format!("{}[{}]: {why}", h.type_name, index_text(k))))
+    let (at, i) = item(h, to, k)?;
+    read(at as *const u8, to).map_err(|why| ("ConvertError", format!("{}[{i}]: {why}", h.type_name)))
 }
 
 /// `p[i] = v` on a typed pointer.
 pub(crate) fn set_item(h: &HandleRef, to: &CTy, k: &Value, v: &Value) -> Result<(), (&'static str, String)> {
-    let at = item(h, to, k)?;
-    write(at as *mut u8, to, v, None).map_err(|why| ("ConvertError", format!("{}[{}]: {why}", h.type_name, index_text(k))))
-}
-
-fn index_text(k: &Value) -> String {
-    match k {
-        Value::Int(i) => i.to_string(),
-        other => other.type_name().to_string(),
-    }
+    let (at, i) = item(h, to, k)?;
+    write(at as *mut u8, to, v, None).map_err(|why| ("ConvertError", format!("{}[{i}]: {why}", h.type_name)))
 }

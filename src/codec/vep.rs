@@ -8,7 +8,7 @@ use serde_json::{json, Map, Number, Value as Json};
 
 use crate::engines::handles::{CallableTable, HandleRef, ReleaseQueue};
 use crate::engines::imports::Route;
-use crate::codec::json::{plain_text, Key, Keys, Make};
+use crate::codec::json::{plain_text, Key, Keys, Make, Step};
 use crate::engines::vep::{Caps, Part, Target};
 use crate::runtime::env::made_whole;
 use crate::runtime::error::{fail, ErrorValue, Exec};
@@ -35,12 +35,6 @@ pub struct Wire<'a> {
     pub sm: &'a SourceMap,
     /// The inner `@import` routes, which `fn` tags with a `route` name (11.8, 13.6).
     pub routes: &'a [Route],
-}
-
-/// A step of the path an error names: `args[0]["when"]` (10.5).
-enum Step {
-    Index(usize),
-    Key(Rc<str>),
 }
 
 /// The path as `args[0]["when"]`; a deep one keeps its first 4 and last 4 steps, with how many
@@ -269,8 +263,8 @@ impl Wire<'_> {
             Json::Bool(b) => Value::Bool(*b),
             // Integer tokens that fit i64 are ints; anything else is a float (10.2).
             Json::Number(n) => match n.as_i64() {
-                Some(i) if !(i == 0 && n.as_f64().is_some_and(|x| x.is_sign_negative())) => Value::Int(i),
-                _ => Value::Float(n.as_f64().unwrap_or(f64::NAN)),
+                Some(i) => Value::Int(i),
+                None => Value::Float(n.as_f64().unwrap_or(f64::NAN)),
             },
             Json::String(s) => Value::str(s),
             Json::Array(items) => {

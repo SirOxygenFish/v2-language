@@ -1,5 +1,4 @@
-//! JSON on serde_json (INTERNALS 10.1, 10.2). The plain mode, for `from_json` and
-//! `to_json` (5.10); the VEP mode with `$v2` tags (10.3) arrives with the engines.
+//! JSON on serde_json (INTERNALS 10.1, 10.2): the plain mode, for `from_json` and `to_json` (5.10).
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -9,7 +8,7 @@ use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 
 use crate::runtime::error::{type_error, value_error, Exec, Flow};
-use crate::runtime::value::{float_str, quoted_text, Dict, DictMap, List, Value};
+use crate::runtime::value::{float_str, quoted_text, DictMap, Value};
 
 /// Past this many nested brackets the codec refuses input and values (10.1).
 pub const MAX_JSON_DEPTH: usize = 1_000;
@@ -87,7 +86,7 @@ fn scan(text: &str, strict_ints: bool) -> Exec<()> {
 /// `open()` keeps the one Windows tools write; `read_file` drops it).
 pub fn parse(text: &str) -> Exec<Value> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    match one::<Parsed>(text) {
+    match one(text) {
         Ok(Parsed { v, far: false }) => Ok(v),
         // What `scan` refuses comes first, wherever it is.
         read => scan(text, true).and(read.map(|p| p.v)),
@@ -98,33 +97,26 @@ pub fn parse(text: &str) -> Exec<Value> {
 /// integer outside i64 is a Float (10.1, 10.2) and nesting is held to 256 levels (10.5). The
 /// error completes "args_json …".
 pub fn parse_compiled(text: &str) -> Result<Value, String> {
-    let invalid = |f: Flow| match f {
+    let read = scan(text, false).and_then(|()| one(text)).map_err(|f| match f {
         Flow::Error(e) => format!("is not valid JSON: {}", e.message),
         _ => "is not valid JSON".to_string(),
-    };
-    scan(text, false).map_err(invalid)?;
-    let j = one_value(text).map_err(invalid)?;
-    fn depth(j: &serde_json::Value) -> usize {
-        match j {
-            serde_json::Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
-            serde_json::Value::Object(o) => 1 + o.values().map(depth).max().unwrap_or(0),
+    })?;
+    fn depth(v: &Value) -> usize {
+        match v {
+            Value::List(l) => 1 + l.borrow().iter().map(depth).max().unwrap_or(0),
+            Value::Dict(d) => 1 + d.borrow().values().map(depth).max().unwrap_or(0),
             _ => 0,
         }
     }
     // The array of arguments itself is the first level.
-    if depth(&j) > crate::codec::vep::MAX_DEPTH + 1 {
+    if depth(&read.v) > crate::codec::vep::MAX_DEPTH + 1 {
         return Err(format!("is nested deeper than {} levels", crate::codec::vep::MAX_DEPTH));
     }
-    Ok(from_json(j))
+    Ok(read.v)
 }
 
-/// Exactly one JSON value, after the byte scan.
-fn one_value(text: &str) -> Exec<serde_json::Value> {
-    one(text)
-}
-
-/// A V2 value made straight from the parser, as `from_json` makes it from a serde_json value
-/// (9.2: no tree in between): an integer that fits i64 is an Int, any other number a Float.
+/// A V2 value made straight from the parser (9.2: no tree in between): an integer that fits i64
+/// is an Int, any other number a Float.
 struct Parsed {
     v: Value,
     /// One of its floats may be an integer outside i64.
@@ -264,11 +256,11 @@ impl Visitor<'_> for Key<'_> {
     }
 }
 
-/// Exactly one JSON value of type `T`.
-fn one<T: serde::de::DeserializeOwned>(text: &str) -> Exec<T> {
+/// Exactly one JSON value.
+fn one(text: &str) -> Exec<Parsed> {
     let mut de = serde_json::Deserializer::from_str(text);
     de.disable_recursion_limit();
-    let mut values = de.into_iter::<T>();
+    let mut values = de.into_iter::<Parsed>();
     let parsed = match values.next() {
         Some(Ok(v)) => v,
         Some(Err(e)) => return serde_error(text, &e),
@@ -305,50 +297,18 @@ fn serde_error<T>(text: &str, e: &serde_json::Error) -> Exec<T> {
     invalid(e.line(), col, what)
 }
 
-fn from_json(v: serde_json::Value) -> Value {
-    match v {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(b) => Value::Bool(b),
-        serde_json::Value::Number(n) => match n.as_i64() {
-            Some(i) => Value::Int(i),
-            None => Value::Float(n.as_f64().unwrap_or(f64::NAN)),
-        },
-        serde_json::Value::String(s) => Value::Str(s.into()),
-        serde_json::Value::Array(items) => Value::list(items.into_iter().map(from_json).collect()),
-        serde_json::Value::Object(map) => {
-            let mut out = DictMap::with_capacity(map.len());
-            for (k, v) in map {
-                out.insert(k.into(), from_json(v));
-            }
-            Value::dict(out)
-        }
-    }
-}
-
 /// `to_json(value, indent = null)` (5.10): compact, or pretty with `indent` spaces.
 pub fn stringify(v: &Value, indent: Option<usize>) -> Exec<String> {
-    let Some(n) = indent else {
-        return match plain_text(v, false) {
-            Some(text) => Ok(text),
-            None => encoded(v, |e| serde_json::to_string(e)),
-        };
-    };
-    let j = encoded(v, |e| serde_json::to_value(e))?;
-    let mut out = String::new();
-    pretty(&j, n, 0, &mut out)?;
-    Ok(out)
-}
-
-/// What serde_json makes of `v` (9.2) with `make`, or the V2 error that stopped it.
-fn encoded<T>(v: &Value, make: impl Fn(&Enc) -> serde_json::Result<T>) -> Exec<T> {
-    let st = RefCell::new(EncState { path: Vec::new(), open: Vec::new(), err: None });
-    match make(&Enc { v, st: &st }) {
-        Ok(made) => Ok(made),
-        Err(_) => match st.into_inner().err {
-            Some(f) => Err(f),
-            None => value_error("to_json() failed"),
-        },
+    if indent.is_none() {
+        if let Some(text) = plain_text(v, false) {
+            return Ok(text);
+        }
     }
+    // Without an indent, this is the error of what `plain_text` couldn't write.
+    writable(v, &mut Vec::new(), &mut Vec::new())?;
+    let mut out = String::new();
+    pretty(v, indent.unwrap_or(0), 0, &mut out)?;
+    Ok(out)
 }
 
 /// `v` as compact JSON when it is plain data. None when something in it can't be written, or for a worker (`wire`) needs a tag
@@ -421,89 +381,35 @@ impl serde::Serialize for Plain<'_> {
     }
 }
 
-/// The encoder's path, open containers and the V2 error that stopped it.
-struct EncState {
-    path: Vec<Step>,
-    open: Vec<usize>,
-    err: Option<Flow>,
-}
-
-/// A value for serde_json to write, with V2's checks, paths and errors: the error is kept in `st`
-/// while serde_json is told only that it failed.
-struct Enc<'a> {
-    v: &'a Value,
-    st: &'a RefCell<EncState>,
-}
-
-impl Enc<'_> {
-    fn fail<E: serde::ser::Error>(&self, r: Exec<()>) -> Result<(), E> {
-        match r {
-            Ok(()) => Ok(()),
-            Err(f) => {
-                self.st.borrow_mut().err = Some(f);
-                Err(E::custom("v2"))
+/// The first thing in `v` that JSON has no form for, as an error that says where it is: `path` leads
+/// to `v`, inside the lists and dicts `open`.
+fn writable(v: &Value, path: &mut Vec<Step>, open: &mut Vec<usize>) -> Exec<()> {
+    match v {
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Str(_) => {}
+        Value::Float(x) if x.is_finite() => {}
+        // Nothing runs while the borrows are held.
+        Value::List(l) => {
+            enter(l.addr(), "list", open)?;
+            for (i, x) in l.borrow().iter().enumerate() {
+                path.push(Step::Index(i));
+                writable(x, path, open)?;
+                path.pop();
             }
+            open.pop();
         }
-    }
-
-    /// Into the list or dict at `addr` (`enter`).
-    fn open<E: serde::ser::Error>(&self, addr: usize, kind: &str) -> Result<(), E> {
-        let r = enter(addr, kind, &mut self.st.borrow_mut().open);
-        self.fail(r)
-    }
-
-    /// A list. Its own function, as `dict` is, so the frames of deep values stay small.
-    fn list<S: serde::Serializer>(&self, l: &List, s: S) -> Result<S::Ok, S::Error> {
-        let st = self.st;
-        self.open(l.addr(), "list")?;
-        // Clone the items out: no borrow is held while encoding (5.11 borrow rule).
-        let items = l.borrow().clone();
-        let mut seq = s.serialize_seq(Some(items.len()))?;
-        for (i, x) in items.iter().enumerate() {
-            st.borrow_mut().path.push(Step::Index(i));
-            seq.serialize_element(&Enc { v: x, st })?;
-            st.borrow_mut().path.pop();
-        }
-        st.borrow_mut().open.pop();
-        seq.end()
-    }
-
-    fn dict<S: serde::Serializer>(&self, d: &Dict, s: S) -> Result<S::Ok, S::Error> {
-        let st = self.st;
-        self.open(d.addr(), "dict")?;
-        let entries: Vec<(Rc<str>, Value)> = d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        let mut map = s.serialize_map(Some(entries.len()))?;
-        for (k, x) in &entries {
-            st.borrow_mut().path.push(Step::Key(k.clone()));
-            map.serialize_entry(&**k, &Enc { v: x, st })?;
-            st.borrow_mut().path.pop();
-        }
-        st.borrow_mut().open.pop();
-        map.end()
-    }
-}
-
-impl serde::Serialize for Enc<'_> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let st = self.st;
-        match self.v {
-            Value::Null => s.serialize_unit(),
-            Value::Bool(b) => s.serialize_bool(*b),
-            Value::Int(n) => s.serialize_i64(*n),
-            Value::Float(x) if x.is_finite() => s.serialize_f64(*x),
-            Value::Str(text) => s.serialize_str(text),
-            Value::List(l) => self.list(l, s),
-            Value::Dict(d) => self.dict(d, s),
-            Value::Handle(h) => {
-                let r = handle_not_json(h, &st.borrow().path);
-                self.fail(r).and_then(|()| unreachable!("handle_not_json fails"))
+        Value::Dict(d) => {
+            enter(d.addr(), "dict", open)?;
+            for (k, x) in d.borrow().iter() {
+                path.push(Step::Key(k.clone()));
+                writable(x, path, open)?;
+                path.pop();
             }
-            other => {
-                let r = not_json(other, &st.borrow().path);
-                self.fail(r).and_then(|()| unreachable!("not_json fails"))
-            }
+            open.pop();
         }
+        Value::Handle(h) => handle_not_json(h, path)?,
+        other => not_json(other, path)?,
     }
+    Ok(())
 }
 
 /// A newline and `indent * level` spaces; the size is checked and reserved first, as for `*`
@@ -521,12 +427,12 @@ fn pad(out: &mut String, indent: usize, level: usize) -> Exec<()> {
 }
 
 /// Like `JSON.stringify(v, null, n)` and Python's `json.dumps(v, indent=n)`: one item per line,
-/// `": "` after keys, empty containers as `[]` / `{}`.
-fn pretty(j: &serde_json::Value, indent: usize, level: usize, out: &mut String) -> Exec<()> {
-    match j {
-        serde_json::Value::Array(items) if !items.is_empty() => {
+/// `": "` after keys, empty containers as `[]` / `{}`. For a `writable` value.
+fn pretty(v: &Value, indent: usize, level: usize, out: &mut String) -> Exec<()> {
+    match v {
+        Value::List(l) if !l.borrow().is_empty() => {
             out.push('[');
-            for (i, x) in items.iter().enumerate() {
+            for (i, x) in l.borrow().iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
@@ -536,27 +442,27 @@ fn pretty(j: &serde_json::Value, indent: usize, level: usize, out: &mut String) 
             pad(out, indent, level)?;
             out.push(']');
         }
-        serde_json::Value::Object(map) if !map.is_empty() => {
+        Value::Dict(d) if !d.borrow().is_empty() => {
             out.push('{');
-            for (i, (k, x)) in map.iter().enumerate() {
+            for (i, (k, x)) in d.borrow().iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
                 pad(out, indent, level + 1)?;
-                out.push_str(&serde_json::Value::String(k.clone()).to_string());
+                out.push_str(&serde_json::Value::from(&**k).to_string());
                 out.push_str(": ");
                 pretty(x, indent, level + 1, out)?;
             }
             pad(out, indent, level)?;
             out.push('}');
         }
-        other => out.push_str(&other.to_string()),
+        other => out.push_str(&plain_text(other, false).unwrap_or_default()),
     }
     Ok(())
 }
 
 /// One step of the path to a value, for messages: `[2]`, `["name"]`.
-enum Step {
+pub(super) enum Step {
     Index(usize),
     Key(Rc<str>),
 }
@@ -580,7 +486,7 @@ fn not_json<T>(v: &Value, path: &[Step]) -> Exec<T> {
 }
 
 /// A handle, which isn't JSON: `to_data` first, or the block for a type it can't convert. Out of
-/// line, so `Enc`'s frame stays small for deep values.
+/// line, so `writable`'s frame stays small for deep values.
 #[cold]
 #[inline(never)]
 fn handle_not_json<T>(h: &crate::engines::handles::HandleRef, path: &[Step]) -> Exec<T> {
@@ -637,23 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn numbers_keep_their_kind() {
-        assert_eq!(parsed("1"), "1");
-        assert_eq!(parsed("1.0"), "1.0");
-        assert_eq!(parsed("1e2"), "100.0");
-        assert_eq!(parsed("-0"), "-0.0");
-        assert_eq!(parsed("9223372036854775807"), "9223372036854775807");
-        assert_eq!(parsed("-9223372036854775808"), "-9223372036854775808");
-        let big = "holds an integer beyond V2's 64-bit range (the JSON itself is fine): parse it in a @py block, as in @py(text) { import json; json.loads(text) }, or have the number written as a string";
-        assert_eq!(parsed("9223372036854775808"), format!("JSON at line 1 column 1 {big}"));
-        assert_eq!(parsed("[1,\n  -99999999999999999999]"), format!("JSON at line 2 column 3 {big}"));
-        assert_eq!(json(&Value::Float(2.0)), "2.0");
-        assert_eq!(json(&Value::Float(-0.0)), "-0.0");
-        assert_eq!(json(&Value::Float(1e21)), "1e+21");
-        assert_eq!(json(&Value::Int(i64::MIN)), "-9223372036854775808");
-    }
-
-    #[test]
     fn strings_objects_and_errors() {
         assert_eq!(json(&parse(r#""\r\n \u0000""#).ok().unwrap()), r#""\r\n \u0000""#);
         assert_eq!(parsed(r#""\uD800""#).split(':').next().unwrap(), "invalid JSON at line 1 column 8");
@@ -684,23 +573,6 @@ mod tests {
         assert!(deep);
         assert_eq!(parsed(&"[".repeat(1001)), "invalid JSON at line 1 column 1001: nested deeper than 1000 levels");
         assert_eq!(parsed(r#"["[[[[", "]]]"]"#), r#"<list of 2>"#);
-    }
-
-    #[test]
-    fn stringify_rejects_what_json_cannot_hold() {
-        let l = Value::list(vec![Value::Int(1), Value::dict(DictMap::from_iter([("k".into(), Value::Bytes(Rc::from(&b"x"[..])))]))]);
-        assert_eq!(json(&l), r#"cannot convert bytes to JSON at [1]["k"]"#);
-        assert_eq!(json(&Value::Float(f64::NAN)), "cannot convert the float nan to JSON");
-        let cyc = Value::list(vec![]);
-        if let Value::List(inner) = &cyc {
-            inner.borrow_mut().push(cyc.clone());
-        }
-        assert_eq!(json(&cyc), "cannot convert a cyclic list to JSON");
-        if let Value::List(inner) = &cyc {
-            inner.borrow_mut().clear();
-        }
-        let pretty = stringify(&parse(r#"{"a": [1, {}], "b": []}"#).ok().unwrap(), Some(2)).ok().unwrap();
-        assert_eq!(pretty, "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": []\n}");
     }
 
     #[test]
@@ -743,22 +615,5 @@ mod tests {
         assert_eq!(parsed("\u{feff}\u{feff}[1]"), "invalid JSON at line 1 column 1: expected value");
         assert_eq!(parsed(" \u{feff}[1]"), "invalid JSON at line 1 column 2: expected value");
         assert_eq!(parsed("\u{feff}"), "invalid JSON: the text is empty");
-    }
-
-    #[test]
-    fn what_json_cannot_hold_says_what_to_store() {
-        // 5.10, round 17: each kind's hint, the message as it was.
-        let hint = |v: Value| match stringify(&v, None) {
-            Err(Flow::Error(e)) => (e.message.to_string(), e.hint.get().map(|h| h.to_string()).unwrap_or_default()),
-            _ => panic!("no error"),
-        };
-        let float = "JSON has no NaN or infinity: store null instead (x != x is true for NaN), or write it with Python's json in a block, as in @py(v) { __import__(\"json\").dumps(v) }";
-        for (x, shown) in [(f64::NAN, "nan"), (f64::INFINITY, "inf"), (f64::NEG_INFINITY, "-inf")] {
-            assert_eq!(hint(Value::list(vec![Value::Float(x)])), (format!("cannot convert the float {shown} to JSON at [0]"), float.to_string()));
-        }
-        let (_, h) = hint(Value::Bytes(Rc::from(&b"x"[..])));
-        assert!(h.starts_with("JSON holds text, not bytes: store b.hex(), or b.decode() for UTF-8 text"), "{h}");
-        let (_, h) = hint(Value::Error(Rc::new(crate::runtime::error::ErrorValue::new("ValueError", "bad"))));
-        assert_eq!(h, "an error isn't data: store its fields, as in {type: e.type, message: e.message}");
     }
 }

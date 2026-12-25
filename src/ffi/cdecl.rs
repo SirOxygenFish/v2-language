@@ -1,15 +1,14 @@
 //! The C declaration parser (INTERNALS 16.3).
 //!
-//! Reads `extern` bodies (a list of prototypes) at parse time, and single definition heads (`;`
-//! optional). Errors carry byte offsets into the text; the caller turns them into `SyntaxError`
-//! spans. The C++ dialect, for `@cpp` definition heads (15.3), adds `std::string`,
-//! `const std::string&`, `[[…]]`, `noexcept` and `extern "C"`. Definition heads of compiled
-//! blocks arrive with roadmap 2.3 (C) and 2.4 (C++).
+//! Reads `extern` bodies (a list of prototypes) at parse time, headers (16.11) and the definition
+//! heads of compiled blocks (15.3). Errors carry byte offsets into the text; the caller turns them
+//! into `SyntaxError` spans. The C++ dialect, for `@cpp` definition heads, adds `std::string`,
+//! `const std::string&`, `[[…]]`, `noexcept` and `extern "C"`.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::types::{CTy, CType, FnTy, Later, Param, Sig, StructDef, CHAR_SIGNED, LONG_SIZE, PTR_SIZE};
+use super::types::{CTy, CType, FnTy, Later, Param, Sig, StructDef};
 
 /// A declaration V2 can't read, at bytes `lo..hi` of the text, with an optional note.
 #[derive(Debug, PartialEq)]
@@ -81,10 +80,8 @@ pub fn parse_with_header(header: &str, body: &str) -> Result<(Vec<Sig>, Vec<Loca
 pub fn parse_rich_head(before: &str, head: &str, dialect: Dialect) -> Result<Sig, String> {
     let cpp = dialect == Dialect::Cpp;
     let mut h = P::with_mode_in(before, Mode::Header, Tables::default(), cpp);
-    h.cpp = cpp;
     h.header_items();
     let mut p = P::with_mode_in(head, Mode::Extern, std::mem::take(&mut h.tables), cpp);
-    p.cpp = cpp;
     p.decls = true;
     p.naming = true;
     p.rich_head().map_err(|e| e.message)
@@ -99,29 +96,16 @@ pub fn builtin_typedef(name: &str) -> bool {
 /// is C's, not V2's.
 pub fn typedef_names(before: &str, dialect: Dialect) -> Vec<Rc<str>> {
     let mut h = P::with_mode_in(before, Mode::Header, Tables::default(), dialect == Dialect::Cpp);
-    h.cpp = dialect == Dialect::Cpp;
     h.header_items();
     h.tables.typedefs.into_keys().collect()
 }
 
-/// One definition head or prototype (`;` optional), for compiled C/C++ functions (15.3).
+/// A compiled C/C++ definition head by itself, for a plain signature (15.3): what needs the body's
+/// types is `parse_rich_head`'s. No parameter keeps its declaration, so the shim is the plain one.
 pub fn parse_definition_head(text: &str, dialect: Dialect) -> Result<Sig, CdeclError> {
-    let mut p = P::new(text, dialect)?;
-    if p.at_end() {
-        return Err(p.err_here("expected a C prototype, like \"int add(int a, int b)\""));
-    }
-    let (sig, _, _) = p.proto()?;
-    if matches!(p.peek(), Some(CT::Punct(','))) {
-        return Err(p.err_here("declare one function per declaration"));
-    }
-    if matches!(p.peek(), Some(CT::Punct(';'))) {
-        p.pos += 1;
-    }
-    if !p.at_end() {
-        p.check_unreadable(p.pos)?;
-        return Err(p.err_here("expected the end of the prototype"));
-    }
-    Ok(sig)
+    let mut p = P::with_mode_in(text, Mode::Head, Tables::default(), dialect == Dialect::Cpp);
+    p.naming = true;
+    p.rich_head()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -276,20 +260,18 @@ enum Base {
     PtrTypedef(CType),
     /// An unknown identifier: valid only before `*`.
     Opaque(String),
-    Struct,
-    Enum,
     /// C++ `std::string` (`&` in `Specs::reference`).
     CppString,
     Unsupported(String),
     /// `extern` and headers (16.8): a typedef's type, or a struct defined here.
     Named(CTy),
-    /// `extern` and headers: `struct tm` or `union u` without fields here: its definition if one
-    /// was read, else opaque.
+    /// `struct tm` or `union u` without fields here: its definition if one was read, else opaque.
     Tag(&'static str, Rc<str>),
 }
 
-/// How a text is read (16.3): a compiled block's definition head, an `extern` body, or the
-/// output of the C preprocessor for `#include` (16.11), where what V2 can't read is skipped.
+/// How a text is read (16.3): a compiled block's definition head by itself, an `extern` body (and
+/// a rich head), or the output of the C preprocessor for `#include` (16.11), where what V2 can't
+/// read is skipped.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Head,
@@ -350,20 +332,16 @@ fn typedef(name: &str) -> Option<Base> {
         "uint16_t" => int(2, false),
         "int32_t" => int(4, true),
         "uint32_t" => int(4, false),
-        "int64_t" => int(8, true),
-        "uint64_t" => int(8, false),
-        "size_t" | "uintptr_t" => int(PTR_SIZE, false),
-        "ssize_t" | "intptr_t" | "ptrdiff_t" => int(PTR_SIZE, true),
+        "int64_t" | "ssize_t" | "intptr_t" | "ptrdiff_t" => int(8, true),
+        "uint64_t" | "size_t" | "uintptr_t" => int(8, false),
         "BOOL" | "INT" | "LONG" | "HRESULT" => int(4, true),
         "DWORD" | "UINT" | "ULONG" => int(4, false),
         "BYTE" | "UCHAR" => int(1, false),
-        "CHAR" => Some(Base::Int { size: 1, signed: CHAR_SIGNED, plain_char: true }),
+        "CHAR" => Some(Base::Int { size: 1, signed: true, plain_char: true }),
         "WORD" | "USHORT" => int(2, false),
         "SHORT" => int(2, true),
-        "LONGLONG" => int(8, true),
-        "ULONGLONG" | "DWORD64" => int(8, false),
-        "SIZE_T" | "WPARAM" | "UINT_PTR" | "ULONG_PTR" | "DWORD_PTR" => int(PTR_SIZE, false),
-        "LPARAM" | "LRESULT" | "INT_PTR" | "LONG_PTR" => int(PTR_SIZE, true),
+        "LONGLONG" | "LPARAM" | "LRESULT" | "INT_PTR" | "LONG_PTR" => int(8, true),
+        "ULONGLONG" | "DWORD64" | "SIZE_T" | "WPARAM" | "UINT_PTR" | "ULONG_PTR" | "DWORD_PTR" => int(8, false),
         "HANDLE" | "HWND" | "HMODULE" | "HINSTANCE" | "LPVOID" | "LPCVOID" | "LPWSTR" | "LPCWSTR" | "LPSTR" => {
             Some(Base::PtrTypedef(CType::Ptr))
         }
@@ -407,7 +385,7 @@ struct P<'a> {
     packs: Vec<Pack>,
     /// Reading a typedef or a compiled head: V2's own typedef names are names it can give.
     naming: bool,
-    /// A compiled head's parameters keep their declarations (`Param.decl`).
+    /// A rich head's parameters keep their declarations (`Param.decl`).
     decls: bool,
 }
 
@@ -434,17 +412,13 @@ fn keyword_type(w: &str) -> bool {
 }
 
 impl<'a> P<'a> {
-    fn new(src: &'a str, dialect: Dialect) -> Result<P<'a>, CdeclError> {
-        Ok(P { src, toks: tokenize(src), pos: 0, cpp: dialect == Dialect::Cpp, mode: Mode::Head, tables: Tables::default(), packs: Vec::new(), naming: true, decls: false })
-    }
-
     /// An `extern` body or a header: preprocessor lines (a header's line markers) dropped, but
     /// what `#pragma pack` lines set kept.
     fn with_mode(src: &'a str, mode: Mode, tables: Tables) -> P<'a> {
         P::with_mode_in(src, mode, tables, false)
     }
 
-    /// `with_mode`, the text tokenized as C++ (raw strings) when `cpp`.
+    /// `with_mode`, in the C++ dialect when `cpp`.
     fn with_mode_in(src: &'a str, mode: Mode, tables: Tables, cpp: bool) -> P<'a> {
         let mut toks = Vec::new();
         let mut packs = Vec::new();
@@ -468,7 +442,7 @@ impl<'a> P<'a> {
             }
             packs.push((toks.len(), now));
         }
-        P { src, toks, pos: 0, cpp: false, mode, tables, packs, naming: false, decls: false }
+        P { src, toks, pos: 0, cpp, mode, tables, packs, naming: false, decls: false }
     }
 
     /// A compiled definition head (15.3): `specs declarator` and nothing after but attributes and
@@ -494,12 +468,12 @@ impl<'a> P<'a> {
         }
         let string = self.cpp && matches!(specs.base, Base::CppString) && f.ret == base;
         let (ret, ret_c) = if string {
-            (CType::OwnedStr, CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: CHAR_SIGNED, plain_char: true }), konst: false })
+            (CType::OwnedStr, CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: true, plain_char: true }), konst: false })
         } else {
             (value_type(&f.ret, true).map_err(|m| CdeclError::new(format!("the result: {}", self.refused_why(&f.ret, m)), specs.lo, specs.hi))?, settle(f.ret.clone()))
         };
         for (i, p) in f.params.iter().enumerate() {
-            if matches!(p.ty, CType::Ptr | CType::Struct) && p.decl.is_none() {
+            if self.decls && matches!(p.ty, CType::Ptr | CType::Struct) && p.decl.is_none() {
                 return Err(CdeclError::new(format!("name parameter {} to export it", i + 1), lo, hi));
             }
         }
@@ -607,31 +581,9 @@ impl<'a> P<'a> {
 
     /// Reject constructs that can never be read, wherever they appear.
     fn check_unreadable(&self, i: usize) -> Result<(), CdeclError> {
-        if self.mode != Mode::Head {
-            return match self.toks[i].kind {
-                CT::Ident("typedef") | CT::Punct('{') | CT::Punct('&') | CT::ColonColon | CT::Preproc => Err(self.err_tok(i, "cannot read this declaration")),
-                _ => Ok(()),
-            };
-        }
         match self.toks[i].kind {
-            CT::Preproc => Err(self.err_tok(i, "#include/#define are not supported in extern — copy the prototypes")),
-            CT::Ident("typedef") => Err(self.err_tok(i, "typedef is not supported in extern — use the underlying type")),
-            CT::Punct('{') => Err(self.err_tok(i, "structs are not supported in extern — wrap the function in a @c block")),
-            CT::Punct('&') | CT::ColonColon => Err(self.err_tok(i, "cannot read this declaration")),
+            CT::Ident("typedef") | CT::Punct('{') | CT::Punct('&') | CT::ColonColon | CT::Preproc => Err(self.err_tok(i, "cannot read this declaration")),
             _ => Ok(()),
-        }
-    }
-
-    /// At a `(` where a name belongs: `(*f)(…)` and `(WINAPI *f)(…)` are function pointers.
-    fn paren_declarator(&self) -> CdeclError {
-        let mut k = self.pos + 1;
-        while matches!(self.kind_at(k), Some(CT::Ident(w)) if CALLCONV.contains(&w)) {
-            k += 1;
-        }
-        if matches!(self.kind_at(k), Some(CT::Punct('*'))) {
-            self.err_here("function pointers (callbacks) are not supported")
-        } else {
-            self.err_here("cannot read this declaration")
         }
     }
 
@@ -711,48 +663,6 @@ impl<'a> P<'a> {
             .iter()
             .take_while(|t| t.kind != CT::Punct(';'))
             .any(|t| t.kind == CT::Punct('('))
-    }
-
-    /// `specs declarator` → (signature, byte range of the function's name).
-    fn proto(&mut self) -> Result<(Sig, usize, usize), CdeclError> {
-        let specs = self.specs()?;
-        let stars = self.stars();
-        while matches!(self.peek(), Some(CT::Ident(w)) if CALLCONV.contains(&w)) {
-            self.pos += 1;
-        }
-        if matches!(self.peek(), Some(CT::Punct('('))) {
-            return Err(self.paren_declarator());
-        }
-        let name_i = self.pos;
-        let name = match self.peek() {
-            Some(CT::Ident(n)) if C_KEYWORDS.contains(&n) => return Err(self.err_here("cannot read this declaration")),
-            Some(CT::Ident(n)) => n,
-            // `struct tm;`, `int;`: no function here.
-            Some(CT::Punct(';')) | None => return Err(CdeclError::new("only functions can be declared in extern", specs.lo, specs.hi)),
-            Some(_) => {
-                self.check_unreadable(self.pos)?;
-                return Err(self.err_here("cannot read this declaration"));
-            }
-        };
-        self.pos += 1;
-        match self.peek() {
-            Some(CT::Punct('(')) => {}
-            Some(CT::ColonColon) => return Err(self.err_here("cannot read this declaration")),
-            // `int SQLITE_STDCALL f(void)`: a macro between the type and the name.
-            Some(CT::Ident(_)) if self.paren_before_semicolon() => {
-                return Err(self.err_tok(name_i, format!("unknown type '{name}' — remove macros from copied declarations")))
-            }
-            _ => return Err(self.err_tok(name_i, "only functions can be declared in extern")),
-        }
-        self.pos += 1;
-        let params = self.params()?;
-        if self.cpp {
-            self.cpp_trailer()?;
-        }
-        let ret = resolve(&specs, stars, true).map_err(|m| CdeclError::new(m, specs.lo, specs.hi))?;
-        let n = self.toks[name_i];
-        let sig = Sig { name: name.into(), ret, ret_spelling: spelling(&specs, stars).into(), params, ret_c: CTy::from_ctype(ret), variadic: false, link: None, ret_slice: false };
-        Ok((sig, n.lo, n.hi))
     }
 
     /// Qualifiers, ignored words and exactly one base type.
@@ -843,7 +753,7 @@ impl<'a> P<'a> {
                     "bool" | "_Bool" => Base::Bool,
                     "float" => Base::F32,
                     "double" => Base::F64,
-                    "struct" | "union" | "enum" if self.mode != Mode::Head => {
+                    "struct" | "union" | "enum" => {
                         let kind: &'static str = match w {
                             "struct" => "struct",
                             "union" => "union",
@@ -859,9 +769,11 @@ impl<'a> P<'a> {
                         };
                         spelled.push(w);
                         let hi = self.toks[self.pos.saturating_sub(1)].hi;
+                        // A head by itself defines no type: `:` and `{` are refused below.
+                        let defines = self.mode != Mode::Head;
                         // C23's `enum e : unsigned char { … }`: the enum's own integer type.
                         let mut fixed = None;
-                        if kind == "enum" && matches!(self.peek(), Some(CT::Punct(':'))) {
+                        if defines && kind == "enum" && matches!(self.peek(), Some(CT::Punct(':'))) {
                             self.pos += 1;
                             let t = self.enum_type()?;
                             if let Some(tag) = tag {
@@ -869,7 +781,7 @@ impl<'a> P<'a> {
                             }
                             fixed = Some(t);
                         }
-                        if matches!(self.peek(), Some(CT::Punct('{'))) {
+                        if defines && matches!(self.peek(), Some(CT::Punct('{'))) {
                             let ty = if kind == "enum" { self.enum_body(tag, fixed)? } else { self.tag_body(kind, tag)? };
                             spelled.push(tag.unwrap_or("{…}"));
                             span = Some((span.map_or(t.lo, |s| s.0), self.toks[self.pos - 1].hi));
@@ -888,26 +800,11 @@ impl<'a> P<'a> {
                         });
                         continue;
                     }
-                    "struct" | "union" | "enum" => {
-                        self.pos += 1;
-                        let Some(CT::Ident(tag)) = self.peek() else {
-                            return Err(self.err_here("structs are not supported in extern — wrap the function in a @c block"));
-                        };
-                        if matches!(self.peek_at(1), Some(CT::Punct('{'))) {
-                            return Err(self.err_tok(self.pos + 1, "structs are not supported in extern — wrap the function in a @c block"));
-                        }
-                        spelled.push(w);
-                        spelled.push(tag);
-                        span = Some((span.map_or(t.lo, |s| s.0), self.toks[self.pos].hi));
-                        self.pos += 1;
-                        base = Some(if w == "enum" { Base::Enum } else { Base::Struct });
-                        continue;
-                    }
-                    w if self.mode != Mode::Head && self.tables.several.contains(format!("type '{w}'").as_str()) => {
+                    w if self.tables.several.contains(format!("type '{w}'").as_str()) => {
                         return Err(self.err_tok(self.pos, several(&format!("type '{w}'"))));
                     }
                     // A typedef of the text first: a header's own `typedef long LONG;` wins.
-                    w if self.mode != Mode::Head && self.tables.typedefs.contains_key(w) => {
+                    w if self.tables.typedefs.contains_key(w) => {
                         let (t, konst) = self.tables.typedefs[w].clone();
                         is_const |= konst;
                         Base::Named(t)
@@ -915,11 +812,11 @@ impl<'a> P<'a> {
                     w => match typedef(w) {
                         Some(b) => b,
                         // In C++ a struct's or an enum's tag is a type's name too (15.3).
-                        None if self.cpp && self.mode != Mode::Head && ["struct", "enum"].iter().any(|k| self.tables.several.contains(format!("{k} {w}").as_str())) => {
+                        None if self.cpp && ["struct", "enum"].iter().any(|k| self.tables.several.contains(format!("{k} {w}").as_str())) => {
                             return Err(self.err_tok(self.pos, several(&format!("type '{w}'"))));
                         }
-                        None if self.cpp && self.mode != Mode::Head && self.tables.structs.contains_key(w) => Base::Named(CTy::Struct(self.tables.structs[w].clone())),
-                        None if self.cpp && self.mode != Mode::Head && matches!(self.tables.enums.get(w), Some(Some(_))) => Base::Named(self.tables.enums[w].clone().expect("matched")),
+                        None if self.cpp && self.tables.structs.contains_key(w) => Base::Named(CTy::Struct(self.tables.structs[w].clone())),
+                        None if self.cpp && matches!(self.tables.enums.get(w), Some(Some(_))) => Base::Named(self.tables.enums[w].clone().expect("matched")),
                         None if matches!(self.kind_at(self.pos + 1), Some(CT::ColonColon)) => {
                             if self.cpp && w == "std" && matches!(self.kind_at(self.pos + 2), Some(CT::Ident("string"))) {
                                 spelled.push("std::string");
@@ -982,19 +879,6 @@ impl<'a> P<'a> {
         Ok(())
     }
 
-    /// `{ "*" { qual } }` → pointer depth.
-    fn stars(&mut self) -> u32 {
-        let mut n = 0;
-        while matches!(self.peek(), Some(CT::Punct('*'))) {
-            self.pos += 1;
-            n += 1;
-            while matches!(self.peek(), Some(CT::Ident(q)) if QUALS.contains(&q)) {
-                self.pos += 1;
-            }
-        }
-        n
-    }
-
     /// `f(a, b) int a; …` or `f(a) { … }`: an old-style (K&R) definition. Its parameters are
     /// bare names; `f(int, double) {` is a definition with unnamed parameters instead.
     fn knr_list(&self) -> bool {
@@ -1011,78 +895,6 @@ impl<'a> P<'a> {
                         || matches!(self.kind_at(k + 1), Some(CT::Ident(w)) if type_word(w) || w == "register")
                 }
                 _ => return false,
-            }
-        }
-    }
-
-    /// After `(`: `void`, nothing, or a comma-separated list; consumes the `)`.
-    fn params(&mut self) -> Result<Vec<Param>, CdeclError> {
-        if matches!(self.peek(), Some(CT::Punct(')'))) {
-            self.pos += 1;
-            return Ok(Vec::new());
-        }
-        if matches!(self.peek(), Some(CT::Ident("void"))) && matches!(self.peek_at(1), Some(CT::Punct(')'))) {
-            self.pos += 2;
-            return Ok(Vec::new());
-        }
-        if self.knr_list() {
-            return Err(self.err_here("cannot read this declaration"));
-        }
-        let mut params = Vec::new();
-        loop {
-            if matches!(self.peek(), Some(CT::Ellipsis)) {
-                return Err(self.err_here("variadic functions (like printf) are not supported — wrap the call in a @c block"));
-            }
-            let specs = self.specs()?;
-            let mut stars = self.stars();
-            if matches!(self.peek(), Some(CT::Punct('('))) {
-                return Err(self.paren_declarator());
-            }
-            let mut name = None;
-            if let Some(CT::Ident(n)) = self.peek() {
-                name = Some(Rc::<str>::from(n));
-                self.pos += 1;
-            }
-            if matches!(self.peek(), Some(CT::Punct('['))) {
-                // An array parameter decays to a pointer.
-                self.pos += 1;
-                if matches!(self.peek(), Some(CT::Int)) {
-                    self.pos += 1;
-                }
-                if !matches!(self.peek(), Some(CT::Punct(']'))) {
-                    return Err(self.err_here("cannot read this declaration"));
-                }
-                self.pos += 1;
-                stars += 1;
-            }
-            match self.peek() {
-                // `int...` (C++): the same as `int, ...`.
-                Some(CT::Ellipsis) => {
-                    return Err(self.err_here("variadic functions (like printf) are not supported — wrap the call in a @c block"))
-                }
-                // `int cb(int)`: a function parameter is a function pointer.
-                Some(CT::Punct('(')) if name.is_some() => {
-                    return Err(self.err_here("function pointers (callbacks) are not supported"))
-                }
-                _ => {}
-            }
-            let ty = resolve(&specs, stars, false).map_err(|m| CdeclError::new(m, specs.lo, specs.hi))?;
-            // A C++ string parameter can't be null: the shim builds the string (15.3).
-            let non_null = matches!(specs.base, Base::CppString) && stars == 0;
-            let char_buffer = !specs.is_const
-                && ((stars == 1 && matches!(specs.base, Base::Int { size: 1, .. })) || (stars == 0 && specs.spelling.split_whitespace().last() == Some("LPSTR")));
-            params.push(Param { ty, spelling: spelling(&specs, stars).into(), name, non_null, char_buffer, c: CTy::from_ctype(ty), decl: None, slice: false });
-            match self.peek() {
-                Some(CT::Punct(',')) => self.pos += 1,
-                Some(CT::Punct(')')) => {
-                    self.pos += 1;
-                    return Ok(params);
-                }
-                Some(_) => {
-                    self.check_unreadable(self.pos)?;
-                    return Err(self.err_here("expected `,` or `)` in the parameter list"));
-                }
-                None => return Err(self.err_here("expected `)` to close the parameter list")),
             }
         }
     }
@@ -1531,10 +1343,10 @@ impl<'a> P<'a> {
             Base::Int { size, signed, plain_char } => CTy::Int { size: *size, signed: *signed, plain_char: *plain_char },
             Base::F32 => CTy::F32,
             Base::F64 => CTy::F64,
-            Base::PtrTypedef(CType::Str) => CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: CHAR_SIGNED, plain_char: true }), konst: true },
+            Base::PtrTypedef(CType::Str) => CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: true, plain_char: true }), konst: true },
             // `LPSTR` is `char*`; the other pointer typedefs point at what V2 doesn't know.
             Base::PtrTypedef(_) if specs.spelling.split_whitespace().last() == Some("LPSTR") => {
-                CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: CHAR_SIGNED, plain_char: true }), konst: false }
+                CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: true, plain_char: true }), konst: false }
             }
             Base::PtrTypedef(_) => CTy::Ptr { to: Rc::new(CTy::Opaque(specs.spelling.clone().into())), konst: false },
             Base::Opaque(n) | Base::Unsupported(n) => CTy::Opaque(n.as_str().into()),
@@ -1545,10 +1357,12 @@ impl<'a> P<'a> {
                 },
                 t => t.clone(),
             },
-            // An enum never defined here is an `int`; one whose values V2 couldn't read, opaque.
+            // An enum never defined here is an `int`; one whose values V2 couldn't read, opaque, as
+            // is every enum of a head by itself: the body may define it.
             Base::Tag("enum", n) => match self.tables.enums.get(n) {
                 Some(Some(t)) => t.clone(),
                 Some(None) => CTy::Opaque(format!("enum {n}").into()),
+                None if self.mode == Mode::Head => CTy::Opaque(format!("enum {n}").into()),
                 None => CTy::Int { size: 4, signed: true, plain_char: false },
             },
             Base::Tag("struct", n) => match self.tables.structs.get(n) {
@@ -1560,15 +1374,15 @@ impl<'a> P<'a> {
                 }
             },
             Base::Tag(kind, n) => CTy::Opaque(format!("{kind} {n}").into()),
-            Base::Struct | Base::Enum | Base::CppString => CTy::Opaque(specs.spelling.clone().into()),
+            Base::CppString => CTy::Opaque(specs.spelling.clone().into()),
         }
     }
 
     /// `__attribute__((…))`, `__declspec(…)`, C++'s `[[…]]` and qualifiers after a declarator, and
-    /// an `__asm__("name")` label: the symbol's name (16.11).
+    /// an `__asm__("name")` label: the symbol's name (16.11). A head by itself has none of them.
     fn after_declarator(&mut self) -> Result<Option<Rc<str>>, CdeclError> {
         let mut link = None;
-        loop {
+        while self.mode != Mode::Head {
             match self.peek() {
                 Some(CT::Ident("__attribute__" | "__attribute" | "__declspec")) => {
                     self.pos += 1;
@@ -1589,9 +1403,10 @@ impl<'a> P<'a> {
                 }
                 Some(CT::Ident(w)) if QUALS.contains(&w) || IGNORED.contains(&w) => self.pos += 1,
                 _ if self.cpp_attribute_at(self.pos) => self.skip_attribute()?,
-                _ => return Ok(link),
+                _ => break,
             }
         }
+        Ok(link)
     }
 
     /// At a `(` where a declarator may be: `(*f)(…)`, `(WINAPI *f)(…)`, `(__attribute__((x)) *f)`.
@@ -1614,6 +1429,9 @@ impl<'a> P<'a> {
     /// `(params)` and `[N]`. The name, with its bytes, is `None` in an abstract one (`int*`,
     /// `void (*)(void*)`). `konst`: the base is `const`, so its first pointer points at `const`.
     fn declarator(&mut self, base: CTy, konst: bool) -> Result<Declared, CdeclError> {
+        // A head by itself: only qualifiers after a `*`, no parentheses, and any word is a name (the
+        // compiler says which can't be).
+        let plain = self.mode == Mode::Head;
         let mut t = base;
         let mut pointee_const = konst;
         while matches!(self.peek(), Some(CT::Punct('*'))) {
@@ -1626,8 +1444,8 @@ impl<'a> P<'a> {
                         pointee_const = true;
                         self.pos += 1;
                     }
-                    Some(CT::Ident(w)) if QUALS.contains(&w) || CALLCONV.contains(&w) || IGNORED.contains(&w) => self.pos += 1,
-                    Some(CT::Ident("__attribute__" | "__declspec")) => {
+                    Some(CT::Ident(w)) if QUALS.contains(&w) || !plain && (CALLCONV.contains(&w) || IGNORED.contains(&w)) => self.pos += 1,
+                    Some(CT::Ident("__attribute__" | "__declspec")) if !plain => {
                         self.pos += 1;
                         self.attribute()?;
                     }
@@ -1635,10 +1453,10 @@ impl<'a> P<'a> {
                 }
             }
         }
-        while matches!(self.peek(), Some(CT::Ident(w)) if CALLCONV.contains(&w)) {
+        while matches!(self.peek(), Some(CT::Ident(w)) if CALLCONV.contains(&w)) && (!plain || matches!(self.peek_at(1), Some(CT::Ident(_)))) {
             self.pos += 1;
         }
-        if matches!(self.peek(), Some(CT::Punct('('))) && self.nested_declarator() {
+        if !plain && matches!(self.peek(), Some(CT::Punct('('))) && self.nested_declarator() {
             let open = self.pos;
             self.skip_parens()?;
             let close = self.pos - 1;
@@ -1657,8 +1475,8 @@ impl<'a> P<'a> {
             return Ok((name, ty));
         }
         let name = match self.peek() {
-            Some(CT::Ident(n)) if C_KEYWORDS.contains(&n) || n == "typedef" => return Err(self.err_here("cannot read this declaration")),
-            Some(CT::Ident(n)) if !matches!(n, "__attribute__" | "__attribute" | "__asm__" | "__asm" | "asm" | "__declspec") && !(if self.naming { keyword_type(n) } else { type_word(n) }) => {
+            Some(CT::Ident(n)) if !plain && C_KEYWORDS.contains(&n) => return Err(self.err_here("cannot read this declaration")),
+            Some(CT::Ident(n)) if plain || !matches!(n, "__attribute__" | "__attribute" | "__asm__" | "__asm" | "asm" | "__declspec") && !(if self.naming { keyword_type(n) } else { type_word(n) }) => {
                 let tok = self.toks[self.pos];
                 self.pos += 1;
                 Some((Rc::<str>::from(n), tok.lo, tok.hi))
@@ -1683,10 +1501,11 @@ impl<'a> P<'a> {
                     self.pos += 1;
                     let n = match self.peek() {
                         Some(CT::Punct(']')) => 0,
+                        // A head by itself takes any number: its arrays are pointers.
                         Some(CT::Int) => {
                             let t = self.toks[self.pos];
                             self.pos += 1;
-                            int_literal(&self.src[t.lo..t.hi]).ok_or_else(|| CdeclError::new("an array's size must be a number", t.lo, t.hi))?
+                            int_literal(&self.src[t.lo..t.hi]).or((self.mode == Mode::Head).then_some(0)).ok_or_else(|| CdeclError::new("an array's size must be a number", t.lo, t.hi))?
                         }
                         _ => return Err(self.err_here("an array's size must be a number")),
                     };
@@ -1709,8 +1528,8 @@ impl<'a> P<'a> {
         Ok(t)
     }
 
-    /// After `(` in an `extern` body or a header: the parameters and whether `...` ends them;
-    /// consumes the `)`. A function parameter is a function pointer, an array one a pointer.
+    /// After `(`: the parameters and whether `...` ends them; consumes the `)`. A function
+    /// parameter is a function pointer, an array one a pointer.
     fn ext_params(&mut self) -> Result<(Vec<Param>, bool), CdeclError> {
         if matches!(self.peek(), Some(CT::Punct(')'))) {
             self.pos += 1;
@@ -1749,7 +1568,7 @@ impl<'a> P<'a> {
             }
             // C++'s `std::string` and `const std::string&` in a compiled head: 15.3's table.
             if self.cpp && matches!(specs.base, Base::CppString) && ty == base {
-                let c = CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: CHAR_SIGNED, plain_char: true }), konst: true };
+                let c = CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: true, plain_char: true }), konst: true };
                 params.push(Param { ty: CType::Str, spelling: specs.spelling.clone().into(), name: name.map(|(n, ..)| n), non_null: true, char_buffer: false, c, decl, slice: false });
                 match self.peek() {
                     Some(CT::Punct(',')) => self.pos += 1,
@@ -2006,7 +1825,8 @@ fn int_literal(text: &str) -> Option<usize> {
     t.parse().ok()
 }
 
-/// `char`, `unsigned short int`, `long long`, … (any C-valid mix).
+/// `char`, `unsigned short int`, `long long`, … (any C-valid mix). Plain `char` is signed, `long`
+/// 8 bytes (16.4).
 fn int_base(words: &[&str]) -> Option<Base> {
     let count = |w: &str| words.iter().filter(|x| **x == w).count();
     let (signed, unsigned, char, short, int, long) =
@@ -2018,56 +1838,19 @@ fn int_base(words: &[&str]) -> Option<Base> {
         if short + int + long > 0 {
             return None;
         }
-        let plain = signed + unsigned == 0;
-        let s = if plain { CHAR_SIGNED } else { signed == 1 };
-        return Some(Base::Int { size: 1, signed: s, plain_char: plain });
+        return Some(Base::Int { size: 1, signed: unsigned == 0, plain_char: signed + unsigned == 0 });
     }
     if short == 1 && long > 0 {
         return None;
     }
     let size = if short == 1 {
         2
-    } else if long == 2 {
+    } else if long > 0 {
         8
-    } else if long == 1 {
-        LONG_SIZE
     } else {
         4
     };
     Some(Base::Int { size, signed: unsigned == 0, plain_char: false })
-}
-
-/// The `CType` of a base type plus pointer depth (16.4).
-fn resolve(specs: &Specs, stars: u32, is_return: bool) -> Result<CType, String> {
-    if stars > 0 {
-        let is_const_char = matches!(specs.base, Base::Int { plain_char: true, .. }) && specs.is_const && stars == 1;
-        return Ok(match specs.base {
-            Base::PtrTypedef(_) => CType::Ptr,
-            _ if is_const_char => CType::Str,
-            _ => CType::Ptr,
-        });
-    }
-    Ok(match &specs.base {
-        Base::Void if is_return => CType::Void,
-        Base::Void => return Err("`void` is only valid as the whole parameter list: f(void)".into()),
-        Base::Bool => CType::Bool,
-        Base::Int { size, signed, .. } => CType::Int { size: *size, signed: *signed },
-        Base::F32 => CType::F32,
-        Base::F64 => CType::F64,
-        Base::PtrTypedef(t) => *t,
-        Base::Opaque(n) => return Err(format!("unknown type '{n}' — remove macros from copied declarations")),
-        Base::Struct => return Err("structs are not supported in extern — wrap the function in a @c block".into()),
-        Base::Enum => return Err("enum types are not supported by value — declare it as int".into()),
-        Base::CppString if is_return => CType::OwnedStr,
-        Base::CppString => CType::Str,
-        Base::Unsupported(n) => return Err(format!("type '{n}' is not supported")),
-        Base::Named(_) | Base::Tag(..) => return Err("cannot read this declaration".into()),
-    })
-}
-
-/// The type as written (`const char*`), without ignored words and calling conventions.
-fn spelling(specs: &Specs, stars: u32) -> String {
-    format!("{}{}", specs.spelling, "*".repeat(stars as usize))
 }
 
 #[cfg(test)]
@@ -2121,7 +1904,7 @@ mod tests {
         // glibc's `__extension__ typedef`, and a header's typedef of a name V2 also knows.
         let (h, _) = parse_with_header("__extension__ typedef struct { long long quot; long long rem; } lldiv_t; lldiv_t lldiv(long long a, long long b); typedef long LONG; LONG big(void);", "").unwrap();
         assert_eq!(names(&h), ["lldiv", "big"]);
-        assert_eq!(h[1].ret_c, int(LONG_SIZE, true));
+        assert_eq!(h[1].ret_c, int(8, true));
         assert_eq!(err("unsigned size_t f(void);"), "cannot read the type 'unsigned size_t'", "only a typedef names V2's own typedef names again");
         // A later declaration's `__asm__` label names the symbol, and the body's own declaration keeps it.
         let decl = "long strtol(const char* s, char** e, int b)";
@@ -2164,7 +1947,7 @@ mod tests {
         assert_eq!(one("char* strdup(const char* s);").ret, CType::Ptr, "non-const char* is opaque");
         assert_eq!(one("int f(FILE* f);").params[0].ty, CType::Ptr);
         assert_eq!(one("int f(struct sockaddr* a);").params[0].ty, CType::Ptr);
-        assert_eq!(one("long f(void);").ret, CType::Int { size: LONG_SIZE, signed: true });
+        assert_eq!(one("long f(void);").ret, CType::Int { size: 8, signed: true });
         assert_eq!(one("unsigned char f(void);").ret, CType::Int { size: 1, signed: false });
         assert_eq!(one("int f(int a[]);").params[0].ty, CType::Ptr);
         let m = one("int WINAPI MessageBoxA(HWND hWnd, LPCSTR text, LPCSTR caption, UINT type);");
@@ -2202,8 +1985,13 @@ mod tests {
     #[test]
     fn single_heads() {
         assert_eq!(parse_definition_head("int mul(int a, int b)", Dialect::C).unwrap().params.len(), 2);
-        assert!(parse_definition_head("int mul(int a, int b);", Dialect::C).is_ok());
-        assert_eq!(parse_definition_head("int mul(int a) extra", Dialect::C).unwrap_err().message, "expected the end of the prototype");
+        assert_eq!(parse_definition_head("int mul(int a) extra", Dialect::C).unwrap_err().message, "its signature cannot be read");
+        // Any word is a name and any number a size; what is left to the rich head is refused.
+        let s = parse_definition_head("char* bool(const char default[0b11], int for)", Dialect::C).unwrap();
+        assert_eq!((&*s.name, s.params[0].ty, s.params[0].name.as_deref(), s.params[1].name.as_deref()), ("bool", CType::Str, Some("default"), Some("for")));
+        for t in ["int f(enum e x)", "int f(struct s x)", "int f(int (*g)(int))", "int f(struct s { int a; } x)", "int f(int x __attribute__((unused)))"] {
+            assert!(parse_definition_head(t, Dialect::C).is_err(), "{t}");
+        }
     }
 
     #[test]
@@ -2251,9 +2039,9 @@ mod tests {
         assert_eq!(parse_extern("int a(void); double b(double);").unwrap().sigs.iter().map(|(_, lo, hi)| (*lo, *hi)).collect::<Vec<_>>(), vec![(4, 5), (20, 21)]);
         // Empty heads.
         for p in ["", "   ", "/* x */", "// c"] {
-            assert_eq!(parse_definition_head(p, Dialect::C).unwrap_err().message, "expected a C prototype, like \"int add(int a, int b)\"", "{p:?}");
+            assert_eq!(parse_definition_head(p, Dialect::C).unwrap_err().message, "expected a type", "{p:?}");
         }
-        assert_eq!(parse_definition_head("int f(int a) { return a; }", Dialect::C).unwrap_err().message, "structs are not supported in extern — wrap the function in a @c block");
+        assert_eq!(parse_definition_head("int f(int a) { return a; }", Dialect::C).unwrap_err().message, "its signature cannot be read");
     }
 
     #[test]
@@ -2299,7 +2087,7 @@ mod tests {
         assert!(cpp("extern \"C\" int f(int a)").is_ok());
         assert_eq!(cpp("void f(std::string& s)").unwrap_err().message, "cannot read this declaration");
         assert_eq!(cpp("int f(int& x)").unwrap_err().message, "cannot read this declaration");
-        assert_eq!(cpp("int A::f(void)").unwrap_err().message, "cannot read this declaration");
+        assert_eq!(cpp("int A::f(void)").unwrap_err().message, "its signature cannot be read");
         // The C dialect has none of these.
         assert_eq!(parse_definition_head("std::string f(void)", Dialect::C).unwrap_err().message, "cannot read this declaration");
     }
@@ -2311,8 +2099,8 @@ mod tests {
             let e = cpp(t);
             (e.message, t[e.lo..e.hi].to_string())
         };
-        // Definition heads use the 16.3 comma row too.
-        assert_eq!(parse_definition_head("int a(void), b(void)", Dialect::C).unwrap_err().message, "declare one function per declaration");
+        // One function per head.
+        assert_eq!(parse_definition_head("int a(void), b(void)", Dialect::C).unwrap_err().message, "its signature cannot be read");
         // A C++ trailer or an attribute after `)` is not a K&R declaration list.
         assert_eq!(cpp("int f(Foo) noexcept").message, "unknown type 'Foo' — remove macros from copied declarations");
         assert_eq!(err("int f(x) __attribute__((pure));"), "unknown type 'x' — remove macros from copied declarations");
@@ -2330,9 +2118,9 @@ mod tests {
         assert_eq!(err("unsigned size_t f(void);"), "cannot read the type 'unsigned size_t'");
         assert_eq!(err("int return(int x);"), "cannot read this declaration");
         assert_eq!(cpp("std::string int f(void)").message, "cannot read the type 'std::string int'");
-        // `int...` and function-typed parameters get their own rows.
-        assert_eq!(cpp("int f(int...)").message, "variadic functions (like printf) are not supported — wrap the call in a @c block");
-        assert_eq!(cpp("int f(const char* fmt...)").message, "variadic functions (like printf) are not supported — wrap the call in a @c block");
+        // `int...` is C++'s `int, ...`.
+        assert_eq!(cpp("int f(int...)").message, "expected `,` or `)` in the parameter list");
+        assert_eq!(cpp("int f(const char* fmt...)").message, "expected `,` or `)` in the parameter list");
         // A function-typed parameter is a function pointer.
         let q = one("void qsort(void* b, size_t n, size_t s, int compar(const void*, const void*));");
         assert!(matches!(&q.params[3].c, CTy::Ptr { to, .. } if matches!(**to, CTy::Func(_))));

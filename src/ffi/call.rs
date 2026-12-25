@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use libffi::middle::{arg, Arg, Cif, CodePtr, Ret, Type};
 
 use super::lib::LoadedLib;
-use super::mem::{knowable, Keep, WriteBack};
+use super::mem::{c_string, int_range, knowable, Keep};
 use super::types::{CTy, CType, Param, Sig};
 use crate::engines::handles::HandleRef;
-use crate::runtime::error::{fail, Exec};
+use crate::runtime::error::{fail, Exec, Flow};
 use crate::runtime::value::Value;
 
 /// A native function: an `extern` declaration bound to its symbol (16.1), or a compiled block's
@@ -59,7 +59,7 @@ pub struct Origin {
 
 impl std::fmt::Debug for NativeFn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<native {} in {:?}>", self.sig.name, self.lib)
+        write!(f, "<native {}>", self.sig.name)
     }
 }
 
@@ -198,7 +198,6 @@ pub fn flush_due() -> bool {
 /// `_IO_write_ptr`, at 32 and 40: its public layout). A library's own stream (Rust's `stdout()`)
 /// isn't C's.
 fn note_c_stdout_end() {
-    #[cfg(target_env = "gnu")]
     // SAFETY: C's stdout is a live FILE; the two pointers bound what it holds.
     unsafe {
         extern "C" {
@@ -240,14 +239,9 @@ fn flush_c_runtime() -> std::io::Result<()> {
 /// One converted argument, kept until the call returns (16.5).
 #[derive(Clone, Copy)]
 enum Slot {
-    I8(i8),
-    U8(u8),
-    I16(i16),
-    U16(u16),
-    I32(i32),
-    U32(u32),
+    /// An integer that fits its type, or a bool: libffi reads as many low bytes as the type has, a
+    /// shim all eight.
     I64(i64),
-    U64(u64),
     F32(f32),
     F64(f64),
     Ptr(*const c_void),
@@ -260,14 +254,7 @@ impl Slot {
         match self {
             // SAFETY: the struct's memory lives in the call's `Keep` until the call returns.
             Slot::Mem(p) => arg(unsafe { &**p }),
-            Slot::I8(x) => arg(x),
-            Slot::U8(x) => arg(x),
-            Slot::I16(x) => arg(x),
-            Slot::U16(x) => arg(x),
-            Slot::I32(x) => arg(x),
-            Slot::U32(x) => arg(x),
             Slot::I64(x) => arg(x),
-            Slot::U64(x) => arg(x),
             Slot::F32(x) => arg(x),
             Slot::F64(x) => arg(x),
             Slot::Ptr(x) => arg(x),
@@ -275,32 +262,22 @@ impl Slot {
     }
 }
 
-fn ffi_type(t: CType) -> Type {
-    match t {
-        CType::Void => Type::void(),
-        CType::Bool => Type::u8(),
-        CType::Int { size: 1, signed: true } => Type::i8(),
-        CType::Int { size: 1, signed: false } => Type::u8(),
-        CType::Int { size: 2, signed: true } => Type::i16(),
-        CType::Int { size: 2, signed: false } => Type::u16(),
-        CType::Int { size: 4, signed: true } => Type::i32(),
-        CType::Int { size: 4, signed: false } => Type::u32(),
-        CType::Int { signed: true, .. } => Type::i64(),
-        CType::Int { signed: false, .. } => Type::u64(),
-        CType::F32 => Type::f32(),
-        CType::F64 => Type::f64(),
-        CType::Str | CType::OwnedStr | CType::Ptr => Type::pointer(),
-        CType::Struct => unreachable!("a struct's type comes from its layout: ffi_type_c"),
-    }
-}
-
-/// The libffi type of a whole C type (16.8): a struct's fields in order, an array field as that
-/// many items.
+/// The libffi type of a C type (16.8): a struct's fields in order, an array field as that many
+/// items.
 pub(crate) fn ffi_type_c(c: &CTy) -> Type {
     match c.get() {
         CTy::Void => Type::void(),
         CTy::Bool => Type::u8(),
-        CTy::Int { size, signed, .. } => ffi_type(CType::Int { size: *size, signed: *signed }),
+        CTy::Int { size, signed, .. } => match (size, signed) {
+            (1, true) => Type::i8(),
+            (1, false) => Type::u8(),
+            (2, true) => Type::i16(),
+            (2, false) => Type::u16(),
+            (4, true) => Type::i32(),
+            (4, false) => Type::u32(),
+            (_, true) => Type::i64(),
+            (_, false) => Type::u64(),
+        },
         CTy::F32 => Type::f32(),
         CTy::F64 => Type::f64(),
         CTy::Struct(def) => Type::structure(
@@ -336,16 +313,6 @@ fn rich_result(sig: &Sig) -> bool {
     }
 }
 
-/// The range of an integer type, for messages and checks.
-fn int_range(size: u8, signed: bool) -> (i128, i128) {
-    let bits = 8 * u32::from(size);
-    if signed {
-        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
-    } else {
-        (0, (1i128 << bits) - 1)
-    }
-}
-
 /// V2 → C for one parameter, or the reason it doesn't fit (16.5).
 fn convert(p: &Param, v: &Value, strings: &mut Vec<CString>) -> Result<Slot, String> {
     match p.ty {
@@ -355,16 +322,7 @@ fn convert(p: &Param, v: &Value, strings: &mut Vec<CString>) -> Result<Slot, Str
             if i128::from(n) < lo || i128::from(n) > hi {
                 return Err(format!("{n} does not fit in {} ({lo}..{hi})", p.spelling));
             }
-            Ok(match (size, signed) {
-                (1, true) => Slot::I8(n as i8),
-                (1, false) => Slot::U8(n as u8),
-                (2, true) => Slot::I16(n as i16),
-                (2, false) => Slot::U16(n as u16),
-                (4, true) => Slot::I32(n as i32),
-                (4, false) => Slot::U32(n as u32),
-                (_, true) => Slot::I64(n),
-                (_, false) => Slot::U64(n as u64),
-            })
+            Ok(Slot::I64(n))
         }
         CType::F32 | CType::F64 => {
             let x = match *v {
@@ -382,20 +340,11 @@ fn convert(p: &Param, v: &Value, strings: &mut Vec<CString>) -> Result<Slot, Str
             Ok(Slot::F32(x as f32))
         }
         CType::Bool => match *v {
-            Value::Bool(b) => Ok(Slot::U8(u8::from(b))),
+            Value::Bool(b) => Ok(Slot::I64(i64::from(b))),
             _ => Err(format!("expected a bool, got {}", v.type_name())),
         },
         CType::Str | CType::OwnedStr => match v {
-            Value::Str(s) => {
-                let text: &str = s;
-                if let Some(at) = text.find('\0') {
-                    return Err(format!("string contains a NUL byte at index {}", text[..at].chars().count()));
-                }
-                let c = CString::new(text).expect("checked for NUL above");
-                let ptr = c.as_ptr().cast::<c_void>();
-                strings.push(c);
-                Ok(Slot::Ptr(ptr))
-            }
+            Value::Str(s) => Ok(Slot::Ptr(c_string(s, strings)?)),
             Value::Null if !p.non_null => Ok(Slot::Ptr(std::ptr::null())),
             Value::Null => Err("null is not a string".into()),
             other => Err(format!("expected a str or null, got {}", other.type_name())),
@@ -425,13 +374,8 @@ fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Sl
         CTy::Ptr { .. } if p.char_buffer && matches!(v, Value::Str(_)) => Err("got str — declare the parameter const char* to pass a string".into()),
         CTy::Ptr { to, konst } => {
             let addr = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
-            let count = match v {
-                Value::List(l) if knowable(to) => Some(l.borrow().len()),
-                Value::Dict(_) if matches!(to.get(), CTy::Struct(_)) => Some(1),
-                _ => None,
-            };
-            if let (Some(count), false, true) = (count, *konst, addr != 0) {
-                keep.writeback.push(WriteBack { ptr: addr as *mut u8, elem: (**to).clone(), target: v.clone(), count, which: which.to_string() });
+            if !*konst && matches!(v, Value::List(_) | Value::Dict(_)) {
+                keep.writeback.push((addr, which.to_string()));
             }
             Ok(Slot::Ptr(addr as *const c_void))
         }
@@ -446,8 +390,8 @@ fn variadic_arg(v: &Value, keep: &mut Keep) -> Result<(Slot, Type), String> {
     Ok(match v {
         Value::Int(n) => (Slot::I64(*n), Type::i64()),
         Value::Float(x) => (Slot::F64(*x), Type::f64()),
-        Value::Bool(b) => (Slot::I32(i32::from(*b)), Type::i32()),
-        Value::Str(s) => (Slot::Ptr(keep.string(s)?), Type::pointer()),
+        Value::Bool(b) => (Slot::I64(i64::from(*b)), Type::i32()),
+        Value::Str(s) => (Slot::Ptr(c_string(s, &mut keep.strings)?), Type::pointer()),
         Value::Null => (Slot::Ptr(std::ptr::null()), Type::pointer()),
         Value::Handle(h) if h.is_native() => (Slot::Ptr(h.id as usize as *const c_void), Type::pointer()),
         other => return Err(format!("expected an int, a float, a bool, a str, null or a native pointer, got {}", other.type_name())),
@@ -459,38 +403,26 @@ fn arity_message(name: &str, n: usize, given: usize) -> String {
     format!("{name}() takes {n} argument{} ({given} given)", if n == 1 { "" } else { "s" })
 }
 
-/// Call `f` with V2 values (16.5-16.7). The caller has flushed the host's stdout and entered
-/// the depth level; errors are placed at the call site by the caller.
 /// A failed native call: the error, and for an error the library's code raised through its slot,
 /// the body line it gave (0: none), for its frame (15.4).
-pub type NativeFail = (crate::runtime::error::Flow, Option<u32>);
+pub type NativeFail = (Flow, Option<u32>);
 
-pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, NativeFail> {
-    call_inner(f, args, named).map_err(|e| match e {
-        Inner::Flow(f) => (f, None),
-        Inner::Slot(f, line) => (f, Some(line)),
-    })
-}
-
-enum Inner {
-    Flow(crate::runtime::error::Flow),
-    Slot(crate::runtime::error::Flow, u32),
-}
-
-impl From<crate::runtime::error::Flow> for Inner {
-    fn from(f: crate::runtime::error::Flow) -> Inner {
-        Inner::Flow(f)
+impl From<Flow> for NativeFail {
+    fn from(f: Flow) -> NativeFail {
+        (f, None)
     }
 }
 
-fn fail_i(kind: &str, message: impl Into<Rc<str>>) -> Result<Value, Inner> {
-    fail(kind, message).map_err(Inner::Flow)
+fn fail_i(kind: &str, message: impl Into<Rc<str>>) -> Result<Value, NativeFail> {
+    Ok(fail(kind, message)?)
 }
 
 /// Arguments a native call keeps on the stack; more go to the heap.
 const STACK: usize = 8;
 
-fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner> {
+/// Call `f` with V2 values (16.5-16.7). The caller has flushed the host's stdout and entered
+/// the depth level; errors are placed at the call site by the caller.
+pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, NativeFail> {
     let sig = &f.sig;
     if named {
         return fail_i("ArityError", format!("{}() takes positional arguments only", sig.name));
@@ -547,14 +479,7 @@ union Word {
 
 fn word(s: &Slot) -> Word {
     match *s {
-        Slot::I8(x) => Word { i: i64::from(x) },
-        Slot::U8(x) => Word { u: u64::from(x) },
-        Slot::I16(x) => Word { i: i64::from(x) },
-        Slot::U16(x) => Word { u: u64::from(x) },
-        Slot::I32(x) => Word { i: i64::from(x) },
-        Slot::U32(x) => Word { u: u64::from(x) },
         Slot::I64(x) => Word { i: x },
-        Slot::U64(x) => Word { u: x },
         Slot::F32(x) => Word { d: f64::from(x) },
         Slot::F64(x) => Word { d: x },
         Slot::Ptr(p) => Word { p },
@@ -566,7 +491,7 @@ fn word(s: &Slot) -> Word {
 type Entry = unsafe extern "C" fn(*const Word, *mut Word, *mut *mut std::ffi::c_char);
 
 /// A compiled export, called directly through its shim's one signature: no libffi (16.7).
-fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot]) -> Result<Value, Inner> {
+fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot]) -> Result<Value, NativeFail> {
     let mut stack = [Word { u: 0 }; STACK];
     let heap: Vec<Word>;
     let words: &[Word] = if slots.len() <= STACK {
@@ -593,7 +518,7 @@ fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot]) -> Result<Value, In
 }
 
 /// The error a compiled export's shim left in its slot (15.4).
-fn error_slot(err: *mut std::ffi::c_char, c: &Compiled) -> Inner {
+fn error_slot(err: *mut std::ffi::c_char, c: &Compiled) -> NativeFail {
     // SAFETY: a NUL-terminated string the library made (15.4), given back to its own free.
     let text = unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned();
     unsafe { (c.free)(err) };
@@ -627,9 +552,9 @@ unsafe fn word_result(ret: Word, c: &Compiled, sig: &Sig) -> Exec<Value> {
 }
 
 /// An `extern` function, through libffi with the `Cif` its declaration gives (16.7).
-fn call_ffi(f: &NativeFn, slots: &[Slot]) -> Result<Value, Inner> {
+fn call_ffi(f: &NativeFn, slots: &[Slot]) -> Result<Value, NativeFail> {
     let sig = &f.sig;
-    let cif = f.cif.get_or_init(|| Cif::new(sig.params.iter().map(|p| ffi_type(p.ty)), ffi_type(sig.ret)));
+    let cif = f.cif.get_or_init(|| Cif::new(sig.params.iter().map(|p| ffi_type_c(&p.c)), ffi_type_c(&sig.ret_c)));
     let unused = 0u8;
     let n = slots.len();
     let mut stack_args: [Arg<'_>; STACK] = std::array::from_fn(|_| arg(&unused));
@@ -665,7 +590,7 @@ fn which_arg(sig: &Sig, i: usize) -> String {
 /// An `extern` function with a struct, a typed pointer, a callback or `...` (16.8-16.10): the
 /// arguments converted with the call's own memory, the call, then C's values copied back into
 /// the lists and dicts passed, before that memory goes.
-fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
+fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, NativeFail> {
     if let Some(c) = &f.compiled {
         return call_compiled_rich(f, c, args);
     }
@@ -716,15 +641,15 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
 
 /// The end of a rich call: its result, once C's values are copied back into the lists and dicts
 /// passed, before the call's memory goes.
-fn finish(keep: Keep, result: Result<Value, String>) -> Result<Value, Inner> {
+fn finish(keep: Keep, result: Result<Value, String>) -> Result<Value, NativeFail> {
     let result = match result {
         Ok(v) => v,
         Err(why) => return fail_i("ConvertError", why),
     };
     let mut done = std::collections::HashSet::new();
-    for w in &keep.writeback {
-        if let Err(why) = super::mem::write_back(w, &keep, &mut done) {
-            return fail_i("ConvertError", format!("{}: after the call, {why}", w.which));
+    for (at, which) in &keep.writeback {
+        if let Err(why) = super::mem::copy_back(*at, &keep, &mut done) {
+            return fail_i("ConvertError", format!("{which}: after the call, {why}"));
         }
     }
     Ok(result)
@@ -745,7 +670,7 @@ fn pointer_result(p: usize, sig: &Sig) -> Value {
 /// own memory (a Rust slice as its two words `{data, len}`), a struct's or a `Vec`'s room in the
 /// result slot, the shim called, its error slot read, then the result, then the lists and dicts
 /// copied back.
-fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Value, Inner> {
+fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Value, NativeFail> {
     let sig = &f.sig;
     let mut keep = Keep::default();
     let mut words = Vec::with_capacity(args.len());
@@ -795,23 +720,14 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
                 let (p, n) = (words.read(), words.add(1).read());
                 let (size, align) = to.size_align().unwrap_or((0, 1));
                 let mut items = Vec::with_capacity(n);
-                let mut bad = None;
-                for i in 0..n {
-                    match super::mem::read((p as *const u8).add(i * size), to) {
-                        Ok(v) => items.push(v),
-                        Err(why) => {
-                            bad = Some(format!("the result of '{}': item {i}: {why}", sig.name));
-                            break;
-                        }
-                    }
-                }
+                let read = (0..n).try_for_each(|i| {
+                    items.push(super::mem::read((p as *const u8).add(i * size), to).map_err(|why| format!("the result of '{}': item {i}: {why}", sig.name))?);
+                    Ok(())
+                });
                 if let (Some(free), true) = (c.free_bytes, n * size > 0) {
                     free(p as *mut u8, n * size, align);
                 }
-                match bad {
-                    Some(why) => Err(why),
-                    None => Ok(Value::list(items)),
-                }
+                read.map(|()| Value::list(items))
             }
             (_, Some(room)) => super::mem::read(room, &sig.ret_c).map_err(|why| format!("the result of '{}': {why}", sig.name)),
             _ => Ok(word_result(ret, c, sig)?),
@@ -828,7 +744,7 @@ fn slice_arg(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Slot,
     let n = l.borrow().len();
     let data = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
     if !konst {
-        keep.writeback.push(WriteBack { ptr: data as *mut u8, elem: (**to).clone(), target: v.clone(), count: n, which: which.to_string() });
+        keep.writeback.push((data, which.to_string()));
     }
     let head = keep.alloc(16).cast::<usize>();
     // SAFETY: two words, just allocated.
@@ -862,18 +778,18 @@ unsafe fn plain_result(cif: &Cif, code: CodePtr, args: &[Arg<'_>], sig: &Sig) ->
 
 /// The error slot's `TYPE "\n" LINE "\n" MESSAGE` as a V2 error (15.4): `V2:Kind` names a V2
 /// kind; anything else is a ForeignError of the block's language, with its body line (0: none).
-fn slot_error(text: &str, lang: &str) -> Inner {
+fn slot_error(text: &str, lang: &str) -> NativeFail {
     let mut parts = text.splitn(3, '\n');
     let ty = parts.next().unwrap_or_default();
     let line = parts.next().and_then(|l| l.parse().ok()).unwrap_or(0);
     let message = parts.next().unwrap_or_default();
     if let Some(kind) = ty.strip_prefix("V2:") {
-        return Inner::Flow(crate::runtime::error::flow(kind, message));
+        return (crate::runtime::error::flow(kind, message), None);
     }
     let mut e = crate::runtime::error::ErrorValue::new("ForeignError", message);
     e.lang = Some(lang.into());
     e.foreign_type = Some(ty.into());
-    Inner::Slot(crate::runtime::error::Flow::Error(Rc::new(e)), line)
+    (Flow::Error(Rc::new(e)), Some(line))
 }
 
 /// An integer result, truncated or sign-extended to its declared size (16.7).

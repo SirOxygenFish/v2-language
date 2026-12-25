@@ -94,7 +94,6 @@ fn main() {
     engines::process::take_interrupts(false);
     // glibc gives each thread that allocates an arena of its own, each holding 64 MiB of address
     // space: under `ulimit -v` they, not the program, would use it up. One arena then.
-    #[cfg(target_env = "gnu")]
     if address_limit().is_some() {
         // SAFETY: a malloc setting, made before any other thread runs.
         unsafe {
