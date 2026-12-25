@@ -1002,9 +1002,9 @@ mod tests {
         // declares a custom language, which needs run, build or adapter (17.1).
         assert!(project("later", "[lang.ruby]\nprogram = [\"ruby\", \"{file}\"]\n[lang.perl]\nrun = [\"perl\", \"{file}\"]\n").is_ok());
         refused("[lang.ruby]\nprogram = [\"ruby\"]\n", "[lang.ruby]: program must contain {file}");
-        // A custom table's keys before 11.6.
-        for old in ["command = [\"perl\", \"{file}\"]", "kind = \"run\"\ncommand = [\"perl\", \"{file}\"]"] {
-            refused(&format!("[lang.perl]\n{old}\n"), "[lang.perl]: a custom language's command is run = \"…\" (with {file}) or adapter = \"…\" now, in place of kind and command");
+        // A custom table's keys before 11.6, seen before the did-you-mean: `r` is one letter from `rs`.
+        for old in ["command = [\"Rscript\", \"{file}\"]", "kind = \"run\"\ncommand = [\"Rscript\", \"{file}\"]"] {
+            refused(&format!("[lang.r]\n{old}\n"), "[lang.r]: a custom language's command is run = \"…\" (with {file}) or adapter = \"…\" now, in place of kind and command");
         }
         refused("[lang.lua]\nrun = [\"lua\", \"{file}\"]\n", "built-in language 'lua' can't take 'run': name its program with program = …");
         // A worker's program names its program: V2 adds the adapter (roadmap 5.8 made lua one, on
