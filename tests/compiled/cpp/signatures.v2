@@ -1,11 +1,14 @@
 // requires: cpp
 // R57 (INTERNALS 22.3), the C++ part: exports are found behind attributes, C++ `[[…]]` among
-// them, and after `noexcept` (15.3).
+// them, and after `noexcept` (15.3); the attributes may also come after a name or the parameters.
 @cpp attrs {
     [[nodiscard]] int thrice(int x) { return 3 * x; }
     __attribute__((noinline)) int twice(int x) noexcept { return 2 * x; }
     extern "C" int plain(int x) { return x + 1; }
-    @export { thrice, twice, plain }
+    int first(int x, int y [[maybe_unused]]) { return x; }
+    int at(const int* xs, int i) [[gnu::pure]] { return xs[i]; }
+    @export { thrice, twice, plain, first, at }
 }
-import { thrice, twice, plain } from attrs
+import { thrice, twice, plain, first, at } from attrs
 print(thrice(5), twice(21), plain(1))
+print(first(4, 5), at([7, 8, 9], 1))

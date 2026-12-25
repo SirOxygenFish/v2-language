@@ -318,6 +318,10 @@ mod tests {
         let s = low("#include <string>\nstruct P { int x; };\nstd::string f(const std::string& s, P* p) { return s; }", Dialect::Cpp).unwrap();
         assert_eq!((s.ret, s.params[0].ty, s.params[0].non_null, s.params[1].ty), (CType::OwnedStr, CType::Str, true, CType::Ptr));
         assert!(low("struct P { int x; };\nint f(const P& p) { return p.x; }", Dialect::Cpp).is_err());
+        // C++'s attributes after a name and after the parameters.
+        let s = low("int f(int* p [[maybe_unused]], int m[2][3] [[maybe_unused]], int n [[maybe_unused]]) [[gnu::pure]] { return n; }", Dialect::Cpp).unwrap();
+        let decls: Vec<_> = s.params.iter().map(|p| p.decl.as_deref().unwrap()).collect();
+        assert_eq!(decls, ["int * @", "int ( * @ ) [ 3 ]", "int @"]);
     }
 
     #[test]

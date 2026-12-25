@@ -521,13 +521,13 @@ impl<'a> P<'a> {
                     k = self.past_attribute(k + 1).unwrap_or(end);
                     continue;
                 }
-                CT::Punct('[') if matches!(self.kind_at(k + 1), Some(CT::Punct('['))) => {
+                _ if self.cpp_attribute_at(k) => {
                     k = group_after(&self.toks[..end], k, '[', ']').unwrap_or(end);
                     continue;
                 }
                 _ if Some(t.lo) == name => {
                     named = true;
-                    match self.kind_at(k + 1).filter(|_| k + 1 < end) {
+                    match self.kind_at(k + 1).filter(|_| k + 1 < end && !self.cpp_attribute_at(k + 1)) {
                         // `T x[N]` decays to `T (*x)`, `T x[][2]` to `T (*x)[2]`.
                         Some(CT::Punct('[')) => {
                             out.push("( * @ )");
@@ -675,6 +675,11 @@ impl<'a> P<'a> {
         end.is_some()
     }
 
+    /// Whether a C++ attribute, `[[…]]`, starts at token `i`.
+    fn cpp_attribute_at(&self, i: usize) -> bool {
+        self.cpp && matches!((self.kind_at(i), self.kind_at(i + 1)), (Some(CT::Punct('[')), Some(CT::Punct('['))))
+    }
+
     /// C++ `[[…]]` at the cursor: skip it.
     fn skip_attribute(&mut self) -> Result<(), CdeclError> {
         let start = self.pos;
@@ -694,7 +699,7 @@ impl<'a> P<'a> {
                         self.skip_parens()?;
                     }
                 }
-                Some(CT::Punct('[')) if matches!(self.peek_at(1), Some(CT::Punct('['))) => self.skip_attribute()?,
+                _ if self.cpp_attribute_at(self.pos) => self.skip_attribute()?,
                 _ => return Ok(()),
             }
         }
@@ -774,7 +779,7 @@ impl<'a> P<'a> {
                         self.pos += 1;
                         break;
                     }
-                    CT::Punct('[') if matches!(self.peek_at(1), Some(CT::Punct('['))) => {
+                    _ if self.cpp_attribute_at(self.pos) => {
                         self.skip_attribute()?;
                         continue;
                     }
@@ -1559,8 +1564,8 @@ impl<'a> P<'a> {
         }
     }
 
-    /// `__attribute__((…))`, `__declspec(…)` and qualifiers after a declarator, and an
-    /// `__asm__("name")` label: the symbol's name (16.11).
+    /// `__attribute__((…))`, `__declspec(…)`, C++'s `[[…]]` and qualifiers after a declarator, and
+    /// an `__asm__("name")` label: the symbol's name (16.11).
     fn after_declarator(&mut self) -> Result<Option<Rc<str>>, CdeclError> {
         let mut link = None;
         loop {
@@ -1583,6 +1588,7 @@ impl<'a> P<'a> {
                     }
                 }
                 Some(CT::Ident(w)) if QUALS.contains(&w) || IGNORED.contains(&w) => self.pos += 1,
+                _ if self.cpp_attribute_at(self.pos) => self.skip_attribute()?,
                 _ => return Ok(link),
             }
         }
@@ -1673,7 +1679,7 @@ impl<'a> P<'a> {
                     let (params, variadic) = self.ext_params()?;
                     found.push(Suffix::Func(params, variadic));
                 }
-                Some(CT::Punct('[')) => {
+                Some(CT::Punct('[')) if !self.cpp_attribute_at(self.pos) => {
                     self.pos += 1;
                     let n = match self.peek() {
                         Some(CT::Punct(']')) => 0,
