@@ -1,32 +1,35 @@
 //! Typed code in built programs (INTERNALS 23.2): C on plain numbers, made at build time from the
 //! syntax tree. A function at a file's top level that only works on ints, floats, bools and null
-//! (arithmetic, comparisons, `if`, `while`, `for` over a range, calls of such functions with
-//! exactly their positional arguments; also `throw`, `assert` and `type(x) == "int"`) gets a C function on `int64_t`, `double` and `int` for each
-//! list of argument types its calls give it (at most `MAX_SPECS`), and a loop of such statements
-//! anywhere gets one for the types its names hold. The types are guessed when the program is
-//! built: a name's from its declaration (`let x = 0.0`, `let n = int(…)`), a parameter's from the
-//! calls. Where the typed code starts it checks them (each name's tag, and that a called name
-//! still holds that function), and runs only when they hold. It works on copies and bails where
-//! the general code would raise or might act otherwise (a `throw`, an overflow, a division by zero, a call
-//! deeper than 5.9 allows, a stack the general code's frames could fill), having written nothing
-//! back; the general code then runs from the same place. Nothing it skips can
-//! be seen: these statements make no object, print nothing and call nothing else.
+//! (arithmetic, comparisons, `if`, `while`, `for` over a range, calls of such functions, their
+//! arguments named or left to a literal default too; also `throw`, `assert` and `type(x) == "int"`)
+//! gets a C function on `int64_t`, `double` and `int` for each list of argument types its calls give
+//! it (at most `MAX_SPECS`), and a loop of such statements anywhere gets one for the types its names
+//! hold. The types are guessed when the program is built: a name's from its declaration
+//! (`let x = 0.0`, `let n = int(…)`), a parameter's from the calls. Where the typed code starts it
+//! checks them (each name's tag, and that a called name still holds that function), and runs only
+//! when they hold. It works on copies and bails where the general code would raise or might act
+//! otherwise (a `throw`, an overflow, a division by zero, a call deeper than 5.9 allows, a stack the
+//! general code's frames could fill), having written nothing back; the general code then runs from the
+//! same place. Nothing it skips can be seen: these statements make no object, print nothing and call
+//! nothing else.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
+use indexmap::IndexMap;
+
 pub(super) mod infer;
 mod numbers;
 
 use infer::Types;
-pub(super) use numbers::int_lit;
-use numbers::{bin_c, bin_ty, c_type, join, truthy, Refuse, Ty, NUMBERS};
+pub(super) use numbers::{int_lit, sign};
+use numbers::{bin_c, bin_ty, c_type, join, plain, truthy, Ty, NUMBERS};
 use crate::syntax::ast::{Arg, BinOp, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Loc, Name, Part, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::FileId;
 
-type R<T> = Result<T, Refuse>;
+type R<T> = Option<T>;
 
 /// Most argument lists one function gets typed code for.
 const MAX_SPECS: usize = 4;
@@ -43,10 +46,6 @@ static __attribute__((noinline, noreturn, cold)) void v2t_leave(void) { __builti
 
 fn addr<T>(x: &T) -> usize {
     x as *const T as usize
-}
-
-fn plain(t: Ty) -> bool {
-    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Null)
 }
 
 /// A scope as the resolver counts them (5.6): a file's top level, a function's call frame, or a
@@ -87,8 +86,6 @@ struct Index<'a> {
     calls: Vec<(Var, &'a [Arg])>,
     /// Each scope's names, to check the resolver's hops against.
     names: HashMap<Scope, Vec<Rc<str>>>,
-    /// The functions a file's top level declares (`func`), by address.
-    module_fns: HashSet<usize>,
     /// What the walk has seen declared so far, and the name uses (as in `uses`) whose own function has
     /// surely declared the name by then: control gets past a `let` only through it.
     seen: HashSet<Var>,
@@ -327,9 +324,6 @@ impl<'a> Index<'a> {
             StmtKind::Func(d) => {
                 if let Some(n) = &d.name {
                     self.declare(n, Decl::Func(d));
-                    if matches!(self.stack.last(), Some(Scope::Module(_))) {
-                        self.module_fns.insert(addr(&**d));
-                    }
                 }
                 self.func(d);
             }
@@ -440,7 +434,8 @@ pub(super) struct Plan<'a> {
     guesses: RefCell<HashMap<Var, Ty>>,
     specs: Vec<Spec<'a>>,
     spec_of: HashMap<(usize, Vec<Ty>), usize>,
-    regions: HashMap<usize, Region>,
+    /// By the loop, in the order of `Region.k`.
+    regions: IndexMap<usize, Region>,
     statics: RefCell<BTreeMap<Var, usize>>,
 }
 
@@ -618,7 +613,7 @@ impl<'a> Plan<'a> {
     /// whose locals are C variables (`sealed`, 23.2), without `...rest`.
     fn candidate(&self, v: Var) -> Option<&'a FuncDecl> {
         match self.ix.decls.get(&v) {
-            Some(Decl::Func(d)) if self.ix.module_fns.contains(&addr(*d)) && d.rest.is_none() && super::program::sealed(d) => Some(d),
+            Some(Decl::Func(d)) if matches!(v.0, Scope::Module(_)) && d.rest.is_none() && super::program::sealed(d) => Some(d),
             _ => None,
         }
     }
@@ -651,8 +646,8 @@ impl<'a> Plan<'a> {
                 let mut w = self.unit_fn(k, false);
                 wants.append(&mut w.wants);
                 let (ok, ret) = match w.result {
-                    Ok(()) => (true, w.ret),
-                    Err(_) => (false, Ty::Bot),
+                    Some(()) => (true, w.ret),
+                    None => (false, Ty::Bot),
                 };
                 if ok != self.specs[k].ok || ret != self.specs[k].ret {
                     self.specs[k].ok = ok;
@@ -672,7 +667,7 @@ impl<'a> Plan<'a> {
                     continue;
                 }
                 let mut w = self.unit_fn(k, true);
-                let made = w.result.is_ok().then(|| (self.spec_c(k, &w), std::mem::take(&mut w.uses)));
+                let made = w.result.is_some().then(|| (self.spec_c(k, &w), std::mem::take(&mut w.uses)));
                 drop(w);
                 match made {
                     Some((c, uses)) => {
@@ -704,8 +699,8 @@ impl<'a> Plan<'a> {
         let mut types = BTreeMap::new();
         loop {
             let mut w = run(types, false);
-            if w.result.is_err() || w.changed {
-                if w.result.is_err() {
+            if w.result.is_none() || w.changed {
+                if w.result.is_none() {
                     return w;
                 }
                 types = std::mem::take(&mut w.types);
@@ -718,8 +713,8 @@ impl<'a> Plan<'a> {
     fn spec_c(&self, k: usize, w: &W) -> String {
         let s = &self.specs[k];
         let mut o = String::new();
-        let params: String = s.args.iter().enumerate().map(|(i, &t)| format!("{} p{i}, ", c_type(t).unwrap_or("int"))).collect();
-        let _ = writeln!(o, "static inline {} tw{k}({params}int64_t d) {{", c_type(s.ret).unwrap_or("int"));
+        let params: String = s.args.iter().enumerate().map(|(i, &t)| format!("{} p{i}, ", c_type(t))).collect();
+        let _ = writeln!(o, "static inline {} tw{k}({params}int64_t d) {{", c_type(s.ret));
         o.push_str(&w.decls());
         let _ = writeln!(o, "    if (d < 0 || V2_STACK_LOW) goto bail;");
         o.push_str(&w.code);
@@ -748,19 +743,19 @@ impl<'a> Plan<'a> {
             let mut w = loop {
                 let mut w = W::new(self, stack.clone(), false, false, types);
                 w.result = w.region(s);
-                if w.result.is_err() || !w.changed {
+                if w.result.is_none() || !w.changed {
                     break w;
                 }
                 types = std::mem::take(&mut w.types);
             };
             wants.append(&mut w.wants);
-            if w.result.is_err() {
+            if w.result.is_none() {
                 continue;
             }
             let types = std::mem::take(&mut w.types);
             let mut w = W::new(self, stack.clone(), false, true, types);
             w.result = w.region(s);
-            if w.result.is_err() {
+            if w.result.is_none() {
                 continue;
             }
             // (A loop that can raise leaves the ones inside it theirs: once errors that the program
@@ -918,14 +913,12 @@ impl<'a> Plan<'a> {
         let _ = writeln!(o, "int v2t_fn_bails[{}], v2t_loop_bails[{}];", self.specs.len().max(1), self.regions.len().max(1));
         o.push_str(LEAVE);
         for (&v, &id) in self.statics.borrow().iter() {
-            if let Some(ct) = c_type(self.guess(v)).filter(|_| self.guess(v) != Ty::Null) {
-                let _ = writeln!(o, "static {ct} g{id};");
-            }
+            let _ = writeln!(o, "static {} g{id};", c_type(self.guess(v)));
         }
         for &k in &ok {
             let s = &self.specs[k];
-            let params: Vec<String> = s.args.iter().enumerate().map(|(i, &t)| format!("{} p{i}", c_type(t).unwrap_or("int"))).collect();
-            let _ = writeln!(o, "static inline {} tw{k}({}int64_t d);", c_type(s.ret).unwrap_or("int"), params.iter().map(|p| format!("{p}, ")).collect::<String>());
+            let params: Vec<String> = s.args.iter().enumerate().map(|(i, &t)| format!("{} p{i}", c_type(t))).collect();
+            let _ = writeln!(o, "static inline {} tw{k}({}int64_t d);", c_type(s.ret), params.iter().map(|p| format!("{p}, ")).collect::<String>());
         }
         for &k in &ok {
             o.push_str(&self.specs[k].c);
@@ -973,7 +966,7 @@ impl<'a> Plan<'a> {
             let _ = writeln!(o, "    int64_t d = v2_typed_room({});", bound(&u));
             let _ = writeln!(o, "    if (__builtin_setjmp(v2t_out)) {{ v2t_fn_bails[{k}]++; return 0; }}");
             let args: String = s.args.iter().enumerate().map(|(i, &t)| format!("{}, ", if t == Ty::Null { "0".into() } else { load(&format!("a[{i}]"), t) })).collect();
-            let _ = writeln!(o, "    {} r = tw{k}({args}d);", c_type(s.ret).unwrap_or("int"));
+            let _ = writeln!(o, "    {} r = tw{k}({args}d);", c_type(s.ret));
             o.push_str(&stores(&u, "P"));
             let _ = writeln!(o, "    {}", if s.ret == Ty::Null { "*ret = V2_NULLV;".to_string() } else { store("(*ret)", "r", s.ret) });
             if s.ret != Ty::Null {
@@ -981,9 +974,7 @@ impl<'a> Plan<'a> {
             }
             let _ = writeln!(o, "    return 1;\n}}\n");
         }
-        let mut regions: Vec<&Region> = self.regions.values().collect();
-        regions.sort_by_key(|r| r.k);
-        for r in regions {
+        for r in self.regions.values() {
             let u = self.closure(&r.uses);
             let _ = writeln!(o, "int tr{}(V **x, Frame *M, int64_t lo, int64_t hi) {{", r.k);
             let _ = writeln!(o, "    (void)x; (void)lo; (void)hi;");
@@ -997,7 +988,7 @@ impl<'a> Plan<'a> {
             for (i, &v) in r.uses.outer.iter().enumerate() {
                 let t = self.guess(v);
                 if t != Ty::Null {
-                    let _ = writeln!(o, "    {} o{i} = {};", c_type(t).unwrap_or("int"), load(&format!("(*x[{i}])"), t));
+                    let _ = writeln!(o, "    {} o{i} = {};", c_type(t), load(&format!("(*x[{i}])"), t));
                 }
             }
             o.push_str(&loads(&u, "M"));
@@ -1029,9 +1020,7 @@ impl Plan<'_> {
         for k in (0..self.specs.len()).filter(|&k| self.specs[k].ok) {
             let _ = writeln!(o, "int te{k}(Frame *P, V *a, V *ret);");
         }
-        let mut ks: Vec<usize> = self.regions.values().map(|r| r.k).collect();
-        ks.sort_unstable();
-        for k in ks {
+        for k in 0..self.regions.len() {
             let _ = writeln!(o, "int tr{k}(V **x, Frame *M, int64_t lo, int64_t hi);");
         }
         o
@@ -1155,7 +1144,7 @@ impl<'p, 'a> W<'p, 'a> {
             types,
             changed: false,
             ret: Ty::Bot,
-            result: Ok(()),
+            result: Some(()),
             wants: Vec::new(),
             uses: Uses::default(),
             code: String::new(),
@@ -1179,10 +1168,10 @@ impl<'p, 'a> W<'p, 'a> {
     fn open(&mut self, head: &str) -> R<()> {
         self.nest += 1;
         if self.nest > MAX_NEST {
-            return Err(Refuse::Never);
+            return None;
         }
         self.line(format!("{head} {{"));
-        Ok(())
+        Some(())
     }
 
     fn close(&mut self) {
@@ -1204,12 +1193,10 @@ impl<'p, 'a> W<'p, 'a> {
         let mut o = String::new();
         for (v, &n) in &self.locals {
             let t = self.types.get(v).copied().unwrap_or(Ty::Null);
-            if let Some(ct) = c_type(t).filter(|_| t != Ty::Null) {
-                let _ = writeln!(o, "    {ct} v{n} = 0;");
-            }
+            let _ = writeln!(o, "    {} v{n} = 0;", c_type(t));
         }
         for (k, &t) in self.temps.iter().enumerate() {
-            let _ = writeln!(o, "    {} t{k} = 0;", c_type(t).unwrap_or("int"));
+            let _ = writeln!(o, "    {} t{k} = 0;", c_type(t));
         }
         o
     }
@@ -1228,7 +1215,7 @@ impl<'p, 'a> W<'p, 'a> {
     fn fixed(&mut self, v: Var) -> R<Ty> {
         let t = self.p.guess(v);
         if !plain(t) {
-            return Err(Refuse::Types);
+            return None;
         }
         match self.class(v) {
             Class::Global => {
@@ -1236,7 +1223,7 @@ impl<'p, 'a> W<'p, 'a> {
             }
             Class::Outer => {
                 if self.is_fn {
-                    return Err(Refuse::Never);
+                    return None;
                 }
                 if !self.uses.outer.contains(&v) {
                     self.uses.outer.push(v);
@@ -1244,7 +1231,7 @@ impl<'p, 'a> W<'p, 'a> {
             }
             Class::Inner => unreachable!("fixed names are outside"),
         }
-        Ok(t)
+        Some(t)
     }
 
     /// A name's C, from where it is.
@@ -1267,9 +1254,9 @@ impl<'p, 'a> W<'p, 'a> {
             let t = self.types.get(&v).copied().unwrap_or(Ty::Bot);
             if self.emit && !self.declared.contains(&v) {
                 // Read before its `let`: the general code's NameError.
-                return Err(Refuse::Never);
+                return None;
             }
-            return Ok((self.place(v, t), t));
+            return Some((self.place(v, t), t));
         }
         let t = self.fixed(v)?;
         let x = self.place(v, t);
@@ -1277,21 +1264,21 @@ impl<'p, 'a> W<'p, 'a> {
             // A call could change it before the value is used: a copy, as the general code reads it.
             let c = self.temp(t);
             self.line(format!("{c} = {x};"));
-            return Ok((c, t));
+            return Some((c, t));
         }
-        Ok((x, t))
+        Some((x, t))
     }
 
     /// `v = x`, `x` of type `t`.
     fn define(&mut self, v: Var, t: Ty, x: &str) -> R<()> {
         let to = if self.class(v) == Class::Inner {
             if self.emit && !self.declared.contains(&v) {
-                return Err(Refuse::Never);
+                return None;
             }
             let old = self.types.get(&v).copied().unwrap_or(Ty::Bot);
             let new = join(old, t);
             if !(plain(new) || new == Ty::Bot) {
-                return Err(Refuse::Types);
+                return None;
             }
             if new != old {
                 self.types.insert(v, new);
@@ -1301,7 +1288,7 @@ impl<'p, 'a> W<'p, 'a> {
         } else {
             let g = self.fixed(v)?;
             if t != Ty::Bot && t != g {
-                return Err(Refuse::Types);
+                return None;
             }
             self.uses.written.insert(v);
             g
@@ -1310,7 +1297,7 @@ impl<'p, 'a> W<'p, 'a> {
             let d = self.place(v, to);
             self.line(format!("{d} = {x};"));
         }
-        Ok(())
+        Some(())
     }
 
     fn leave_scope(&mut self) {
@@ -1340,9 +1327,9 @@ impl<'p, 'a> W<'p, 'a> {
             }
         }
         if !(plain(self.ret) || self.ret == Ty::Bot) {
-            return Err(Refuse::Types);
+            return None;
         }
-        Ok(())
+        Some(())
     }
 
     /// A loop statement as a region.
@@ -1350,7 +1337,7 @@ impl<'p, 'a> W<'p, 'a> {
         match &s.kind {
             StmtKind::While { cond, body } => self.while_loop(cond, body),
             StmtKind::For { first, second: None, iter: ForIter::Range(_, _), body } => self.range_loop(first, None, body),
-            _ => Err(Refuse::Never),
+            _ => None,
         }
     }
 
@@ -1358,7 +1345,7 @@ impl<'p, 'a> W<'p, 'a> {
         for s in ss {
             self.stmt(s)?;
         }
-        Ok(())
+        Some(())
     }
 
     fn body(&mut self, b: &'a Body) -> R<()> {
@@ -1376,7 +1363,7 @@ impl<'p, 'a> W<'p, 'a> {
     fn arm(&mut self, b: &'a Body) -> R<()> {
         if matches!(b.stmts.last().map(|s| &s.kind), Some(StmtKind::Throw(_))) {
             self.leave();
-            return Ok(());
+            return Some(());
         }
         self.body(b)
     }
@@ -1390,7 +1377,7 @@ impl<'p, 'a> W<'p, 'a> {
     fn stmt(&mut self, s: &'a Stmt) -> R<()> {
         match &s.kind {
             StmtKind::Let(n, e) => {
-                let sc = *self.stack.last().ok_or(Refuse::Never)?;
+                let sc = *self.stack.last()?;
                 let (x, t) = match e {
                     Some(e) => self.ex(e)?,
                     None => ("0".into(), Ty::Null),
@@ -1404,16 +1391,16 @@ impl<'p, 'a> W<'p, 'a> {
                     let c = self.cond(cond)?;
                     self.raises = true;
                     self.line(format!("if (!{c}) goto bail;"));
-                    return Ok(());
+                    return Some(());
                 }
                 self.ex(e).map(|_| ())
             }
             StmtKind::Throw(_) => {
                 self.leave();
-                Ok(())
+                Some(())
             }
             StmtKind::Assign { target: Target::Name(n, _), op, value } => {
-                let v = *self.p.ix.uses.get(&addr(n)).ok_or(Refuse::Never)?;
+                let v = *self.p.ix.uses.get(&addr(n))?;
                 match op {
                     None => {
                         let (x, t) = self.ex(value)?;
@@ -1425,8 +1412,8 @@ impl<'p, 'a> W<'p, 'a> {
                         let (x, tx) = self.ex(value)?;
                         let t = bin_ty(*op, to, tx)?;
                         let d = self.temp(t);
-                        if self.emit && t != Ty::Null {
-                            let c = bin_c(*op, (&old, to), (&x, tx), &d)?;
+                        if self.emit {
+                            let c = bin_c(*op, (&old, to), (&x, tx), &d);
                             self.line(c);
                         }
                         self.define(v, t, &d)
@@ -1444,17 +1431,17 @@ impl<'p, 'a> W<'p, 'a> {
                     self.arm(b)?;
                 }
                 arms.iter().for_each(|_| self.close());
-                Ok(())
+                Some(())
             }
             StmtKind::While { cond, body } => self.while_loop(cond, body),
             StmtKind::For { first, second: None, iter: ForIter::Range(a, b), body } => self.range_loop(first, Some((a, b)), body),
             StmtKind::Break | StmtKind::Continue if self.loops > 0 => {
                 self.line(if matches!(s.kind, StmtKind::Break) { "break;" } else { "continue;" });
-                Ok(())
+                Some(())
             }
             StmtKind::Return(e) => {
                 if !self.is_fn {
-                    return Err(Refuse::Never);
+                    return None;
                 }
                 let (x, t) = match e {
                     Some(e) => self.ex(e)?,
@@ -1462,12 +1449,12 @@ impl<'p, 'a> W<'p, 'a> {
                 };
                 self.ret = join(self.ret, t);
                 if !(plain(self.ret) || self.ret == Ty::Bot) {
-                    return Err(Refuse::Types);
+                    return None;
                 }
                 self.line(format!("return {x};"));
-                Ok(())
+                Some(())
             }
-            _ => Err(Refuse::Never),
+            _ => None,
         }
     }
 
@@ -1478,7 +1465,7 @@ impl<'p, 'a> W<'p, 'a> {
         self.body(body)?;
         self.loops -= 1;
         self.close();
-        Ok(())
+        Some(())
     }
 
     /// Out of the loop unless `e` is true; the sides of `a && b` one after the other.
@@ -1489,7 +1476,7 @@ impl<'p, 'a> W<'p, 'a> {
         }
         let c = self.cond(e)?;
         self.line(format!("if (!{c}) break;"));
-        Ok(())
+        Some(())
     }
 
     /// `for first in a..b`; a region's bounds come in (`lo`, `hi`), its counter is `ri`.
@@ -1501,7 +1488,7 @@ impl<'p, 'a> W<'p, 'a> {
                 let (xb, tb) = self.ex(b)?;
                 // Other bounds are the general code's TypeError.
                 if !matches!(ta, Ty::Int | Ty::Bot) || !matches!(tb, Ty::Int | Ty::Bot) {
-                    return Err(Refuse::Types);
+                    return None;
                 }
                 let (i, e) = (self.temp(Ty::Int), self.temp(Ty::Int));
                 self.line(format!("{i} = {xa}; {e} = {xb};"));
@@ -1519,12 +1506,12 @@ impl<'p, 'a> W<'p, 'a> {
         self.loops -= 1;
         self.leave_scope();
         self.close();
-        Ok(())
+        Some(())
     }
 
     /// `e`'s truth.
     fn cond(&mut self, e: &'a Expr) -> R<String> {
-        Ok(match &e.kind {
+        Some(match &e.kind {
             ExprKind::And(a, b) | ExprKind::Or(a, b) => {
                 let d = self.temp(Ty::Bool);
                 let c = self.cond(a)?;
@@ -1546,19 +1533,19 @@ impl<'p, 'a> W<'p, 'a> {
     fn ex(&mut self, e: &'a Expr) -> R<(String, Ty)> {
         let r = self.ex_(e)?;
         if self.emit && r.1 == Ty::Bot {
-            return Err(Refuse::Types);
+            return None;
         }
-        Ok(r)
+        Some(r)
     }
 
     fn ex_(&mut self, e: &'a Expr) -> R<(String, Ty)> {
-        Ok(match &e.kind {
+        Some(match &e.kind {
             ExprKind::Null => ("0".into(), Ty::Null),
             ExprKind::Bool(b) => (u8::from(*b).to_string(), Ty::Bool),
             ExprKind::Int(i) => (int_lit(*i), Ty::Int),
             ExprKind::Float(x) => (format!("v2_dbits({:#x}ULL)", x.to_bits()), Ty::Float),
             ExprKind::Name(_, Loc::Slot { .. }) => {
-                let v = *self.p.ix.uses.get(&addr(e)).ok_or(Refuse::Never)?;
+                let v = *self.p.ix.uses.get(&addr(e))?;
                 self.read(v)?
             }
             ExprKind::Unary(UnOp::Neg, _, x) => {
@@ -1571,7 +1558,7 @@ impl<'p, 'a> W<'p, 'a> {
                     }
                     Ty::Float => (format!("(-{x})"), t),
                     Ty::Bot => ("0".into(), t),
-                    _ => return Err(Refuse::Types),
+                    _ => return None,
                 }
             }
             ExprKind::Unary(UnOp::Not, _, x) => {
@@ -1588,11 +1575,11 @@ impl<'p, 'a> W<'p, 'a> {
                 let (xb, tb) = self.ex(b)?;
                 let t = bin_ty(*op, ta, tb)?;
                 if t == Ty::Bot {
-                    return Ok(("0".into(), t));
+                    return Some(("0".into(), t));
                 }
                 let d = self.temp(t);
-                if self.emit && t != Ty::Null {
-                    let c = bin_c(*op, (&xa, ta), (&xb, tb), &d)?;
+                if self.emit {
+                    let c = bin_c(*op, (&xa, ta), (&xb, tb), &d);
                     self.line(c);
                 }
                 (d, t)
@@ -1608,7 +1595,7 @@ impl<'p, 'a> W<'p, 'a> {
                 let (xb, tb) = self.ex(b)?;
                 let t = join(ta, tb);
                 if !(plain(t) || t == Ty::Bot) || (self.emit && ta != tb) {
-                    return Err(Refuse::Types);
+                    return None;
                 }
                 if t != Ty::Null {
                     self.line(format!("{d} = {xb};"));
@@ -1637,57 +1624,57 @@ impl<'p, 'a> W<'p, 'a> {
                 self.close();
                 let t = join(ta, tb);
                 if !(plain(t) || t == Ty::Bot) || (self.emit && ta != tb) {
-                    return Err(Refuse::Types);
+                    return None;
                 }
                 self.temps[k] = t;
                 (format!("t{k}"), t)
             }
             ExprKind::Call { callee, args, .. } => self.call(callee, args)?,
-            _ => return Err(Refuse::Never),
+            _ => return None,
         })
     }
 
     fn call(&mut self, callee: &'a Expr, args: &'a [Arg]) -> R<(String, Ty)> {
-        let v = *self.p.ix.uses.get(&addr(callee)).ok_or(Refuse::Never)?;
-        let d = self.p.candidate(v).ok_or(Refuse::Never)?;
+        let v = *self.p.ix.uses.get(&addr(callee))?;
+        let d = self.p.candidate(v)?;
         // Its file's top level: the one the entry checks the name in.
         if self.outside.first() != Some(&v.0) {
-            return Err(Refuse::Never);
+            return None;
         }
         let mut xs = vec![String::new(); d.params.len()];
         let mut ts = vec![Ty::Bot; d.params.len()];
-        for (k, (i, x)) in Plan::given(d, args).ok_or(Refuse::Never)?.into_iter().enumerate() {
+        for (k, (i, x)) in Plan::given(d, args)?.into_iter().enumerate() {
             // A default that isn't a literal is worked out in the function's own scope.
             if k >= args.len() && super::carried::literal(x).is_none() {
-                return Err(Refuse::Never);
+                return None;
             }
             (xs[i], ts[i]) = self.ex(x)?;
         }
         self.uses.fns.insert(v, addr(d));
         if ts.contains(&Ty::Bot) {
-            return Ok(("0".into(), Ty::Bot));
+            return Some(("0".into(), Ty::Bot));
         }
         if !ts.iter().all(|&t| plain(t)) {
-            return Err(Refuse::Types);
+            return None;
         }
         let Some(&k) = self.p.spec_of.get(&(addr(d), ts.clone())) else {
             self.wants.push((d, ts));
-            return Ok(("0".into(), Ty::Bot));
+            return Some(("0".into(), Ty::Bot));
         };
         let s = &self.p.specs[k];
         if !s.ok {
-            return Err(Refuse::Types);
+            return None;
         }
         let t = s.ret;
         self.uses.callees.insert(k);
         if t == Ty::Bot {
-            return Ok(("0".into(), t));
+            return Some(("0".into(), t));
         }
         let r = self.temp(t);
         let args: String = xs.iter().map(|x| format!("{x}, ")).collect();
         let into = if t == Ty::Null { String::new() } else { format!("{r} = ") };
         self.line(format!("{into}tw{k}({args}d - 1);"));
-        Ok((r, t))
+        Some((r, t))
     }
 }
 

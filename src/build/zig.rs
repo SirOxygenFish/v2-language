@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::c::Def;
 use super::shims::{append, group_end, matching, param, push, result, split_commas, Fields, Generated, Kind, Structs, BRACKETS, K, T};
-use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, CHAR_SIGNED};
+use crate::ffi::types::{CTy, CType, FnTy, Param, Sig};
 
 /// The body's tokens (15.3); `//` comments, Zig's only kind, are dropped.
 fn tokenize(src: &str) -> Vec<T<'_>> {
@@ -135,22 +135,17 @@ fn text(body: &str, toks: &[T<'_>], ids: &[usize]) -> String {
     out
 }
 
-/// 15.3's Zig numbers and `bool` (64-bit Linux sizes).
+/// 15.3's Zig numbers and `bool` (64-bit Linux sizes): Rust's names, and C's.
 fn scalar(w: &str) -> Option<CType> {
-    Some(match w {
-        "i8" => CType::Int { size: 1, signed: true },
-        "c_char" => CType::Int { size: 1, signed: CHAR_SIGNED },
-        "u8" => CType::Int { size: 1, signed: false },
-        "i16" | "c_short" => CType::Int { size: 2, signed: true },
-        "u16" | "c_ushort" => CType::Int { size: 2, signed: false },
-        "i32" | "c_int" => CType::Int { size: 4, signed: true },
-        "u32" | "c_uint" => CType::Int { size: 4, signed: false },
-        "i64" | "isize" | "c_long" | "c_longlong" => CType::Int { size: 8, signed: true },
-        "u64" | "usize" | "c_ulong" | "c_ulonglong" => CType::Int { size: 8, signed: false },
-        "f32" => CType::F32,
-        "f64" => CType::F64,
-        "bool" => CType::Bool,
-        _ => return None,
+    super::rust::scalar(match w {
+        "c_char" => "i8",
+        "c_short" => "i16",
+        "c_ushort" => "u16",
+        "c_int" => "i32",
+        "c_uint" => "u32",
+        "c_long" | "c_longlong" => "i64",
+        "c_ulong" | "c_ulonglong" => "u64",
+        w => w,
     })
 }
 

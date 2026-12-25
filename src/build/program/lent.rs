@@ -79,7 +79,7 @@ impl<'a> Gen<'a> {
             return false;
         }
         let [top, cont, brk] = labels;
-        let (d, fins, sp) = (self.f.depth, self.f.fins.len(), self.f.sp);
+        let sp = self.f.sp;
         let stays = self.rooted(e) && self.typed.stays(e, s);
         let (of, held) = if stays {
             self.holder(e, true)
@@ -124,7 +124,7 @@ impl<'a> Gen<'a> {
             }
             self.given_at(item, &format!("{p}[ri[{k}]]"));
         }
-        self.loop_body(body, d, brk, cont, fins);
+        self.loop_body(body, brk, cont);
         self.put_label(cont);
         self.line(format!("ri[{k}]++;"));
         self.line(format!("goto {top};"));

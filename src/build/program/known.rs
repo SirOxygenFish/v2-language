@@ -272,21 +272,11 @@ impl<'a> Gen<'a> {
 
     /// `x op y` of two C numbers with their kinds, when it `works`: `at` is where the operator is written.
     fn arith(&mut self, op: BinOp, (ka, x): (u16, String), (kb, y): (u16, String), at: Span) -> String {
-        let c = match op {
-            BinOp::Add => "+",
-            BinOp::Sub => "-",
-            BinOp::Mul => "*",
-            BinOp::Lt => "<",
-            BinOp::Gt => ">",
-            BinOp::Le => "<=",
-            BinOp::Ge => ">=",
-            BinOp::Eq => "==",
-            BinOp::Ne => "!=",
+        let c = match sign(op) {
+            Some((c, true)) => return format!("({x} {c} {y})"),
+            Some((c, _)) if op != BinOp::Div => c,
             _ => "",
         };
-        if matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::Eq | BinOp::Ne) {
-            return format!("({x} {c} {y})");
-        }
         if (ka, kb) == (INT, INT) && op != BinOp::Div {
             let (q, site) = (self.new_q(), self.site(at));
             let (how, y) = match op {
@@ -462,14 +452,11 @@ impl<'a> Gen<'a> {
     }
 
     /// A new C variable for a number of `kind`, as `new_q`'s.
-    fn new_n(&mut self, kind: u16) -> String {
+    pub(super) fn new_n(&mut self, kind: u16) -> String {
         if kind != FLOAT {
             return self.new_q();
         }
-        let k = self.f.nx;
-        self.f.nx += 1;
-        self.f.max_x = self.f.max_x.max(self.f.nx);
-        format!("x[{k}]")
+        format!("x[{}]", take(&mut self.f.nx, &mut self.f.max_x))
     }
 
     /// To the error when the C test `failed` holds: `why` raises it.

@@ -274,10 +274,7 @@ struct State {
     /// lives, so a function passed twice is one function to a worker (11.8).
     fns: HashMap<u64, Weak<Callable>>,
     prog: V2Prog,
-    blocks: HashMap<(u32, u32), Rc<EngineBlock>>,
-    /// The `import … from`, `extern` and `lang` statements by (file, offset), as the compiled
-    /// code names them.
-    decls: HashMap<(u32, u32), Decl>,
+    sites: Sites,
     /// For each of `Interp.calls` (`run_for`'s records), the compiled code's calls in progress
     /// when it was pushed: the record is above those, below any made since.
     records: Vec<usize>,
@@ -748,7 +745,7 @@ unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
 }
 
 fn block_of(file: u32, offset: u32) -> Rc<EngineBlock> {
-    STATE.with(|s| s.borrow().blocks.get(&(file, offset)).cloned()).expect("a block of the program's sources")
+    STATE.with(|s| s.borrow().sites.blocks.get(&(file, offset)).cloned()).expect("a block of the program's sources")
 }
 
 /// What reaching a block with args does before they are evaluated (12.1): `true`, or `false`
@@ -786,32 +783,18 @@ unsafe extern "C" fn host_block_failed(file: u32, offset: u32, err: *const u8, n
 /// of its local names (`check::declarations`), which the compiled code declares.
 unsafe extern "C" fn host_import(file: u32, offset: u32, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
-        let d = STATE.with(|s| s.borrow().decls.get(&(file, offset)).cloned()).expect("a statement of the program's sources");
-        match d {
-            Decl::Import(imp) => {
-                let bound = it.import_values(&imp)?;
-                Ok(Value::list(bound.into_iter().map(|(_, v)| v).collect()))
-            }
-            Decl::Extern(x) => {
-                let mut bound = it.extern_values(&x)?;
-                let names: Vec<Rc<str>> = match &x.alias {
-                    Some(ns) => vec![ns.text.clone()],
-                    None => x.decls.iter().map(|d| d.name.clone()).collect(),
-                };
-                let mut values = Vec::with_capacity(names.len());
-                for n in names {
-                    let i = bound.iter().position(|(m, _)| *m == n).expect("every declared function is bound");
-                    values.push(bound.swap_remove(i).1);
-                }
-                Ok(Value::list(values))
-            }
+        let d = STATE.with(|s| s.borrow().sites.decls.get(&(file, offset)).cloned()).expect("a statement of the program's sources");
+        let bound = match d {
+            Decl::Import(imp) => it.import_values(&imp)?,
+            Decl::Extern(x) => it.extern_values(&x)?,
             Decl::Lang { tag, entries, at } => {
                 let values = entries.iter().map(|(k, v)| (&**k, v.clone())).collect();
                 let r = crate::runtime::builtins::declare_lang(it, &tag, values, at);
                 it.at(r, at)?;
-                Ok(Value::list(Vec::new()))
+                Vec::new()
             }
-        }
+        };
+        Ok(Value::list(bound.into_iter().map(|(_, v)| v).collect()))
     })
 }
 
@@ -827,16 +810,10 @@ pub(crate) enum Decl {
 /// A `lang` statement's value written as a literal (a string, a number, a list of those…),
 /// which this runtime reads itself; `None` for an expression only V2 code computes.
 pub(crate) fn literal(e: &crate::syntax::ast::Expr) -> Option<Value> {
-    use crate::syntax::ast::ExprKind;
-    Some(match &e.kind {
-        ExprKind::Null => Value::Null,
-        ExprKind::Bool(b) => Value::Bool(*b),
-        ExprKind::Int(n) => Value::Int(*n),
-        ExprKind::Float(x) => Value::Float(*x),
-        ExprKind::Str(s) => Value::str(s),
-        ExprKind::List(items) => Value::list(items.iter().map(literal).collect::<Option<_>>()?),
-        _ => return None,
-    })
+    match &e.kind {
+        crate::syntax::ast::ExprKind::List(items) => Some(Value::list(items.iter().map(literal).collect::<Option<_>>()?)),
+        _ => crate::runtime::interp::vm::literal(e),
+    }
 }
 
 /// A function of this runtime whose method `name` is called (`f.y(…)`): what the run's method
@@ -1253,11 +1230,7 @@ fn cached_program(root: &std::path::Path, bytes: &[u8]) -> Option<PathBuf> {
         Err(_) => {}
     }
     let tmp = super::cache::temp_dir(root, &k).ok()?;
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(tmp.join("prog")).and_then(|mut f| f.write_all(bytes));
-    if written.is_err() {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return None;
-    }
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(tmp.join("prog")).and_then(|mut f| f.write_all(bytes)).ok()?;
     super::cache::commit(root, &tmp, &k, "prog").ok().map(|entry| entry.join("prog"))
 }
 
@@ -1278,7 +1251,6 @@ pub(crate) fn header(x: &crate::syntax::ast::Extern) -> String {
 /// running programs), each in a file of the run folder when that can't be. `Err` is why not.
 pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
     use std::io::Write;
-    use std::os::fd::{FromRawFd, IntoRawFd};
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(p) = STATE.with(|s| s.borrow().placed.get(name).cloned()) {
         return Ok(p);
@@ -1286,21 +1258,8 @@ pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
     let Some(bytes) = STATE.with(|s| s.borrow_mut().artifacts.remove(name)) else {
         return Err("v2 build didn't compile this block (a language's settings changed after the build?): build the program again".into());
     };
-    let mut path = None;
-    if library {
-        // SAFETY: a new descriptor, owned by the `File` until it is left open on purpose.
-        let fd = unsafe { libc::memfd_create(c"v2-block".as_ptr(), libc::MFD_CLOEXEC) };
-        if fd >= 0 {
-            let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
-            if f.write_all(&bytes).is_ok() {
-                path = Some(PathBuf::from(format!("/proc/self/fd/{}", f.into_raw_fd())));
-            }
-        }
-    }
-    if !library {
-        path = super::cache::root().and_then(|root| cached_program(&root, &bytes));
-    }
-    let path = match path {
+    let kept = if library { in_memory(c"v2-block", &bytes) } else { super::cache::root().and_then(|root| cached_program(&root, &bytes)) };
+    let path = match kept {
         Some(p) => p,
         None => {
             let p = crate::config::rundir::run_dir()?.join(name.replace('/', "-"));
@@ -1315,37 +1274,30 @@ pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
 
 // -- the run -----------------------------------------------------------------------------------------
 
-/// The shared object in memory, loaded: from a memfd, else from a file in the run
-/// folder.
-fn load(so: &[u8]) -> Result<*mut c_void, String> {
+/// `bytes` in a memfd, by the path a library in it loads from; `None` when that can't be. It stays open for the
+/// run: dlopen knows a library by its path, so one in a memfd that got this number again would be taken for this one.
+fn in_memory(name: &std::ffi::CStr, bytes: &[u8]) -> Option<PathBuf> {
     use std::io::Write;
     use std::os::fd::{FromRawFd, IntoRawFd};
-    // SAFETY: a new descriptor, owned by the `File`; dlopen with a NUL-terminated path.
-    let fd = unsafe { libc::memfd_create(c"v2-program".as_ptr(), libc::MFD_CLOEXEC) };
-    if fd >= 0 {
-        let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
-        if f.write_all(so).is_ok() {
-            let path = CString::new(format!("/proc/self/fd/{fd}")).expect("no NUL");
-            let lib = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-            if !lib.is_null() {
-                // Open for the run: dlopen knows a library by its path, so a block's library in
-                // a memfd that got this number again would be taken for this one (`artifact`).
-                let _ = f.into_raw_fd();
-                return Ok(lib);
-            }
-        }
+    // SAFETY: a new descriptor, owned by the `File` until it is left open on purpose.
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    f.write_all(bytes).ok()?;
+    Some(format!("/proc/self/fd/{}", f.into_raw_fd()).into())
+}
+
+/// The shared object in memory, loaded: from a memfd, else from a file in the run
+/// folder.
+fn load(so: &[u8]) -> Result<&'static crate::ffi::lib::LoadedLib, String> {
+    if let Some(lib) = in_memory(c"v2-program", so).and_then(|path| crate::ffi::lib::load_path(&path).ok()) {
+        return Ok(lib);
     }
     let path = crate::config::rundir::run_dir()?.join("program.so");
     std::fs::write(&path, so).map_err(|e| format!("cannot write {}: {}", path.display(), crate::syntax::span::os_message(&e)))?;
-    let c = CString::new(path.to_string_lossy().into_owned()).map_err(|_| "the temp folder's name holds a NUL".to_string())?;
-    // SAFETY: as above.
-    let lib = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-    if lib.is_null() {
-        let why = unsafe { libc::dlerror() };
-        let why = if why.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(why) }.to_string_lossy().into_owned() };
-        return Err(format!("cannot load the program's code: {why}"));
-    }
-    Ok(lib)
+    crate::ffi::lib::load_path(&path).map_err(|why| format!("cannot load the program's code: {why}"))
 }
 
 /// The interpreter of a carried program: its files added in the build's order, so
@@ -1561,8 +1513,7 @@ pub(crate) fn lang_missing(id: &str) -> Option<Flow> {
 }
 
 /// The blocks and the `import … from`, `extern` and `lang` statements of a carried program's
-/// sources, by (file, offset),
-/// as the compiled code names them.
+/// sources, by (file, offset), as the compiled code names them.
 #[derive(Default)]
 pub(crate) struct Sites {
     blocks: HashMap<(u32, u32), Rc<EngineBlock>>,
@@ -1629,22 +1580,14 @@ pub fn run(found: Found) -> i32 {
         Ok(lib) => lib,
         Err(why) => return damaged(&why),
     };
-    // SAFETY: the entry function `v2rt/host.c` defines, of the type `v2host.h` gives it.
-    let entry: Entry = unsafe {
-        let sym = libc::dlsym(lib, c"v2_carried".as_ptr());
-        if sym.is_null() {
-            return damaged("its code has no entry");
-        }
-        std::mem::transmute::<*mut c_void, Entry>(sym)
+    let (Some(entry), Some(held), Some(fork)) = (lib.symbol("v2_carried"), lib.symbol("v2_carried_held"), lib.symbol("v2_carried_fork")) else {
+        return damaged("its code has no entry");
     };
-    // SAFETY: `v2_carried_held` and `v2_carried_fork` of `v2rt/host.c`, of these types.
-    unsafe {
-        let (held, fork) = (libc::dlsym(lib, c"v2_carried_held".as_ptr()), libc::dlsym(lib, c"v2_carried_fork".as_ptr()));
-        if held.is_null() || fork.is_null() {
-            return damaged("its code has no entry");
-        }
+    // SAFETY: the functions `v2rt/host.c` defines, the entry of the type `v2host.h` gives it.
+    let entry = unsafe {
         let _ = HOOKS.set(Hooks { held: std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(held), fork: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(c_int)>(fork) });
-    }
+        std::mem::transmute::<*mut c_void, Entry>(entry)
+    };
     drop(payload);
     let (last_byte, last_err_byte) = crate::runtime::builtins::last_bytes();
     let api = V2Host {
@@ -1675,8 +1618,7 @@ pub fn run(found: Found) -> i32 {
     };
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.blocks = sites.blocks;
-        s.decls = sites.decls;
+        s.sites = sites;
         s.artifacts = artifacts;
     });
     // Every argument is the program's, as the system gave them.

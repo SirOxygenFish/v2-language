@@ -342,30 +342,6 @@ static inline const char* v2_last_error(void) {
     format!("{base}{wrappers}#endif\n")
 }
 
-/// A lowered type as the shim spells it: the exact-width names, so a typedef of the body never
-/// has to be visible to the generated code.
-fn c_type(t: CType) -> &'static str {
-    match t {
-        CType::Void => "void",
-        CType::Bool => "bool",
-        CType::Int { size: 1, signed: true } => "int8_t",
-        CType::Int { size: 1, signed: false } => "uint8_t",
-        CType::Int { size: 2, signed: true } => "int16_t",
-        CType::Int { size: 2, signed: false } => "uint16_t",
-        CType::Int { size: 4, signed: true } => "int32_t",
-        CType::Int { size: 4, signed: false } => "uint32_t",
-        CType::Int { signed: true, .. } => "int64_t",
-        CType::Int { signed: false, .. } => "uint64_t",
-        CType::F32 => "float",
-        CType::F64 => "double",
-        CType::Str => "const char*",
-        CType::OwnedStr => "char*",
-        CType::Ptr => "void*",
-        // Only rich parameters, which `slot_args` spells by their declarations.
-        CType::Struct => "void*",
-    }
-}
-
 /// C++'s headers and helpers before the shims (15.4): the error slot's text, and a
 /// `std::string` result as a `malloc` copy (one holding a NUL byte is a ConvertError).
 const CPP_HELPERS: &str = r#"#include <exception>
@@ -441,11 +417,12 @@ fn slot_args(sig: &Sig) -> Vec<String> {
         .collect()
 }
 
-/// A parameter of 15.3's table from its slot, as the lowered type.
+/// A parameter of 15.3's table from its slot, as the lowered type: the exact-width names, so a typedef of the body
+/// never has to be visible to the generated code.
 fn slot_value(ty: CType, k: usize) -> String {
     match ty {
-        CType::Int { signed: true, .. } => format!("({})v2_a[{k}].i", c_type(ty)),
-        CType::Int { signed: false, .. } => format!("({})v2_a[{k}].u", c_type(ty)),
+        CType::Int { size, signed: true } => format!("(int{}_t)v2_a[{k}].i", size * 8),
+        CType::Int { size, signed: false } => format!("(uint{}_t)v2_a[{k}].u", size * 8),
         CType::F64 => format!("v2_a[{k}].d"),
         CType::F32 => format!("(float)v2_a[{k}].d"),
         CType::Bool => format!("(v2_a[{k}].i != 0)"),
@@ -495,17 +472,9 @@ fn cpp_shim(name: &str, sig: &Sig) -> String {
     )
 }
 
-/// Library mode (15.4): `unit.c` with the body, one shim per export and the `__v2_*` functions.
-pub fn c_library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Generated {
-    library(body, exports, imports, false)
-}
-
-/// Library mode for C++ (15.4): `unit.cpp`, its headers and helpers, then shims with `try`.
-pub fn cpp_library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Generated {
-    library(body, exports, imports, true)
-}
-
-fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool) -> Generated {
+/// Library mode (15.4): `unit.c` with the body, one shim per export and the `__v2_*` functions; for C++ `unit.cpp`,
+/// its headers and helpers first, and shims with `try`.
+pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool) -> Generated {
     let mut gen = String::from(if cpp { CPP_HELPERS } else { "" });
     // An owned result or a C++ string parameter, on either side of an `#ifdef` pair (15.2).
     if cpp && exports.iter().any(|(_, s)| s.ret == CType::OwnedStr || s.params.iter().any(|p| p.non_null) || s.ret_spelling.contains("std::string") || s.params.iter().any(|p| p.spelling.contains("std::string"))) {
@@ -602,7 +571,7 @@ mod tests {
     fn a_library_unit_holds_the_body_shims_and_tail() {
         let hyp = sig("hypot3", CType::F64, &[CType::F64, CType::F64, CType::F64]);
         let hello = sig("hello", CType::Void, &[]);
-        let g = c_library("double hypot3(double x, double y, double z) { return 0; }", &[("hypot3", &hyp), ("hello", &hello)], &[]);
+        let g = library("double hypot3(double x, double y, double z) { return 0; }", &[("hypot3", &hyp), ("hello", &hello)], &[], false);
         assert!(g.source.starts_with("#include \"v2.h\"\n#line 1 \"__v2_body\"\ndouble hypot3"));
         // One signature for every shim (15.4): the arguments come out of their slots as the
         // lowered types, the result goes into `*v2_r`.
@@ -612,12 +581,12 @@ mod tests {
         // Each type's way in and out.
         let int = |size, signed| CType::Int { size, signed };
         let mixed = sig("m", int(4, false), &[int(1, true), int(8, false), CType::F32, CType::Bool, CType::Str]);
-        let unit = c_library("", &[("m", &mixed)], &[]);
+        let unit = library("", &[("m", &mixed)], &[], false);
         assert!(unit.source.contains("    v2_r->u = (uint64_t)m((int8_t)v2_a[0].i, (uint64_t)v2_a[1].u, (float)v2_a[2].d, (v2_a[3].i != 0), (const char*)v2_a[4].p);\n"), "{}", unit.source);
         assert!(v2_h(&[]).contains("typedef union v2_slot {\n    int64_t i;\n    uint64_t u;\n    double d;\n    const void* p;\n} v2_slot;\n"));
         assert!(!g.prelude.contains("hypot3(double x"), "the body isn't part of the prelude");
         // Position-independent: the same body gives the same prelude.
-        assert_eq!(g.prelude, c_library("double hypot3(double a, double b, double c) { return 1; }", &[("hypot3", &hyp), ("hello", &hello)], &[]).prelude);
+        assert_eq!(g.prelude, library("double hypot3(double a, double b, double c) { return 1; }", &[("hypot3", &hyp), ("hello", &hello)], &[], false).prelude);
     }
 
     #[test]
@@ -627,7 +596,7 @@ mod tests {
         greet.params[0].non_null = true;
         let raw = sig("raw", CType::OwnedStr, &[CType::Str]);
         let hello = sig("hello", CType::Void, &[]);
-        let g = cpp_library("std::string greet(const std::string& n) { return n; }", &[("greet", &greet), ("raw", &raw), ("hello", &hello)], &[]);
+        let g = library("std::string greet(const std::string& n) { return n; }", &[("greet", &greet), ("raw", &raw), ("hello", &hello)], &[], true);
         assert_eq!(g.file, "unit.cpp");
         assert!(g.source.contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_exception(typeid(e), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", g.source);
         // A char* result is the function's own malloc'd string: __v2_owned's char* overload.
@@ -635,13 +604,13 @@ mod tests {
         assert!(g.source.contains("int __v2_flush(void) {\n    int failed = 0;\n#if defined(_GLIBCXX_IOSTREAM)"));
         assert!(g.source.contains("#include <string>\n"), "a string export brings <string>");
         let plain = sig("plain", CType::Int { size: 4, signed: true }, &[CType::Int { size: 4, signed: true }]);
-        assert!(!cpp_library("int plain(int x) { return x; }", &[("plain", &plain)], &[]).source.contains("<string>"), "no string export, no <string>");
+        assert!(!library("int plain(int x) { return x; }", &[("plain", &plain)], &[], true).source.contains("<string>"), "no string export, no <string>");
         assert!(g.source.contains("    try {\n        hello();\n    }"));
         // The shims' lines are counted after the helpers, in `__v2_gen`.
         let helpers = (CPP_HELPERS.lines().count() + CPP_STRING_HELPERS.lines().count()) as u32;
         assert_eq!(g.shim_lines[0].0, helpers + 1);
         // C's unit is unchanged by C++'s (its cache keys stay).
-        assert!(!c_library("int f(void) { return 0; }", &[], &[]).source.contains("try"));
+        assert!(!library("int f(void) { return 0; }", &[], &[], false).source.contains("try"));
     }
 
     #[test]

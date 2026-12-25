@@ -753,17 +753,12 @@ fn keep(cache: &Path, key: &str, list: &[(&str, &[u8])], all: &[Listed], exe: &s
     let at = |e| Failed::Write(root.clone(), e);
     super::cache::sweep(cache);
     let tmp = super::cache::temp_dir(cache, key).map_err(at)?;
-    let made = copy_out(&tmp, list, exe, start).and_then(|()| {
-        // Someone deleted part of the copy there; or another start made it whole meanwhile.
-        if !whole() {
-            let _ = std::fs::remove_dir_all(&root);
-        }
-        super::cache::commit(cache, &tmp, key, all.first().map_or("", |f| f.path)).map_err(at)
-    });
-    if made.is_err() {
-        let _ = std::fs::remove_dir_all(&tmp);
+    copy_out(&tmp, list, exe, start)?;
+    // Someone deleted part of the copy there; or another start made it whole meanwhile.
+    if !whole() {
+        let _ = std::fs::remove_dir_all(&root);
     }
-    made
+    super::cache::commit(cache, &tmp, key, all.first().map_or("", |f| f.path)).map_err(at)
 }
 
 /// The list's folders, files and links made under `root`.

@@ -405,12 +405,7 @@ struct Walk<'a, 'i> {
 
 impl<'a> Walk<'a, '_> {
     fn var(&mut self, v: Var) -> u32 {
-        if let Some(&c) = self.vars.get(&v) {
-            return c;
-        }
-        let c = self.g.cell();
-        self.vars.insert(v, c);
-        c
+        *self.vars.entry(v).or_insert_with(|| self.g.cell())
     }
 
     /// The name declared at `n` gets `v`.
@@ -457,21 +452,11 @@ impl<'a> Walk<'a, '_> {
     }
 
     fn list_at(&mut self, at: usize) -> u32 {
-        if let Some(&c) = self.lists.get(&at) {
-            return c;
-        }
-        let c = self.g.cell();
-        self.lists.insert(at, c);
-        c
+        *self.lists.entry(at).or_insert_with(|| self.g.cell())
     }
 
     fn dict_at(&mut self, at: usize) -> u32 {
-        if let Some(&s) = self.dicts.get(&at) {
-            return s;
-        }
-        let s = self.g.shape(BTreeMap::new());
-        self.dicts.insert(at, s);
-        s
+        *self.dicts.entry(at).or_insert_with(|| self.g.shape(BTreeMap::new()))
     }
 
     /// A new list made by the expression at `at`, with the items `v` can be.

@@ -463,43 +463,29 @@ pub fn definitions(body: &str) -> Vec<Def> {
 }
 
 /// A number's or `bool`'s C type in a callback's trampoline; `bool` crosses as a byte.
-fn c_name(t: &CTy) -> &'static str {
+fn c_name(t: &CTy) -> String {
     match t {
-        CTy::Bool => "uint8_t",
-        CTy::Int { size: 1, signed: true, .. } => "int8_t",
-        CTy::Int { size: 1, signed: false, .. } => "uint8_t",
-        CTy::Int { size: 2, signed: true, .. } => "int16_t",
-        CTy::Int { size: 2, signed: false, .. } => "uint16_t",
-        CTy::Int { size: 4, signed: true, .. } => "int32_t",
-        CTy::Int { size: 4, signed: false, .. } => "uint32_t",
-        CTy::Int { signed: true, .. } => "int64_t",
-        CTy::Int { signed: false, .. } => "uint64_t",
-        CTy::F32 => "float",
-        CTy::F64 => "double",
-        _ => "void",
+        CTy::Bool => "uint8_t".into(),
+        CTy::Int { .. } => format!("{}_t", rt_name(t)),
+        CTy::F32 => "float".into(),
+        CTy::F64 => "double".into(),
+        _ => "void".into(),
     }
 }
 
 /// The type a callback's function pointer has: `bool` is C's `_Bool`.
-fn c_real(t: &CTy) -> &'static str {
-    if *t == CTy::Bool { "_Bool" } else { c_name(t) }
+fn c_real(t: &CTy) -> String {
+    if *t == CTy::Bool { "_Bool".into() } else { c_name(t) }
 }
 
 /// The Go type package `rt` gives a callback's C type (`int64_t` is `int64`).
-fn rt_name(t: &CTy) -> &'static str {
+fn rt_name(t: &CTy) -> String {
     match t {
-        CTy::Bool => "bool",
-        CTy::Int { size: 1, signed: true, .. } => "int8",
-        CTy::Int { size: 1, signed: false, .. } => "uint8",
-        CTy::Int { size: 2, signed: true, .. } => "int16",
-        CTy::Int { size: 2, signed: false, .. } => "uint16",
-        CTy::Int { size: 4, signed: true, .. } => "int32",
-        CTy::Int { size: 4, signed: false, .. } => "uint32",
-        CTy::Int { signed: true, .. } => "int64",
-        CTy::Int { signed: false, .. } => "uint64",
-        CTy::F32 => "float32",
-        CTy::F64 => "float64",
-        _ => "",
+        CTy::Bool => "bool".into(),
+        CTy::Int { size, signed, .. } => format!("{}int{}", if *signed { "" } else { "u" }, size * 8),
+        CTy::F32 => "float32".into(),
+        CTy::F64 => "float64".into(),
+        _ => String::new(),
     }
 }
 
@@ -508,7 +494,7 @@ fn rt_name(t: &CTy) -> &'static str {
 fn trampoline(i: usize, t: usize, f: &FnTy) -> (String, String) {
     let name = format!("__v2_cb_{i}_{t}");
     let params: Vec<String> = f.params.iter().enumerate().map(|(k, p)| format!(", {} a{k}", c_name(&p.c))).collect();
-    let real: Vec<&str> = f.params.iter().map(|p| c_real(&p.c)).collect();
+    let real: Vec<String> = f.params.iter().map(|p| c_real(&p.c)).collect();
     let args: Vec<String> = (0..f.params.len()).map(|k| format!("a{k}")).collect();
     let call = format!("(({} (*)({}))f)({})", c_real(&f.ret), if real.is_empty() { "void".to_string() } else { real.join(", ") }, args.join(", "));
     let ret = if f.ret == CTy::Void { format!("{call};") } else { format!("return {call};") };

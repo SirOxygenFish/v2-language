@@ -694,6 +694,20 @@ static inline int64_t v2_mod(int64_t x, int64_t y) {
     int64_t m = x % y;
     return m != 0 && ((m < 0) != (y < 0)) ? m + y : m;
 }
+/* An int and a float, exactly (5.2): whether they are equal; -1, 0, 1, or 2 when f is NaN. */
+#define V2_TWO_63 9223372036854775808.0
+static inline int v2_eq_if(int64_t i, double f) {
+    return f == __builtin_trunc(f) && f >= -V2_TWO_63 && f < V2_TWO_63 && (int64_t)f == i;
+}
+static inline int v2_cmp_if(int64_t i, double f) {
+    if (f != f) return 2;
+    if (f >= V2_TWO_63) return -1;
+    if (f < -V2_TWO_63) return 1;
+    double t = __builtin_trunc(f);
+    int64_t ti = (int64_t)t;
+    if (i != ti) return i < ti ? -1 : 1;
+    return f > t ? -1 : f < t ? 1 : 0;
+}
 /* div(x, y) that has a result. */
 static inline int64_t v2_div(int64_t x, int64_t y) {
     int64_t q = x / y;

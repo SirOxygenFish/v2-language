@@ -6,21 +6,16 @@
 #include <stdlib.h>
 
 #define MAX_VALUE_DEPTH 1000
-#define TWO_63 9223372036854775808.0
 #define MAX_ITEMS 100000000ULL
 
 static int too_deep(void) { return v2_fail("RecursionError", "value nested too deeply (or cyclic)"); }
 
 /* -- equality (5.2) ------------------------------------------------------------------------------ */
 
-static int int_float_eq(int64_t i, double f) {
-    return f == trunc(f) && f >= -TWO_63 && f < TWO_63 && (int64_t)f == i;
-}
-
 int v2_same_at(const V *a, const V *b) {
     if (a->t != b->t) {
-        if (a->t == T_INT && b->t == T_FLOAT) return int_float_eq(a->i, b->f);
-        if (a->t == T_FLOAT && b->t == T_INT) return int_float_eq(b->i, a->f);
+        if (a->t == T_INT && b->t == T_FLOAT) return v2_eq_if(a->i, b->f);
+        if (a->t == T_FLOAT && b->t == T_INT) return v2_eq_if(b->i, a->f);
         return a->t == T_EMPTY || b->t == T_EMPTY ? -1 : 0;
     }
     switch (a->t) {
@@ -96,19 +91,6 @@ int v2_eq(V a, V b, int *out) { return eq_at(a, b, 0, out); }
 
 /* -- ordering (5.2) ------------------------------------------------------------------------------ */
 
-/* -1, 0, 1, or 2 when f is NaN. */
-static int cmp_int_float(int64_t i, double f) {
-    if (isnan(f)) return 2;
-    if (f >= TWO_63) return -1;
-    if (f < -TWO_63) return 1;
-    double t = trunc(f);
-    int64_t ti = (int64_t)t;
-    if (i < ti) return -1;
-    if (i > ti) return 1;
-    double frac = f - t;
-    return frac > 0 ? -1 : frac < 0 ? 1 : 0;
-}
-
 static int text_and_number(V a, V b) {
     int an = a.t == T_INT || a.t == T_FLOAT, bn = b.t == T_INT || b.t == T_FLOAT;
     return (a.t == T_STR && bn) || (an && b.t == T_STR);
@@ -122,9 +104,9 @@ int v2_order_text(const Str *a, const Str *b) {
 int v2_order(V a, V b, const char *op, int *out) {
     if (a.t == T_INT && b.t == T_INT) *out = a.i < b.i ? -1 : a.i > b.i;
     else if (a.t == T_FLOAT && b.t == T_FLOAT) *out = isnan(a.f) || isnan(b.f) ? 2 : a.f < b.f ? -1 : a.f > b.f;
-    else if (a.t == T_INT && b.t == T_FLOAT) *out = cmp_int_float(a.i, b.f);
+    else if (a.t == T_INT && b.t == T_FLOAT) *out = v2_cmp_if(a.i, b.f);
     else if (a.t == T_FLOAT && b.t == T_INT) {
-        int c = cmp_int_float(b.i, a.f);
+        int c = v2_cmp_if(b.i, a.f);
         *out = c == 2 ? 2 : -c;
     } else if (a.t == T_STR && b.t == T_STR) {
         int c = v2_order_text((Str *)a.o, (Str *)b.o);

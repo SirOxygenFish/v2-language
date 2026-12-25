@@ -1,7 +1,6 @@
 //! Compiled blocks: the build bridge (INTERNALS ch. 15).
 //!
-//! `@c` (2.3) and `@rust` (2.5) blocks, on Linux (C++ comes with 2.4): a definition block is built into a
-//! native library, cached under `~/.v2/cache/build`, loaded and its exports called through
+//! `@c`, `@cpp`, `@rust`, `@zig` and `@go` blocks: a definition block is built into a native library, cached under `~/.v2/cache/build`, loaded and its exports called through
 //! `ffi/call`; a block without `@export` is built into a program and run (15.5). The pipeline is
 //! 15.1's: body, signatures (no toolchain), generation, the cache, and only on a miss the
 //! toolchain and the build; then load and bind, or run.
@@ -82,8 +81,6 @@ pub struct Artifact {
 /// header's, a linker's), with no position.
 struct Diagnostic {
     span: Option<Span>,
-    /// `None`: kept verbatim.
-    at: Option<(String, u32, u32)>,
     severity: String,
     message: String,
 }
@@ -106,11 +103,7 @@ fn other_diagnostic(line: &str) -> Option<&'static str> {
 
 /// A byte column of a body line (gcc and clang count bytes under `#line`) as a character column.
 fn char_col(line: &str, byte_col: u32) -> u32 {
-    let mut cut = (byte_col as usize).saturating_sub(1).min(line.len());
-    while !line.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    line[..cut].chars().count() as u32 + 1
+    line[..line.floor_char_boundary((byte_col as usize).saturating_sub(1))].chars().count() as u32 + 1
 }
 
 /// A compiled block's language.
@@ -373,13 +366,7 @@ fn go_view(output: &str, i: usize) -> (String, bool) {
 /// The environment of a `go build` (15.7): no toolchain download, cgo on, modules from the
 /// require lines, no workspace of a folder above the build's, V2's own system.
 fn go_env() -> Vec<(OsString, OsString)> {
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        "x86" => "386",
-        other => other,
-    };
-    [("GOTOOLCHAIN", "local"), ("CGO_ENABLED", "1"), ("GOFLAGS", "-mod=mod"), ("GO111MODULE", "on"), ("GOWORK", "off"), ("GOOS", std::env::consts::OS), ("GOARCH", arch)].into_iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+    [("GOTOOLCHAIN", "local"), ("CGO_ENABLED", "1"), ("GOFLAGS", "-mod=mod"), ("GO111MODULE", "on"), ("GOWORK", "off"), ("GOOS", "linux"), ("GOARCH", "amd64")].into_iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
 }
 
 /// The `@import` item of a block whose local name (the alias, else the name) is `local`.
@@ -591,7 +578,7 @@ pub(crate) fn compiled_tag(id: &str) -> &'static str {
 }
 
 impl Interp {
-    /// A `@c` or `@rust` block reached (12.1 step 6, ch. 15): a definition block's exports, or a
+    /// A compiled block reached (12.1 step 6, ch. 15): a definition block's exports, or a
     /// program's value.
     pub(crate) fn run_compiled(&mut self, b: &Rc<EngineBlock>, tag: &'static str, want_value: bool) -> Exec<(Value, Vec<Export>)> {
         let at = b.tag.span;
@@ -678,8 +665,8 @@ impl Interp {
             let named: Vec<(&str, &Sig)> = exports.iter().map(|(n, s, _, _)| (&**n, s)).collect();
             let imports: Vec<&str> = imports.iter().map(|i| &**i).collect();
             let gen = match lang {
-                Lang::C => shims::c_library(&b.body, &named, &imports),
-                Lang::Cpp => shims::cpp_library(&b.body, &named, &imports),
+                Lang::C => shims::library(&b.body, &named, &imports, false),
+                Lang::Cpp => shims::library(&b.body, &named, &imports, true),
                 Lang::Rust => rust::library(&b.body, &named, &imports),
                 Lang::Zig => zig::library(&b.body, &named, &imports),
                 Lang::Go => unreachable!("15.4: a Go block with @export is built into the run's Go library"),
@@ -838,13 +825,10 @@ impl Interp {
         let io = |what: &str, e: std::io::Error| flow("IOError", format!("cannot build {}: {what}: {}", "the block", crate::syntax::span::os_message(&e)));
         cache::sweep(root);
         let tmp = cache::temp_dir(root, k).map_err(|e| self.raise(io("cannot make a build folder", e), at))?;
-        let cleanup = |tmp: &Path| {
-            let _ = std::fs::remove_dir_all(tmp);
-        };
         // cargo's package: named by the key, so builds sharing its target folder never share an
         // artifact (15.7).
         let pkg = format!("v2block_{}", &k[..16]);
-        let written = std::fs::write(tmp.join(gen.file), &gen.source)
+        std::fs::write(tmp.join(gen.file), &gen.source)
             .and_then(|()| match &gen.header {
                 Some(h) => std::fs::write(tmp.join("v2.h"), h),
                 None => Ok(()),
@@ -871,11 +855,8 @@ impl Interp {
                     std::fs::write(tmp.join("Cargo.toml"), manifest)
                 }
                 None => Ok(()),
-            });
-        if let Err(e) = written {
-            cleanup(&tmp);
-            return Err(self.raise(io("cannot write its source", e), at));
-        }
+            })
+            .map_err(|e| self.raise(io("cannot write its source", e), at))?;
         let mut argv: Vec<OsString> = match cargo {
             Some(c) => vec![c.program.clone()],
             None => program.to_vec(),
@@ -906,18 +887,12 @@ impl Interp {
         }
         let ran = crate::engines::process::run_captured_in(&argv, &tmp, &env, None, None);
         crate::engines::process::stop_if_interrupted();
-        let done = match ran {
-            Ok(d) => d,
-            Err(spawn) => {
-                cleanup(&tmp);
-                return Err(self.raise(flow("LangNotFoundError", spawn.message), at));
-            }
-        };
+        let done = ran.map_err(|spawn| self.raise(flow("LangNotFoundError", spawn.message), at))?;
         let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let output = match cargo {
             // cargo's JSON lines hold rustc's; its artifact moves into the build folder.
             Some(_) => {
-                let built = if gen.file == "lib.rs" { format!("{}{pkg}{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX) } else { format!("{pkg}{}", std::env::consts::EXE_SUFFIX) };
+                let built = if gen.file == "lib.rs" { format!("lib{pkg}.so") } else { pkg.clone() };
                 let from = target.join("release").join(built);
                 if done.status.success() && std::fs::rename(&from, tmp.join(name)).is_err() {
                     let _ = std::fs::copy(&from, tmp.join(name));
@@ -932,15 +907,11 @@ impl Interp {
         };
         let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
         if !done.status.success() || !tmp.join(name).is_file() {
-            cleanup(&tmp);
             return Ok(Err((output, done.status.describe())));
         }
         // Only the artifact and build.log stay (15.6): not cargo's copies of path crates either.
         keep_only(&tmp, name);
-        if let Err(e) = cache::commit(root, &tmp, k, name) {
-            cleanup(&tmp);
-            return Err(self.raise(io("cannot store it in the build cache", e), at));
-        }
+        cache::commit(root, &tmp, k, name).map_err(|e| self.raise(io("cannot store it in the build cache", e), at))?;
         Ok(Ok(()))
     }
 
@@ -958,10 +929,6 @@ impl Interp {
         };
         for (place, severity, message) in raw {
             let (span, message) = match place {
-                Place::Other => {
-                    diags.push(Diagnostic { span: None, at: None, severity, message });
-                    continue;
-                }
                 Place::Gen(n) => {
                     // A shim's line: the export it is for, at the `@export` item (or `*`) that
                     // made it (15.7).
@@ -986,14 +953,12 @@ impl Interp {
                     });
                     (self.sm.span_at(file, line, col), message)
                 }
-                Place::Body(..) => (None, message),
+                _ => (None, message),
             };
-            let at = span.map(|s| (display.to_string(), s.line, s.col));
-            diags.push(Diagnostic { span, at, severity, message });
+            diags.push(Diagnostic { span, severity, message });
         }
-        let first = diags.iter().find(|d| d.severity.ends_with("error") && d.at.is_some());
         // The diagnostic the message gives, which the printed list leaves out.
-        let headline = diags.iter().position(|d| d.severity.ends_with("error") && d.at.is_some()).or_else(|| diags.iter().position(|d| d.severity.ends_with("error")));
+        let headline = diags.iter().position(|d| d.severity.ends_with("error") && d.span.is_some()).or_else(|| diags.iter().position(|d| d.severity.ends_with("error")));
         let reason = match headline {
             Some(i) => diags[i].message.clone(),
             // A linker's error (`undefined reference to 'sqrt'`) names no line of the block: the
@@ -1005,8 +970,8 @@ impl Interp {
             .iter()
             .map(|d| {
                 let mut m = DictMap::new();
-                let (file, line, col) = match &d.at {
-                    Some((f, l, c)) => (Value::str(f), Value::Int((*l).into()), Value::Int((*c).into())),
+                let (file, line, col) = match d.span {
+                    Some(s) => (Value::str(&display), Value::Int(s.line.into()), Value::Int(s.col.into())),
                     None => (Value::Null, Value::Null, Value::Null),
                 };
                 m.insert("file".into(), file);
@@ -1017,13 +982,9 @@ impl Interp {
                 Value::dict(m)
             })
             .collect();
-        let mut cut = output.len().min(MAX_OUTPUT);
-        while !output.is_char_boundary(cut) {
-            cut -= 1;
-        }
         let mut data = DictMap::new();
         data.insert("diagnostics".into(), Value::list(list));
-        data.insert("output".into(), Value::str(&output[..cut]));
+        data.insert("output".into(), Value::str(&output[..output.floor_char_boundary(MAX_OUTPUT)]));
         e.data = Value::dict(data);
         // Uncaught, it prints its other diagnostics after the excerpt; warnings never (2.4, 15.7).
         let printed: Vec<String> = diags
@@ -1032,15 +993,15 @@ impl Interp {
             .filter(|&(i, d)| d.severity != "warning" && Some(i) != headline)
             .map(|(_, d)| d)
             .take(MAX_PRINTED)
-            .map(|d| match &d.at {
-                Some((file, line, col)) => format!("  {file}:{line}:{col}: {}: {}\n", d.severity, d.message),
+            .map(|d| match d.span {
+                Some(s) => format!("  {display}:{}:{}: {}: {}\n", s.line, s.col, d.severity, d.message),
                 None => format!("  {}\n", d.message),
             })
             .collect();
         if !printed.is_empty() {
             let _ = e.detail.set(printed.concat().into());
         }
-        let span = first.and_then(|d| d.span).unwrap_or(b.tag.span);
+        let span = headline.and_then(|i| diags[i].span).unwrap_or(b.tag.span);
         self.raise(Flow::Error(Rc::new(e)), span)
     }
 
@@ -1079,10 +1040,7 @@ impl Interp {
         }
         cache::sweep(&root);
         let tmp = cache::temp_dir(&root, &k).map_err(|e| self.raise(io("cannot make a build folder", e), at))?;
-        if let Err(e) = std::fs::write(tmp.join(&source), b.body.replace("\r\n", "\n")) {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err(self.raise(io("cannot write its source", e), at));
-        }
+        std::fs::write(tmp.join(&source), b.body.replace("\r\n", "\n")).map_err(|e| self.raise(io("cannot write its source", e), at))?;
         let argv: Vec<OsString> = self
             .registry
             .run_command(engine)
@@ -1094,13 +1052,7 @@ impl Interp {
             .collect();
         let ran = crate::engines::process::run_captured_in(&argv, &tmp, &[], None, None);
         crate::engines::process::stop_if_interrupted();
-        let done = match ran {
-            Ok(d) => d,
-            Err(spawn) => {
-                let _ = std::fs::remove_dir_all(&tmp);
-                return Err(self.raise(flow("LangNotFoundError", spawn.message), at));
-            }
-        };
+        let done = ran.map_err(|spawn| self.raise(flow("LangNotFoundError", spawn.message), at))?;
         let output = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
         let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
@@ -1113,7 +1065,6 @@ impl Interp {
             if let Ok(real) = tmp.canonicalize() {
                 folders.push(format!("{}/", real.display()));
             }
-            let _ = std::fs::remove_dir_all(&tmp);
             let output = folders.iter().fold(output, |o, f| o.replace(f.as_str(), ""));
             let fixed = match (done.status.success(), made) {
                 (false, _) => None,
@@ -1123,10 +1074,7 @@ impl Interp {
             return Err(self.custom_build_error(b, &source, &output, fixed, &done.status.describe()));
         }
         keep_only(&tmp, &name);
-        let entry = cache::commit(&root, &tmp, &k, &name).map_err(|e| {
-            let _ = std::fs::remove_dir_all(&tmp);
-            self.raise(io("cannot store it in the build cache", e), at)
-        })?;
+        let entry = cache::commit(&root, &tmp, &k, &name).map_err(|e| self.raise(io("cannot store it in the build cache", e), at))?;
         Ok(entry.join(&name))
     }
 
@@ -1199,12 +1147,8 @@ impl Interp {
         }
         let span = first_place;
         let mut e = ErrorValue::new("BuildError", format!("{} failed to compile: {reason}", self.block_name(b)));
-        let mut cut = shown.len().min(MAX_OUTPUT);
-        while !shown.is_char_boundary(cut) {
-            cut -= 1;
-        }
         let mut data = DictMap::new();
-        data.insert("output".into(), Value::str(&shown[..cut]));
+        data.insert("output".into(), Value::str(&shown[..shown.floor_char_boundary(MAX_OUTPUT)]));
         e.data = Value::dict(data);
         // Uncaught, it prints the output's other lines after the excerpt, as many as a compiled
         // block's diagnostics (2.4).
@@ -1262,7 +1206,7 @@ impl Interp {
         // Go's runtime threads take the loading thread's signal mask (15.8).
         let loaded = if group.is_some() { crate::engines::process::with_interrupts_blocked(|| crate::ffi::lib::load_path(path)) } else { crate::ffi::lib::load_path(path) };
         let lib = loaded.map_err(|text| {
-            let damaged = ["invalid ELF header", "file too short", "cannot read file data", "not a mach-o file", "(os error 193)", "(os error 1006)"].iter().any(|m| text.contains(m));
+            let damaged = ["invalid ELF header", "file too short", "cannot read file data"].iter().any(|m| text.contains(m));
             (format!("cannot load the library of {}: {text}", self.block_name(b)), damaged)
         })?;
         let mut missing = Vec::new();

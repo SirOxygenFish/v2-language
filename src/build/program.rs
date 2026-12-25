@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 
 mod calls;
 mod known;
@@ -21,7 +21,7 @@ mod lent;
 mod texts;
 
 use super::packed::Ask;
-use super::typed::{infer, int_lit, Held};
+use super::typed::{infer, int_lit, sign, Held};
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::interp::pairs_texts;
@@ -65,7 +65,7 @@ const PIECE: usize = 16_000;
 /// Generated C past which its functions go in files compiled at once (`split`).
 const SPLIT: usize = 256 << 10;
 
-/// The builtins a built program doesn't have (23.1).
+/// The builtins a built program has only when it carries the runtime (23.6).
 const ENGINE_BUILTINS: [&str; 1] = ["has_lang"];
 
 /// The builtins a built program has, in its table's order: the engine builtins only when it
@@ -97,18 +97,18 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
     };
     // What each import statement finds.
     let (outcomes, order) = import_outcomes(&mut sm, file, &program, &parsed);
-    // What a built program can't hold, the first in source order, the entry file first (23.1).
-    let programs: Vec<&[Stmt]> = std::iter::once(&program[..]).chain(order.iter().filter_map(|p| match parsed.get(p) {
-        Some(Parsed::Ok { program, .. }) => Some(&program[..]),
+    let programs: Vec<(FileId, &[Stmt])> = std::iter::once((file, &program[..])).chain(order.iter().filter_map(|p| match parsed.get(p) {
+        Some(Parsed::Ok { file, program }) => Some((*file, &program[..])),
         _ => None,
     })).collect();
     // A program with a block carries the runtime (23.6), which then does what its blocks need.
-    let carried = programs.iter().any(|p| has_block(p));
+    let carried = programs.iter().any(|(_, p)| has_block(p));
     let reg = carried.then(|| crate::engines::registry::Registry::real(cfg.clone(), crate::engines::resolve::CacheMode::ReadWrite));
-    for prog in &programs {
-        if let Some((span, what)) = refused(prog, reg.as_ref()) {
+    // What a built program can't hold, the first in source order, the entry file first (23.1).
+    for (_, prog) in &programs {
+        if let Some(span) = computed_lang(prog) {
             let f = sm.file(span.file);
-            stderrln!("{}:{}:{}: v2 build can't build {what}: run the script with v2 {path}", f.display, span.line, span.col);
+            stderrln!("{}:{}:{}: v2 build can't build a lang statement's value that isn't a literal: run the script with v2 {path}", f.display, span.line, span.col);
             return 1;
         }
     }
@@ -122,14 +122,6 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
     gen.carried = reg.as_ref();
     // A build a run started (23.5): each file's folder is script_dir(), as in the run.
     gen.absolute_dirs = for_run.is_some();
-    let mut typed_files: Vec<(FileId, &[Stmt])> = vec![(file, &program[..])];
-    for p in &order {
-        if let Some(Parsed::Ok { file: f, program: prog }) = parsed.get(p) {
-            if !typed_files.iter().any(|(x, _)| x == f) {
-                typed_files.push((*f, &prog[..]));
-            }
-        }
-    }
     // The file each import statement finds.
     let entry = &sm.file(file).path;
     let finds = outcomes.iter().filter_map(|(&at, found)| match found {
@@ -140,7 +132,7 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
         },
         _ => None,
     });
-    gen.typed = super::typed::Plan::new(&typed_files, &finds.collect());
+    gen.typed = super::typed::Plan::new(&programs, &finds.collect());
     let c = gen.program(file, &program);
     let nfiles = gen.files.len();
     // Next to the script as it was named (a link's own folder, not its target's: DOCS 15.1).
@@ -348,96 +340,69 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
     super::cache::sweep(&root);
     if !objects.iter().all(|o| rt.join(o).is_file()) {
         let tmp = super::cache::temp_dir(&root, &rt_name).map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
-        let built = (|| {
-            for (name, text) in &runtime {
-                std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))?;
-            }
-            let names: Vec<&str> = runtime.iter().map(|(n, _)| *n).filter(|n| n.ends_with(".c")).collect();
-            compile_each(&cc, flags, &names, &tmp)
-        })();
-        if let Err(f) = built {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err(f);
+        for (name, text) in &runtime {
+            std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))?;
         }
+        let names: Vec<&str> = runtime.iter().map(|(n, _)| *n).filter(|n| n.ends_with(".c")).collect();
+        compile_each(&cc, flags, &names, &tmp)?;
         super::cache::commit(&root, &tmp, &rt_name, "builtins.o").map_err(|e| Failure::Io(format!("cannot keep the runtime's build: {e}")))?;
     }
-    let tmp = super::cache::temp_dir(&root, "prog").map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
+    let mut tmp = super::cache::temp_dir(&root, "prog").map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
+    if cfg!(debug_assertions) && std::env::var_os("V2_TEST_BUILD_KEEP").is_some() {
+        stderrln!("v2: kept {}", tmp.display());
+        tmp.keep = true;
+    }
     let headers = runtime.iter().copied().filter(|(n, _)| *n == "v2rt.h" || *n == "v2host.h");
-    let written = headers.chain(files.iter().map(|(n, c)| (n.as_str(), c.as_str()))).try_for_each(|(name, text)| {
-        std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))
-    });
-    if let Err(f) = written {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Err(f);
+    for (name, text) in headers.chain(files.iter().map(|(n, c)| (n.as_str(), c.as_str()))) {
+        std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))?;
     }
     // Several files: each compiled at once, then linked.
     let sources: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).filter(|n| n.ends_with(".c")).collect();
     let mut inputs: Vec<OsString> = sources.iter().map(OsString::from).collect();
-    let mut r = Ok(());
     if sources.len() > 1 {
-        r = compile_each(&cc, flags, &sources, &tmp);
+        compile_each(&cc, flags, &sources, &tmp)?;
         inputs = sources.iter().map(|n| OsString::from(n.replace(".c", ".o"))).collect();
     }
-    if r.is_ok() {
-        let mut argv = cc.clone();
-        argv.extend(flags.iter().map(OsString::from));
-        if carry.is_some() {
-            argv.push("-shared".into());
-        }
-        argv.extend(inputs);
-        argv.extend(objects.iter().map(|o| rt.join(o).into_os_string()));
-        argv.extend(["-o", "prog", "-lm", "-lpthread"].map(OsString::from));
-        r = run_cc(&argv, &tmp);
+    let mut argv = cc.clone();
+    argv.extend(flags.iter().map(OsString::from));
+    if carry.is_some() {
+        argv.push("-shared".into());
     }
+    argv.extend(inputs);
+    argv.extend(objects.iter().map(|o| rt.join(o).into_os_string()));
+    argv.extend(["-o", "prog", "-lm", "-lpthread"].map(OsString::from));
+    run_cc(&argv, &tmp)?;
+    let prog = tmp.join("prog");
+    let unwritten = |to: &Path, e: std::io::Error| Failure::Io(format!("cannot write {}: {e}", to.display()));
+    let mut chosen = None;
+    if let (Some(entries), Some(packing)) = (carry, packing) {
+        let exe = tmp.join("trial");
+        let trial = [entries, &[("trial".to_string(), packing.script.as_os_str().as_encoded_bytes().to_vec())]].concat();
+        carry_in_place(&prog, &trial, None, &exe).map_err(|e| unwritten(&exe, e))?;
+        chosen = Some(packing.trial(&exe).map_err(Failure::NotPacked)?);
+    }
+    match carry {
+        None => put_in_place(&prog, out),
+        Some(entries) if chosen.is_some() => {
+            // Made in the temp folder: a build that is ended while it compresses leaves nothing beside `out`.
+            let whole = tmp.join("whole");
+            carry_in_place(&prog, entries, chosen.as_ref(), &whole).map_err(|e| unwritten(&whole, e))?;
+            put_in_place(&whole, out)
+        }
+        Some(entries) => carry_in_place(&prog, entries, None, out),
+    }
+    .map_err(|e| unwritten(out, e))?;
+    // After the program: a build that made none adds nothing.
     let (mut report, mut not_listed) = (String::new(), None);
-    if r.is_ok() {
-        let prog = tmp.join("prog");
-        let mut chosen = None;
-        if let (Some(entries), Some(packing)) = (carry, packing) {
-            let exe = tmp.join("trial");
-            let trial = [entries, &[("trial".to_string(), packing.script.as_os_str().as_encoded_bytes().to_vec())]].concat();
-            let ran = carry_in_place(&prog, &trial, None, &exe).map_err(|e| Failure::Io(format!("cannot write {}: {e}", exe.display())));
-            match ran.and_then(|()| packing.trial(&exe).map_err(Failure::NotPacked)) {
-                Ok(c) => chosen = Some(c),
-                Err(f) => {
-                    let _ = std::fs::remove_dir_all(&tmp);
-                    return Err(f);
-                }
-            }
-        }
-        let placed = match carry {
-            None => put_in_place(&prog, out),
-            Some(entries) if chosen.is_some() => {
-                // Made in the temp folder: a build that is ended while it compresses leaves nothing beside `out`.
-                let whole = tmp.join("whole");
-                if let Err(e) = carry_in_place(&prog, entries, chosen.as_ref(), &whole) {
-                    let _ = std::fs::remove_dir_all(&tmp);
-                    return Err(Failure::Io(format!("cannot write {}: {e}", whole.display())));
-                }
-                put_in_place(&whole, out)
-            }
-            Some(entries) => carry_in_place(&prog, entries, None, out),
-        };
-        if let Err(e) = placed {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err(Failure::Io(format!("cannot write {}: {e}", out.display())));
-        }
-        // After the program: a build that made none adds nothing.
-        if let (Some(c), Some(packing)) = (&chosen, packing) {
-            report.push_str(&c.report);
-            match packing.list.add(&c.new) {
-                Ok(0) => {}
-                Ok(n) => report.push_str(&format!("{}: {n} line{} added\n", packing.list.name(), if n == 1 { "" } else { "s" })),
-                Err(e) => not_listed = Some(e),
-            }
+    if let (Some(c), Some(packing)) = (&chosen, packing) {
+        report.push_str(&c.report);
+        match packing.list.add(&c.new) {
+            Ok(0) => {}
+            Ok(n) => report.push_str(&format!("{}: {n} line{} added\n", packing.list.name(), if n == 1 { "" } else { "s" })),
+            Err(e) => not_listed = Some(e),
         }
     }
-    if !cfg!(debug_assertions) || std::env::var_os("V2_TEST_BUILD_KEEP").is_none() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    } else {
-        stderrln!("v2: kept {}", tmp.display());
-    }
-    r.map(|()| (report, not_listed))
+    Ok((report, not_listed))
 }
 
 /// `prog` copied next to `out` under a new name, then renamed over it, so `out` is never half
@@ -591,63 +556,22 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
 
 // -- what a built program can't hold (23.1) ------------------------------------------------------
 
-/// The first block, `import` from a block or package, `extern`, `lang` or call of an engine
-/// builtin by name, with what it is. With `reg` (the program carries the runtime, 23.6), only
-/// what the runtime can't do for the compiled code: a `lang` statement whose values V2 code
-/// computes.
-pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::Registry>) -> Option<(Span, String)> {
-    let found: std::cell::RefCell<Option<(Span, String)>> = std::cell::RefCell::new(None);
-    let note = |span: Span, what: String| {
-        let mut f = found.borrow_mut();
-        if f.as_ref().is_none_or(|(s, _)| span.lo < s.lo) {
-            *f = Some((span, what));
-        }
-    };
-    let block = |b: &EngineBlock| {
-        if reg.is_none() {
-            note(b.span, format!("a @{} block", b.tag.text));
-        }
-    };
-    let carried = reg.is_some();
-    walk_stmts(program, &mut |s| match &s.kind {
-        StmtKind::Block(b) => block(b),
-        StmtKind::EngineImport(i) if !carried => note(i.span, "an import from a block or package".into()),
-        StmtKind::Extern(_) if !carried => note(s.span, "an extern".into()),
-        StmtKind::Lang { .. } if !carried => note(s.span, "a lang statement".into()),
-        StmtKind::Lang { entries, .. } => {
-            if let Some((_, e)) = entries.iter().find(|(_, e)| super::carried::literal(e).is_none()) {
-                note(e.span, "a lang statement's value that isn't a literal".into());
-            }
-        }
-        _ => {}
-    }, &mut |e| match &e.kind {
-        ExprKind::Block(b) => block(b),
-        ExprKind::Call { callee, .. } if !carried => {
-            if let ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) = &callee.kind {
-                if ENGINE_BUILTINS.contains(&&**n) {
-                    note(callee.span, n.to_string());
-                }
-            }
-        }
-        _ => {}
-    });
-    found.into_inner()
+/// The first value of a `lang` statement that V2 code computes: the runtime a program carries reads
+/// them without running any (23.6).
+fn computed_lang(program: &[Stmt]) -> Option<Span> {
+    let mut found = None;
+    walk_stmts(program, &mut |s| if let StmtKind::Lang { entries, .. } = &s.kind {
+        found = found.or_else(|| entries.iter().find(|(_, e)| super::carried::literal(e).is_none()).map(|(_, e)| e.span));
+    }, &mut |_| {});
+    found
 }
 
 /// Whether a program has a block, an `import` from blocks or packages, an `extern`, a `lang`
 /// statement or an engine builtin: built, it carries the runtime (23.6).
-fn has_block(program: &[Stmt]) -> bool {
+pub(super) fn has_block(program: &[Stmt]) -> bool {
     let (mut stmt, mut expr) = (false, false);
     walk_stmts(program, &mut |s| stmt |= matches!(s.kind, StmtKind::Block(_) | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Lang { .. }), &mut |e| expr |= matches!(&e.kind, ExprKind::Block(_)) || matches!(&e.kind, ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) if ENGINE_BUILTINS.contains(&&**n)));
     stmt || expr
-}
-
-/// Whether a program names an engine builtin at all: a built program gets a NameError where it
-/// uses one other than by a call (23.1), which a run that runs the program (23.5) mustn't.
-pub(super) fn names_engine_builtin(program: &[Stmt]) -> bool {
-    let mut named = false;
-    walk_stmts(program, &mut |_| {}, &mut |e| named |= matches!(&e.kind, ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) if ENGINE_BUILTINS.contains(&&**n)));
-    named
 }
 
 /// Whether a function's scopes can be C variables (23.2): no function made in them uses their names
@@ -716,23 +640,9 @@ fn c_string(bytes: &[u8]) -> String {
     s
 }
 
-fn op_name(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "OP_ADD",
-        BinOp::Sub => "OP_SUB",
-        BinOp::Mul => "OP_MUL",
-        BinOp::Div => "OP_DIV",
-        BinOp::Rem => "OP_REM",
-        BinOp::Pow => "OP_POW",
-        BinOp::Eq => "OP_EQ",
-        BinOp::Ne => "OP_NE",
-        BinOp::Lt => "OP_LT",
-        BinOp::Gt => "OP_GT",
-        BinOp::Le => "OP_LE",
-        BinOp::Ge => "OP_GE",
-        BinOp::In => "OP_IN",
-        BinOp::NotIn => "OP_NOTIN",
-    }
+/// `op` in v2rt.h's enum: `OP_ADD`.
+fn op_name(op: BinOp) -> String {
+    format!("OP_{op:?}").to_uppercase()
 }
 
 struct LoopCtx {
@@ -985,6 +895,13 @@ fn byte(text: &str) -> Option<u8> {
     }
 }
 
+/// The next of `n` places; `most` is how many there ever were at once.
+fn take(n: &mut usize, most: &mut usize) -> usize {
+    *n += 1;
+    *most = (*most).max(*n);
+    *n - 1
+}
+
 /// The C that lets go of the temporaries `k`, a line each.
 fn let_go(k: std::ops::Range<usize>) -> String {
     k.map(|k| format!("v2_rel(&t[{k}]);\n")).collect()
@@ -1000,39 +917,35 @@ struct Gen<'a> {
     sm: &'a SourceMap,
     parsed: &'a HashMap<PathBuf, Parsed>,
     outcomes: &'a HashMap<(u32, u32), Found>,
-    module_index: HashMap<PathBuf, usize>,
+    // Tables whose rows are numbered in the order they come.
+    modules: IndexSet<PathBuf>,
     module_queue: Vec<usize>,
     module_defs: Vec<String>,
     /// The spec an import of each failed module was written with (its message names it).
     module_specs: HashMap<usize, String>,
-    files: Vec<FileId>,
-    file_index: HashMap<FileId, usize>,
+    files: IndexSet<FileId>,
     scopes: HashMap<FileId, FileScope>,
     decls: String,
-    strs: HashMap<Vec<u8>, usize>,
     /// The program's strings, `S[]`: one variable, as gcc needs minutes for a function that takes the
     /// address of thousands.
-    texts: String,
+    strs: IndexSet<String>,
     nbytes: usize,
     /// The literals that are data, by their C.
-    likes: HashMap<String, usize>,
-    sites: Vec<String>,
-    site_index: HashMap<(usize, u32), usize>,
-    names: Vec<String>,
-    name_index: HashMap<(usize, u32, Rc<str>), usize>,
-    hints: Vec<String>,
-    hint_index: HashMap<String, usize>,
-    layouts: HashMap<usize, usize>,
-    /// The source texts of excerpts (`X<n>`), by their text.
-    excerpts: HashMap<String, usize>,
+    likes: IndexSet<String>,
+    sites: IndexMap<(usize, u32), String>,
+    names: IndexMap<(usize, u32, Rc<str>), String>,
+    hints: IndexSet<String>,
+    layouts: IndexSet<usize>,
+    /// The source texts of excerpts (`X<n>`).
+    excerpts: IndexSet<String>,
     /// `RegScopes` tables (`by_name`), by their scopes.
-    reg_tables: HashMap<(usize, Vec<(usize, String)>), usize>,
-    fns: HashMap<usize, usize>,
+    reg_tables: IndexSet<(usize, Vec<(usize, String)>)>,
+    fns: IndexSet<usize>,
     /// Functions to compile, each with the scopes it was made in (`Fun.outer`).
     queue: Vec<(&'a FuncDecl, Rc<[bool]>)>,
     /// The functions' C, one piece each.
     bodies: Vec<String>,
-    name_arrays: HashMap<Vec<Rc<str>>, usize>,
+    name_arrays: IndexSet<Vec<Rc<str>>>,
     labels: usize,
     /// The places of the program that look a key up, each with where it was last (`KA`).
     nkeys: usize,
@@ -1056,31 +969,26 @@ impl<'a> Gen<'a> {
             sm,
             parsed,
             outcomes,
-            module_index: HashMap::new(),
+            modules: IndexSet::new(),
             module_queue: Vec::new(),
             module_defs: Vec::new(),
             module_specs: HashMap::new(),
-            files: Vec::new(),
-            file_index: HashMap::new(),
+            files: IndexSet::new(),
             scopes: HashMap::new(),
             decls: String::new(),
-            strs: HashMap::new(),
-            texts: String::new(),
+            strs: IndexSet::new(),
             nbytes: 0,
-            likes: HashMap::new(),
-            sites: Vec::new(),
-            site_index: HashMap::new(),
-            names: Vec::new(),
-            name_index: HashMap::new(),
-            hints: Vec::new(),
-            hint_index: HashMap::new(),
-            layouts: HashMap::new(),
-            reg_tables: HashMap::new(),
-            excerpts: HashMap::new(),
-            fns: HashMap::new(),
+            likes: IndexSet::new(),
+            sites: IndexMap::new(),
+            names: IndexMap::new(),
+            hints: IndexSet::new(),
+            layouts: IndexSet::new(),
+            reg_tables: IndexSet::new(),
+            excerpts: IndexSet::new(),
+            fns: IndexSet::new(),
             queue: Vec::new(),
             bodies: Vec::new(),
-            name_arrays: HashMap::new(),
+            name_arrays: IndexSet::new(),
             labels: 0,
             nkeys: 0,
             builtin_c: HashMap::new(),
@@ -1095,25 +1003,12 @@ impl<'a> Gen<'a> {
     // -- tables ----------------------------------------------------------------------------------
 
     fn file_of(&mut self, id: FileId) -> usize {
-        if let Some(&i) = self.file_index.get(&id) {
-            return i;
-        }
-        let i = self.files.len();
-        self.files.push(id);
-        self.file_index.insert(id, i);
-        i
+        self.files.insert_full(id).0
     }
 
     /// A static Str of the program: `&S[n]`.
     fn s(&mut self, text: &str) -> String {
-        let text = text.as_bytes();
-        if let Some(&i) = self.strs.get(text) {
-            return format!("&S[{i}]");
-        }
-        let i = self.strs.len();
-        let _ = writeln!(self.texts, "    V2_STR_LIT({}),", c_string(text));
-        self.strs.insert(text.to_vec(), i);
-        format!("&S[{i}]")
+        format!("&S[{}]", self.strs.insert_full(text.to_string()).0)
     }
 
     fn bytes(&mut self, b: &[u8]) -> String {
@@ -1125,34 +1020,20 @@ impl<'a> Gen<'a> {
 
     fn site(&mut self, span: Span) -> usize {
         let file = self.file_of(span.file);
-        if let Some(&i) = self.site_index.get(&(file, span.lo)) {
+        if let Some(i) = self.sites.get_index_of(&(file, span.lo)) {
             return i;
         }
         // The source text once for every place on its line (`X<n>`), the caret's columns apiece.
         let (text, pad) = crate::runtime::error::excerpt_parts(self.sm, span);
-        let x = match self.excerpts.get(&text) {
-            Some(&x) => x,
-            None => {
-                let x = self.excerpts.len();
-                let _ = writeln!(self.decls, "const char X{x}[] = {};", c_string(text.as_bytes()));
-                self.excerpts.insert(text, x);
-                x
-            }
-        };
-        let i = self.sites.len();
-        self.sites.push(format!("{{{file}, {}, {}, X{x}, {pad}}}", span.line, span.col));
-        self.site_index.insert((file, span.lo), i);
-        i
+        let (x, new) = self.excerpts.insert_full(text);
+        if new {
+            let _ = writeln!(self.decls, "const char X{x}[] = {};", c_string(self.excerpts[x].as_bytes()));
+        }
+        self.sites.insert_full((file, span.lo), format!("{{{file}, {}, {}, X{x}, {pad}}}", span.line, span.col)).0
     }
 
     fn hint(&mut self, text: String) -> usize {
-        if let Some(&i) = self.hint_index.get(&text) {
-            return i;
-        }
-        let i = self.hints.len();
-        self.hints.push(c_string(text.as_bytes()));
-        self.hint_index.insert(text, i);
-        i
+        self.hints.insert_full(c_string(text.as_bytes())).0
     }
 
     fn null_hint(&mut self, e: &Expr) -> usize {
@@ -1163,7 +1044,8 @@ impl<'a> Gen<'a> {
     /// A use of a name: its NameError's static parts (5.9).
     fn name_site(&mut self, name: &Rc<str>, span: Span) -> usize {
         let file = self.file_of(span.file);
-        if let Some(&i) = self.name_index.get(&(file, span.lo, name.clone())) {
+        let key = (file, span.lo, name.clone());
+        if let Some(i) = self.names.get_index_of(&key) {
             return i;
         }
         let site = self.site(span);
@@ -1171,23 +1053,19 @@ impl<'a> Gen<'a> {
         let habit = crate::runtime::interp::name_habit(name);
         let s = self.s(name);
         let opt = |t: Option<String>| t.map_or("NULL".to_string(), |t| c_string(t.as_bytes()));
-        let i = self.names.len();
         // A program with blocks: a block of the file defines the name, or has it as its label (5.9).
         let import = self.carried.map(|reg| {
             let hint = self.scopes.get(&span.file).and_then(|s| s.import_hint(name, &|b| crate::engines::units::block_name(reg, self.sm, b)));
             format!(", {}", opt(hint))
         });
-        self.names.push(format!("{{{s}, {site}, {}, {}{}}}", opt(inside), opt(habit), import.unwrap_or_default()));
-        self.name_index.insert((file, span.lo, name.clone()), i);
-        i
+        self.names.insert_full(key, format!("{{{s}, {site}, {}, {}{}}}", opt(inside), opt(habit), import.unwrap_or_default())).0
     }
 
     fn layout(&mut self, l: &Layout, module: Option<usize>) -> String {
-        let key = Rc::as_ptr(l) as usize;
-        if let Some(&i) = self.layouts.get(&key) {
+        let (i, new) = self.layouts.insert_full(Rc::as_ptr(l) as usize);
+        if !new {
             return format!("&L{i}");
         }
-        let i = self.layouts.len();
         let names: Vec<String> = l.iter().map(|n| self.s(n)).collect();
         let kept: Vec<String> = (0..l.len()).map(|k| if l.kept(k) { "1" } else { "0" }.to_string()).collect();
         let n = l.len();
@@ -1195,7 +1073,6 @@ impl<'a> Gen<'a> {
         let _ = writeln!(self.decls, "Str *const LN{i}[] = {{{}}};", pad(names, "NULL"));
         let _ = writeln!(self.decls, "const uint8_t LK{i}[] = {{{}}};", pad(kept, "0"));
         let _ = writeln!(self.decls, "const Layout L{i} = {{{n}, LN{i}, LK{i}, {}}};", module.map_or(-1, |m| m as i64));
-        self.layouts.insert(key, i);
         format!("&L{i}")
     }
 
@@ -1203,28 +1080,23 @@ impl<'a> Gen<'a> {
         if names.is_empty() {
             return "NULL".into();
         }
-        if let Some(&i) = self.name_arrays.get(&names) {
-            return format!("NA{i}");
+        let (i, new) = self.name_arrays.insert_full(names.clone());
+        if new {
+            let syms: Vec<String> = names.iter().map(|n| self.s(n)).collect();
+            let _ = writeln!(self.decls, "Str *const NA{i}[] = {{{}}};", syms.join(", "));
         }
-        let i = self.name_arrays.len();
-        let syms: Vec<String> = names.iter().map(|n| self.s(n)).collect();
-        let _ = writeln!(self.decls, "Str *const NA{i}[] = {{{}}};", syms.join(", "));
-        self.name_arrays.insert(names, i);
         format!("NA{i}")
     }
 
     /// A function's descriptor, compiled later from the queue: `&FN<n>`.
     fn func(&mut self, d: &'a FuncDecl) -> String {
-        let key = d as *const FuncDecl as usize;
-        if let Some(&i) = self.fns.get(&key) {
-            return format!("&FN{i}");
+        let (i, new) = self.fns.insert_full(d as *const FuncDecl as usize);
+        if new {
+            // (The first to ask is where it is made: a `func` before any call of it.)
+            let own = self.f.scopes.iter().rev().map(|s| matches!(s, Sc::Heap(_)));
+            let made_in = own.chain(self.f.outer.iter().copied()).collect();
+            self.queue.push((d, made_in));
         }
-        let i = self.fns.len();
-        self.fns.insert(key, i);
-        // (The first to ask is where it is made: a `func` before any call of it.)
-        let own = self.f.scopes.iter().rev().map(|s| matches!(s, Sc::Heap(_)));
-        let made_in = own.chain(self.f.outer.iter().copied()).collect();
-        self.queue.push((d, made_in));
         format!("&FN{i}")
     }
 
@@ -1247,18 +1119,12 @@ impl<'a> Gen<'a> {
     }
 
     fn alloc(&mut self) -> usize {
-        let k = self.f.sp;
-        self.f.sp += 1;
-        self.f.max_t = self.f.max_t.max(self.f.sp);
-        k
+        take(&mut self.f.sp, &mut self.f.max_t)
     }
 
     /// A new C variable for a place, `p[k]`: whoever takes one puts `Fun.np` back.
     fn new_p(&mut self) -> usize {
-        let k = self.f.np;
-        self.f.np += 1;
-        self.f.max_p = self.f.max_p.max(self.f.np);
-        k
+        take(&mut self.f.np, &mut self.f.max_p)
     }
 
     /// The innermost frame: what a by-name path starts from when no scope of C variables is open.
@@ -1356,21 +1222,16 @@ impl<'a> Gen<'a> {
             return format!("{env}, NULL, L, NULL");
         }
         self.f.empties = true;
-        let regs = (args, regs);
-        let rs = match self.reg_tables.get(&regs) {
-            Some(&k) => k,
-            None => {
-                let k = self.reg_tables.len();
-                let ls: Vec<&str> = regs.1.iter().map(|(_, l)| l.as_str()).collect();
-                let bs: Vec<String> = regs.1.iter().map(|(b, _)| b.to_string()).collect();
-                let _ = writeln!(self.decls, "const Layout *const RSL{k}[] = {{{}}};", ls.join(", "));
-                let _ = writeln!(self.decls, "const int RSB{k}[] = {{{}}};", bs.join(", "));
-                let _ = writeln!(self.decls, "const RegScopes RS{k} = {{{}, RSL{k}, RSB{k}, {args}}};", regs.1.len());
-                self.reg_tables.insert(regs, k);
-                k
-            }
-        };
-        format!("{env}, &RS{rs}, L, {}", if args > 0 { "a" } else { "NULL" })
+        let (k, new) = self.reg_tables.insert_full((args, regs));
+        if new {
+            let regs = &self.reg_tables[k].1;
+            let ls: Vec<&str> = regs.iter().map(|(_, l)| l.as_str()).collect();
+            let bs: Vec<String> = regs.iter().map(|(b, _)| b.to_string()).collect();
+            let _ = writeln!(self.decls, "const Layout *const RSL{k}[] = {{{}}};", ls.join(", "));
+            let _ = writeln!(self.decls, "const int RSB{k}[] = {{{}}};", bs.join(", "));
+            let _ = writeln!(self.decls, "const RegScopes RS{k} = {{{}, RSL{k}, RSB{k}, {args}}};", regs.len());
+        }
+        format!("{env}, &RS{k}, L, {}", if args > 0 { "a" } else { "NULL" })
     }
 
     /// A declaration into the innermost scope.
@@ -1496,7 +1357,7 @@ impl<'a> Gen<'a> {
         // A carried program has the engine builtins too: the runtime answers them (23.6).
         self.builtin_c = built_builtins(self.carried.is_some()).enumerate().map(|(n, def)| (def.name, n)).collect();
         let path = self.sm.file(file).path.clone();
-        self.module_index.insert(path.clone(), 0);
+        self.modules.insert(path.clone());
         self.module_defs.push(String::new());
         let mut main = self.module(0, file, program, true, &path);
         // Every function and module reached, compiled.
@@ -1504,7 +1365,7 @@ impl<'a> Gen<'a> {
             if let Some((d, made_in)) = self.queue.pop() {
                 self.function(d, made_in);
             } else if let Some(k) = self.module_queue.pop() {
-                let path = self.module_index.iter().find(|(_, &i)| i == k).map(|(p, _)| p.clone()).expect("a module's path");
+                let path = self.modules[k].clone();
                 match self.parsed.get(&path) {
                     Some(Parsed::Ok { file, program }) => {
                         let code = self.module(k, *file, program, false, &path);
@@ -1525,29 +1386,26 @@ impl<'a> Gen<'a> {
 
     /// The module of `path` (6.4): its index, compiled later from the queue.
     fn module_of(&mut self, path: &Path) -> usize {
-        if let Some(&k) = self.module_index.get(path) {
-            return k;
+        let (k, new) = self.modules.insert_full(path.to_path_buf());
+        if new {
+            self.module_defs.push(String::new());
+            self.module_queue.push(k);
         }
-        let k = self.module_defs.len();
-        self.module_defs.push(String::new());
-        self.module_index.insert(path.to_path_buf(), k);
-        self.module_queue.push(k);
         k
     }
 
     /// A file's top level as `mod<k>`: for an import, its namespace into *ns (6.4).
     fn module(&mut self, k: usize, file: FileId, program: &'a [Stmt], entry: bool, path: &Path) -> Vec<String> {
-        let frame = new_frame_for_scope(program);
-        self.scopes.insert(file, FileScope::new(program, frame, entry));
-        let fidx = self.file_of(file);
         let layout = crate::syntax::resolve::module_layout(program);
+        // (A frame that only answers questions about names.)
+        self.scopes.insert(file, FileScope::new(program, crate::runtime::env::new_frame(&layout, None), entry));
+        let fidx = self.file_of(file);
         // The module's layout lives as long as the tables: kept.
         let layout_sym = self.layout(&layout, Some(fidx));
         std::mem::forget(layout);
         let new_fun = || Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), err: "L_err".into(), ..Fun::default() };
         self.f = new_fun();
-        let funcs: Vec<usize> = program.iter().enumerate().filter(|(_, s)| matches!(s.kind, StmtKind::Func(_))).map(|(i, _)| i).collect();
-        self.hoist(funcs.iter().map(|&i| &program[i]));
+        self.hoist(program);
         let hoists = std::mem::take(&mut self.f).code;
         // The statements in pieces of about PIECE bytes of C, each a function of its own
         // (`mod<k>_<j>`, never inlined): a C compiler's time and memory grow faster than a
@@ -1640,37 +1498,21 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, "    Obj *{v} = NULL;");
         }
         let _ = writeln!(out, "    enum {{ NT = {}, NF = {}, NL = {} }};", f.max_t.max(1), f.max_f, f.max_l.max(1));
-        // A scope's slots that are C variables (23.2): on the heap past as many as temporaries.
-        if f.max_l > BIG_TEMPS {
-            let _ = writeln!(out, "    V *L = v2_alloc(NL * sizeof(V));\n    memset(L, 0, NL * sizeof(V));");
-        } else {
-            let _ = writeln!(out, "    V L[NL];\n    memset(L, 0, sizeof L);");
-        }
-        // Many temporaries (a call with hundreds of arguments) go on the heap: on the stack they
-        // would make each call of a recursion big, and the stack guard trip far below 5.9's depth.
-        if f.max_t > BIG_TEMPS {
-            let _ = writeln!(out, "    V *t = v2_alloc(NT * sizeof(V));\n    memset(t, 0, NT * sizeof(V));");
-        } else {
-            let _ = writeln!(out, "    V t[NT];\n    memset(t, 0, sizeof t);");
+        // A scope's slots that are C variables (23.2), and the temporaries. Many (a call with hundreds of
+        // arguments) go on the heap: on the stack they would make each call of a recursion big, and the
+        // stack guard trip far below 5.9's depth.
+        for (many, p, n) in [(f.max_l, "L", "NL"), (f.max_t, "t", "NT")] {
+            let _ = if many > BIG_TEMPS {
+                writeln!(out, "    V *{p} = v2_alloc({n} * sizeof(V));\n    memset({p}, 0, {n} * sizeof(V));")
+            } else {
+                writeln!(out, "    V {p}[{n}];\n    memset({p}, 0, sizeof {p});")
+            };
         }
         let _ = writeln!(out, "    Frame *F[NF + 1];\n    memset(F, 0, sizeof F);");
-        if f.max_iters > 0 {
-            let _ = writeln!(out, "    Iter it[{}];", f.max_iters);
-        }
-        if f.max_ranges > 0 {
-            let _ = writeln!(out, "    int64_t ri[{0}], re[{0}];", f.max_ranges);
-        }
-        if f.max_q > 0 {
-            let _ = writeln!(out, "    int64_t q[{}];", f.max_q);
-        }
-        if f.max_p > 0 {
-            let _ = writeln!(out, "    V *p[{}];", f.max_p);
-        }
-        if f.max_x > 0 {
-            let _ = writeln!(out, "    double x[{}];", f.max_x);
-        }
-        if f.methods > 0 {
-            let _ = writeln!(out, "    const Method *M[{}];", f.methods);
+        for (n, arrays) in [(f.max_iters, "Iter it[#]"), (f.max_ranges, "int64_t ri[#], re[#]"), (f.max_q, "int64_t q[#]"), (f.max_p, "V *p[#]"), (f.max_x, "double x[#]"), (f.methods, "const Method *M[#]")] {
+            if n > 0 {
+                let _ = writeln!(out, "    {};", arrays.replace('#', &n.to_string()));
+            }
         }
         let _ = writeln!(out, "    (void)t; (void)F; (void)L;");
     }
@@ -1714,7 +1556,7 @@ impl<'a> Gen<'a> {
     }
 
     fn function(&mut self, d: &'a FuncDecl, outer: Rc<[bool]>) {
-        let i = self.fns[&(d as *const FuncDecl as usize)];
+        let i = self.fns.get_index_of(&(d as *const FuncDecl as usize)).expect("a function some code asked for");
         let file = d.span.file;
         self.file_of(file);
         let name = match &d.name {
@@ -1768,10 +1610,7 @@ impl<'a> Gen<'a> {
                 self.line("goto L_ret;");
             }
             FuncBody::Block(b) => {
-                self.hoist(b.funcs.iter().map(|&k| &b.stmts[k]));
-                for s in &b.stmts {
-                    self.stmt(s);
-                }
+                self.stmts(b);
                 self.line("*ret = V2_NULLV;");
                 self.line("goto L_ret;");
             }
@@ -1845,22 +1684,17 @@ impl<'a> Gen<'a> {
         }
 
         // The builtins and the methods, from the interpreter's own tables.
-        let mut tables = String::new();
-        let mut protos = HashSet::new();
-        let mut bnames = Vec::new();
-        let mut bentries = Vec::new();
+        let (mut tables, mut protos) = (String::new(), String::new());
+        let (mut bnames, mut bentries) = (Vec::new(), Vec::new());
         for def in built_builtins(self.carried.is_some()) {
-            let params = self.params(&format!("BP_{}", def.name), def.params, &mut tables);
-            let fname = format!("v2b_{}", def.name);
-            protos.insert(format!("int {fname}(V *a, int site, V *out);"));
-            let s = self.s(def.name);
-            bnames.push(s.clone());
-            bentries.push(format!("{{{s}, {}, {params}, {fname}, {}}}", def.params.len(), def.params.iter().any(|p| p.rest) as i32));
+            bentries.push(self.row(&format!("b_{}", def.name), "", def.name, def.params, &mut tables, &mut protos));
+            bnames.push(self.s(def.name));
         }
-        let mut mtables = Vec::new();
-        for (ty, table) in [("str", STR_METHODS), ("bytes", BYTES_METHODS), ("list", LIST_METHODS), ("dict", DICT_METHODS)] {
-            let entries = self.method_table(ty, table, &mut tables, &mut protos);
-            mtables.push(entries);
+        let mut methods = Vec::new();
+        for (k, (ty, table)) in [("str", STR_METHODS), ("bytes", BYTES_METHODS), ("list", LIST_METHODS), ("dict", DICT_METHODS)].into_iter().enumerate() {
+            let rows: Vec<String> = table.iter().map(|m| self.row(&format!("m_{ty}_{}", m.name), "V *self, ", m.name, m.params, &mut tables, &mut protos)).collect();
+            let _ = writeln!(tables, "static const Method MT{k}[] = {{{}}};", rows.join(", "));
+            methods.push(format!("{{{}, MT{k}}}", rows.len()));
         }
         // Files.
         let mut finfos = Vec::new();
@@ -1880,12 +1714,7 @@ impl<'a> Gen<'a> {
             let dir = self.s(&rel);
             finfos.push(format!("{{{display}, {dir}, {}, TOP{k}}}", entries.len()));
         }
-        let mut protos: Vec<String> = protos.into_iter().collect();
-        protos.sort();
-        let mut header = String::from("/* Generated by v2 build (INTERNALS ch. 23). */\n#include \"v2rt.h\"\n\nextern Str S[];\n");
-        for p in &protos {
-            let _ = writeln!(header, "{p}");
-        }
+        let mut header = format!("/* Generated by v2 build (INTERNALS ch. 23). */\n#include \"v2rt.h\"\n\nextern Str S[];\n{protos}");
         // Each definition's declaration: what comes before its ` = `.
         for line in self.decls.lines() {
             match line.split_once(" = ") {
@@ -1901,7 +1730,11 @@ impl<'a> Gen<'a> {
         let typed = std::mem::take(&mut self.typed);
         let typed_c = typed.c(&mut |d| self.func(d), &|k| frames.get(&k).copied().unwrap_or(1 << 16));
         header.push_str(&typed.protos());
-        let _ = writeln!(out, "Str S[] = {{\n{}}};", self.texts);
+        out.push_str("Str S[] = {\n");
+        for t in &self.strs {
+            let _ = writeln!(out, "    V2_STR_LIT({}),", c_string(t.as_bytes()));
+        }
+        out.push_str("};\n");
         out.push_str(&self.decls);
         out.push_str(&tables);
         let _ = writeln!(out, "static const Builtin BUILTINS_[] = {{{}}};", bentries.join(",\n    "));
@@ -1912,10 +1745,10 @@ impl<'a> Gen<'a> {
         out.push_str(&file_tables);
         // The functions' bodies need the tables above them.
         let _ = writeln!(out, "static const FileInfo FILES[] = {{{}}};", finfos.join(", "));
-        let _ = writeln!(out, "static const Site SITES[] = {{{}}};", if self.sites.is_empty() { "{0}".into() } else { self.sites.join(",\n    ") });
-        let _ = writeln!(out, "static const NameSite NAMES[] = {{{}}};", if self.names.is_empty() { "{0}".into() } else { self.names.join(",\n    ") });
-        let _ = writeln!(out, "static const char *const HINTS[] = {{{}}};", if self.hints.is_empty() { "NULL".into() } else { self.hints.join(",\n    ") });
-        let m = |k: usize| format!("{{{}, MT{k}}}", mtables[k]);
+        let rows = |rows: Vec<&String>, none: &str| if rows.is_empty() { none.to_string() } else { rows.into_iter().map(|r| &r[..]).collect::<Vec<_>>().join(",\n    ") };
+        let _ = writeln!(out, "static const Site SITES[] = {{{}}};", rows(self.sites.values().collect(), "{0}"));
+        let _ = writeln!(out, "static const NameSite NAMES[] = {{{}}};", rows(self.names.values().collect(), "{0}"));
+        let _ = writeln!(out, "static const char *const HINTS[] = {{{}}};", rows(self.hints.iter().collect(), "NULL"));
         let _ = writeln!(out, "static const ModuleDef MODULES[] = {{{}}};", self.module_defs.join(", "));
         let _ = writeln!(
             out,
@@ -1923,10 +1756,10 @@ impl<'a> Gen<'a> {
             self.strs.len(),
             self.files.len(),
             bnames.len(),
-            m(0),
-            m(1),
-            m(2),
-            m(3),
+            methods[0],
+            methods[1],
+            methods[2],
+            methods[3],
             self.module_defs.len()
         );
         if self.carried.is_some() {
@@ -1967,11 +1800,10 @@ impl<'a> Gen<'a> {
         for p in specs {
             let name = self.s(p.name);
             let def = match p.default.map(|d| d()) {
-                None | Some(Value::Null) => "{.t = T_NULL}".to_string(),
                 Some(Value::Bool(b)) => format!("{{.t = T_BOOL, .i = {}}}", b as i32),
                 Some(Value::Int(n)) => format!("{{.t = T_INT, .i = {n}}}"),
                 Some(Value::Str(s)) => format!("{{.t = T_STR, .o = (Obj *){}}}", self.s(&s)),
-                Some(_) => "{.t = T_NULL}".to_string(),
+                _ => "{.t = T_NULL}".to_string(),
             };
             items.push(format!("{{{name}, {def}, {}, {}}}", p.default.is_some() as i32, p.rest as i32));
         }
@@ -1979,23 +1811,17 @@ impl<'a> Gen<'a> {
         sym.to_string()
     }
 
-    fn method_table(&mut self, ty: &str, table: &[MethodDef], tables: &mut String, protos: &mut HashSet<String>) -> String {
-        let mut entries = Vec::new();
-        for m in table {
-            let params = self.params(&format!("MP_{ty}_{}", m.name), m.params, tables);
-            let fname = format!("v2m_{ty}_{}", m.name);
-            protos.insert(format!("int {fname}(V *self, V *a, int site, V *out);"));
-            let s = self.s(m.name);
-            entries.push(format!("{{{s}, {}, {params}, {fname}, {}}}", m.params.len(), m.params.iter().any(|p| p.rest) as i32));
-        }
-        let k = ["str", "bytes", "list", "dict"].iter().position(|t| *t == ty).expect("a table");
-        let _ = writeln!(tables, "static const Method MT{k}[] = {{{}}};", entries.join(", "));
-        table.len().to_string()
+    /// The C function `v2<sym>` of a builtin or a method (which takes `own` first): its row in a table, its
+    /// parameters into `tables` and its prototype into `protos`.
+    fn row(&mut self, sym: &str, own: &str, name: &str, specs: &[crate::runtime::call::ParamSpec], tables: &mut String, protos: &mut String) -> String {
+        let params = self.params(&format!("P{sym}"), specs, tables);
+        let _ = writeln!(protos, "int v2{sym}({own}V *a, int site, V *out);");
+        format!("{{{}, {}, {params}, v2{sym}, {}}}", self.s(name), specs.len(), specs.iter().any(|p| p.rest) as i32)
     }
 
     // -- statements --------------------------------------------------------------------------------
 
-    fn hoist(&mut self, stmts: impl Iterator<Item = &'a Stmt>) {
+    fn hoist(&mut self, stmts: &'a [Stmt]) {
         for s in stmts {
             if let StmtKind::Func(d) = &s.kind {
                 let slot = d.name.as_ref().expect("a func statement has a name").slot;
@@ -2008,22 +1834,19 @@ impl<'a> Gen<'a> {
 
     /// A body in a scope of its own when it has a layout (5.6).
     fn body(&mut self, b: &'a Body) {
-        match &b.layout {
-            Some(_) => {
-                let sc = self.open(b);
-                self.enter(sc);
-                self.hoist(b.funcs.iter().map(|&k| &b.stmts[k]));
-                for s in &b.stmts {
-                    self.stmt(s);
-                }
-                self.close();
-            }
-            None => {
-                for s in &b.stmts {
-                    self.stmt(s);
-                }
-            }
+        if b.layout.is_none() {
+            return self.stmts(b);
         }
+        let sc = self.open(b);
+        self.enter(sc);
+        self.stmts(b);
+        self.close();
+    }
+
+    /// The statements of a body whose scope is open, its functions first (5.6).
+    fn stmts(&mut self, b: &'a Body) {
+        self.hoist(&b.stmts);
+        b.stmts.iter().for_each(|s| self.stmt(s));
     }
 
     fn stmt(&mut self, s: &'a Stmt) {
@@ -2086,11 +1909,7 @@ impl<'a> Gen<'a> {
                 self.put_label(&top);
                 self.branch(cond, false, &brk);
                 self.f.sp = base;
-                let depth = self.f.depth;
-                let fins = self.f.fins.len();
-                let temps = self.f.sp;
-                let tries = self.f.tries;
-                self.f.loops.push(LoopCtx { brk: brk.clone(), cont: top.clone(), depth, temps, fins, tries });
+                self.f.loops.push(LoopCtx { brk: brk.clone(), cont: top.clone(), depth: self.f.depth, temps: base, fins: self.f.fins.len(), tries: self.f.tries });
                 self.body(body);
                 self.f.loops.pop();
                 self.line(format!("goto {top};"));
@@ -2279,10 +2098,7 @@ impl<'a> Gen<'a> {
                 None => self.line(format!("v2_rel(&t[{r}]);")),
             }
             self.f.sp = r;
-            self.hoist(cbody.funcs.iter().map(|&k| &cbody.stmts[k]));
-            for s in &cbody.stmts {
-                self.stmt(s);
-            }
+            self.stmts(cbody);
             self.close();
             after(self);
             if let Some(l) = &cerr {
@@ -2334,8 +2150,6 @@ impl<'a> Gen<'a> {
         let (top, cont, brk) = (self.label(), self.label(), self.label());
         let base = self.f.sp;
         let open = (self.f.iters, self.f.ranges, self.f.np);
-        let d = self.f.depth;
-        let fins = self.f.fins.len();
         // `for i in range(…)`, range the builtin and the arguments positional: a counter (5.8).
         let range_args = match iter {
             ForIter::Value(Expr { kind: ExprKind::Call { callee, args, .. }, .. }) if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "range") && args.iter().all(|a| matches!(a, Arg::Pos(_))) => Some((callee, args)),
@@ -2362,7 +2176,7 @@ impl<'a> Gen<'a> {
                 let sc = self.open(body);
                 self.enter(sc);
                 self.decl_int(first.slot, &format!("ri[{k}]"));
-                self.loop_body(body, d, &brk, &cont, fins);
+                self.loop_body(body, &brk, &cont);
                 self.put_label(&cont);
                 self.line(format!("ri[{k}]++;"));
                 self.line(format!("goto {top};"));
@@ -2384,7 +2198,7 @@ impl<'a> Gen<'a> {
                 let to = self.place(0, slot).lvalue(slot);
                 self.line(format!("V2_LIT({to}, T_STR, v2_next_char((Str *)t[{s}].o, &it[{k}]));"));
                 self.has_value(0, slot);
-                self.loop_body(body, d, &brk, &cont, fins);
+                self.loop_body(body, &brk, &cont);
                 self.put_label(&cont);
                 self.line(format!("goto {top};"));
                 self.put_label(&brk);
@@ -2409,8 +2223,7 @@ impl<'a> Gen<'a> {
                         }
                         let n = args.len();
                         self.line(format!("v2_rel(&t[{c}]);"));
-                        let fail = self.fail();
-                        self.line(format!("if (v2_range_iter(&t[{first_arg}], {n}, &it[{k}])) {{ v2_raise({site}); {fail}; }}"));
+                        self.stop(format!("v2_range_iter(&t[{first_arg}], {n}, &it[{k}])"), format!("v2_raise({site})"));
                         self.line(format!("goto {done};"));
                         self.f.sp = c + 1;
                         self.put_label(&other);
@@ -2449,7 +2262,7 @@ impl<'a> Gen<'a> {
                     }
                     None => self.decl(first.slot, b, false),
                 }
-                self.loop_body(body, d, &brk, &cont, fins);
+                self.loop_body(body, &brk, &cont);
                 self.put_label(&cont);
                 self.line(format!("goto {top};"));
                 self.put_label(&brk);
@@ -2462,16 +2275,12 @@ impl<'a> Gen<'a> {
 
     /// The place of a loop's `Iter` in `it`, until the loop ends.
     fn new_iter(&mut self) -> usize {
-        self.f.iters += 1;
-        self.f.max_iters = self.f.max_iters.max(self.f.iters);
-        self.f.iters - 1
+        take(&mut self.f.iters, &mut self.f.max_iters)
     }
 
     /// The place of a loop's counter and its end in `ri` and `re`.
     fn new_range(&mut self) -> usize {
-        self.f.ranges += 1;
-        self.f.max_ranges = self.f.max_ranges.max(self.f.ranges);
-        self.f.ranges - 1
+        take(&mut self.f.ranges, &mut self.f.max_ranges)
     }
 
     /// A loop's typed code (`typed.rs`), tried before it: when it ran, the loop is done.
@@ -2493,15 +2302,10 @@ impl<'a> Gen<'a> {
         self.line(format!("if ({call}) {{ {back}goto {brk}; }}"));
     }
 
-    /// A loop body in the scope already entered at depth d, which it closes.
-    fn loop_body(&mut self, body: &'a Body, d: usize, brk: &str, cont: &str, fins: usize) {
-        let temps = self.f.sp;
-        let tries = self.f.tries;
-        self.f.loops.push(LoopCtx { brk: brk.to_string(), cont: cont.to_string(), depth: d, temps, fins, tries });
-        self.hoist(body.funcs.iter().map(|&k| &body.stmts[k]));
-        for s in &body.stmts {
-            self.stmt(s);
-        }
+    /// A loop body in the scope already entered, which it closes.
+    fn loop_body(&mut self, body: &'a Body, brk: &str, cont: &str) {
+        self.f.loops.push(LoopCtx { brk: brk.to_string(), cont: cont.to_string(), depth: self.f.depth - 1, temps: self.f.sp, fins: self.f.fins.len(), tries: self.f.tries });
+        self.stmts(body);
         self.f.loops.pop();
         self.close();
     }
@@ -2619,7 +2423,7 @@ impl<'a> Gen<'a> {
                         let r = self.expr(value);
                         let opsite = self.site(op_span);
                         let general = |o, old| format!("v2_compound_member(&t[{o}], {s}, {}, {site}, {opsite}, &t[{old}], &t[{r}])", op_name(op));
-                        self.in_place(at, op_name(op), r, general(o, old), |g| {
+                        self.in_place(at, &op_name(op), r, general(o, old), |g| {
                             let o = g.expr(obj);
                             let old = g.alloc();
                             g.check(format!("v2_member_old(&t[{o}], {s}, {site}, &t[{old}])"));
@@ -2668,7 +2472,7 @@ impl<'a> Gen<'a> {
                         let r = self.expr(value);
                         let opsite = self.site(op_span);
                         let general = |o, k, old| format!("v2_compound_index(&t[{o}], &t[{k}], {}, {site}, {opsite}, &t[{old}], &t[{r}])", op_name(op));
-                        self.in_place(at, op_name(op), r, general(o, k, old), |g| {
+                        self.in_place(at, &op_name(op), r, general(o, k, old), |g| {
                             let (o, k) = (g.expr(obj), g.expr(index));
                             let old = g.alloc();
                             g.check(format!("v2_index_old(&t[{o}], &t[{k}], {site}, &t[{old}])"));
@@ -2924,15 +2728,8 @@ impl<'a> Gen<'a> {
             BinOp::Ge => (b, a, BinOp::Le),
             op => (b, a, op),
         };
-        let (equal, c) = match op {
-            BinOp::Eq => (true, "=="),
-            BinOp::Ne => (true, "!="),
-            BinOp::Lt => (false, "<"),
-            BinOp::Gt => (false, ">"),
-            BinOp::Le => (false, "<="),
-            BinOp::Ge => (false, ">="),
-            _ => return None,
-        };
+        let Some((c, true)) = sign(op) else { return None };
+        let equal = matches!(op, BinOp::Eq | BinOp::Ne);
         let not = if op == BinOp::Ne { "!" } else { "" };
         let item = |e: &Expr| matches!(e.kind, ExprKind::Index { .. });
         if bytes {
@@ -3065,10 +2862,7 @@ impl<'a> Gen<'a> {
 
     /// A new C int64_t.
     fn new_q(&mut self) -> String {
-        let k = self.f.nq;
-        self.f.nq += 1;
-        self.f.max_q = self.f.max_q.max(self.f.nq);
-        format!("q[{k}]")
+        format!("q[{}]", take(&mut self.f.nq, &mut self.f.max_q))
     }
 
     /// To let go of the value of `e`, which the C place `at` holds.
@@ -3166,19 +2960,7 @@ impl<'a> Gen<'a> {
         if matches!((&a, &b), (Num::Bool(_), _) | (_, Num::Bool(_)) | (Num::Int(_), Num::Int(_))) {
             return None;
         }
-        let (cmp, c) = match op {
-            BinOp::Lt => (true, "<"),
-            BinOp::Gt => (true, ">"),
-            BinOp::Le => (true, "<="),
-            BinOp::Ge => (true, ">="),
-            BinOp::Eq => (true, "=="),
-            BinOp::Ne => (true, "!="),
-            BinOp::Add => (false, "+"),
-            BinOp::Sub => (false, "-"),
-            BinOp::Mul => (false, "*"),
-            BinOp::Div => (false, "/"),
-            _ => return None,
-        };
+        let (c, cmp) = sign(op)?;
         if cmp {
             // (An int is compared exactly: only one a double holds.)
             let mut side = |n: &Num| match n {
@@ -3209,11 +2991,9 @@ impl<'a> Gen<'a> {
             if zero {
                 return None;
             }
-            let k = self.f.nx;
-            self.f.nx += 1;
-            self.f.max_x = self.f.max_x.max(self.f.nx);
-            g.add(format!("(x[{k}] = {y}) != 0.0"));
-            y = format!("x[{k}]");
+            let n = self.new_n(infer::FLOAT);
+            g.add(format!("({n} = {y}) != 0.0"));
+            y = n;
         }
         Some(Num::Float(format!("({x} {c} {y})")))
     }
@@ -3243,17 +3023,8 @@ impl<'a> Gen<'a> {
         if xb || yb {
             return None;
         }
-        let cmp = match op {
-            BinOp::Lt => "<",
-            BinOp::Gt => ">",
-            BinOp::Le => "<=",
-            BinOp::Ge => ">=",
-            BinOp::Eq => "==",
-            BinOp::Ne => "!=",
-            _ => "",
-        };
-        if !cmp.is_empty() {
-            return Some((format!("({x} {cmp} {y})"), true));
+        if let Some((c, true)) = sign(op) {
+            return Some((format!("({x} {c} {y})"), true));
         }
         let q = self.new_q();
         let test = match op {
@@ -3347,10 +3118,9 @@ impl<'a> Gen<'a> {
                     return None;
                 }
                 let (ty, init) = self.object(e);
-                let new = self.likes.len();
-                let k = *self.likes.entry(init.clone()).or_insert(new);
-                if k == new {
-                    let _ = writeln!(self.decls, "const {ty} K{k} = {init};");
+                let (k, new) = self.likes.insert_full(init);
+                if new {
+                    let _ = writeln!(self.decls, "const {ty} K{k} = {};", self.likes[k]);
                 }
                 Some(format!("v2_like(&K{k}.h, &{to});"))
             }
@@ -3358,7 +3128,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// A list or dict literal into t[r].
+    /// A literal into t[r].
     fn literal(&mut self, e: &'a Expr, r: usize) {
         if let Some(set) = self.written(e, &format!("t[{r}]")) {
             return self.line(set);
@@ -3443,10 +3213,7 @@ impl<'a> Gen<'a> {
                 DictKey::Computed(ke) => {
                     self.expr_into(ke, key);
                     let site = self.site(ke.span);
-                    let fail = self.fail();
-                    self.line(format!(
-                        "if (t[{key}].t != T_STR) {{ v2_fail_at({site}, \"TypeError\", \"dict keys must be str, got %s\", v2_type_name(t[{key}])); {fail}; }}"
-                    ));
+                    self.stop(format!("t[{key}].t != T_STR"), format!("v2_fail_at({site}, \"TypeError\", \"dict keys must be str, got %s\", v2_type_name(t[{key}]))"));
                 }
             }
             let v = self.expr(x);
@@ -3511,14 +3278,6 @@ impl<'a> Gen<'a> {
             return;
         }
         match &e.kind {
-            ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) => {
-                let set = number(e).expect("a literal").set(&format!("t[{r}]"));
-                self.line(set);
-            }
-            ExprKind::Str(s) => {
-                let sym = self.s(s);
-                self.line(format!("V2_LIT(t[{r}], T_STR, {sym});"));
-            }
             ExprKind::Bytes(b) => {
                 let sym = self.bytes(b);
                 self.line(format!("V2_LIT(t[{r}], T_BYTES, {sym});"));
@@ -3532,7 +3291,7 @@ impl<'a> Gen<'a> {
                 self.kept(|s| s.fstring(parts, r));
                 self.f.sp = r + 1;
             }
-            ExprKind::List(_) | ExprKind::Dict(_) => self.literal(e, r),
+            ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::List(_) | ExprKind::Dict(_) => self.literal(e, r),
             ExprKind::Unary(op, span, x) => {
                 self.expr_into(x, r);
                 match op {
@@ -3670,11 +3429,8 @@ impl<'a> Gen<'a> {
                 self.check(format!("v2_rget(&{lv}, &t[{r}]) && {lookup}"));
             }
             Loc::Builtin(i) => {
-                let name = BUILTINS[i as usize].name;
-                match self.builtin_c.get(name) {
-                    Some(&c) => self.line(format!("t[{r}] = v2_builtins->s[{c}]; v2_inc(t[{r}]);")),
-                    None => self.check(lookup),
-                }
+                let c = self.builtin_c[BUILTINS[i as usize].name];
+                self.line(format!("t[{r}] = v2_builtins->s[{c}]; v2_inc(t[{r}]);"));
             }
             Loc::Unresolved => self.check(lookup),
         }
@@ -3964,7 +3720,3 @@ fn relative_dir(entry: &Path, file: &Path) -> String {
     out.join("/")
 }
 
-/// A frame for a file's `FileScope` at build time: it only answers questions about names.
-fn new_frame_for_scope(program: &[Stmt]) -> crate::runtime::env::Env {
-    crate::runtime::env::new_frame(&crate::syntax::resolve::module_layout(program), None)
-}

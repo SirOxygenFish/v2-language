@@ -334,7 +334,6 @@ impl<'a> Gen<'a> {
             return Some(Direct { f: format!("v2m_{ty}_{}", m.name), of: Some(obj), params: m.params, given: bound(m.params, args)?, runs: m.runs, site: name.span });
         }
         let ExprKind::Name(name, Loc::Builtin(i)) = &callee.kind else { return None };
-        self.builtin_c.get(&**name)?;
         let params = BUILTINS[*i as usize].params;
         Some(Direct { f: format!("v2b_{name}"), of: None, params, given: bound(params, args)?, runs: true, site: callee.span })
     }
@@ -372,7 +371,7 @@ impl<'a> Gen<'a> {
         if args.is_empty() || !args.iter().all(|a| matches!(a, Arg::Pos(_))) || args.iter().filter(number).count() > 1 {
             return None;
         }
-        self.builtin_c.get(BUILTINS[*i as usize].name).copied()
+        Some(self.builtin_c[BUILTINS[*i as usize].name])
     }
 
     /// The function a call names, when the program can call no other there and the call is right (`given`:

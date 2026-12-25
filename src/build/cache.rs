@@ -33,7 +33,7 @@ pub struct KeyParts<'a> {
 
 /// `hex(sha256(serde_json::to_string(&key)))`: fixed field order, no whitespace.
 pub fn key(p: &KeyParts<'_>) -> String {
-    let key = json!({
+    let mut key = json!({
         "v2abi": V2ABI,
         "engine": p.engine,
         "mode": p.mode,
@@ -45,7 +45,6 @@ pub fn key(p: &KeyParts<'_>) -> String {
         "ordinal": p.ordinal,
         "headers": p.headers,
     });
-    let mut key = key;
     if !p.crates.is_empty() {
         key["crates"] = json!(p.crates);
     }
@@ -191,12 +190,7 @@ pub fn root() -> Option<PathBuf> {
 
 /// The artifact's file name in an entry: `v2_<k[0..16]>.so` or `prog`.
 pub fn artifact_name(k: &str, library: bool) -> String {
-    let (lib_ext, exe) = ("so", "");
-    if library {
-        format!("v2_{}.{lib_ext}", &k[..16])
-    } else {
-        format!("prog{exe}")
-    }
+    if library { format!("v2_{}.so", &k[..16]) } else { "prog".into() }
 }
 
 /// Temp folders older than a day, left by builds that never finished: deleted, best effort, at
@@ -212,14 +206,35 @@ pub fn sweep(root: &Path) {
     }
 }
 
+/// A build's temp folder, deleted when this goes (`commit` has renamed a finished one away by then).
+pub struct Temp {
+    dir: PathBuf,
+    pub keep: bool,
+}
+
+impl std::ops::Deref for Temp {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
 /// A new temp folder for building entry `k` (0700).
-pub fn temp_dir(root: &Path, k: &str) -> std::io::Result<PathBuf> {
+pub fn temp_dir(root: &Path, k: &str) -> std::io::Result<Temp> {
     let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or_default();
     let dir = root.join(format!(".tmp-{k}-{}-{nonce:08x}", std::process::id()));
     let mut builder = std::fs::DirBuilder::new();
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&dir)?;
-    Ok(dir)
+    Ok(Temp { dir, keep: false })
 }
 
 /// The finished temp folder becomes entry `k`; if another builder's rename came first, theirs is

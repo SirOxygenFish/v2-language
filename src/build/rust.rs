@@ -306,7 +306,7 @@ fn repr_structs(body: &str, toks: &[T<'_>]) -> HashMap<String, RStruct> {
 }
 
 /// A Rust number or `bool` (15.3).
-fn scalar(w: &str) -> Option<CType> {
+pub(super) fn scalar(w: &str) -> Option<CType> {
     Some(match w {
         "i8" => CType::Int { size: 1, signed: true },
         "u8" => CType::Int { size: 1, signed: false },
@@ -391,7 +391,6 @@ fn item_type(toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>) -> Result<
 fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>, result: bool) -> Result<Option<Kind>, String> {
     let ty: Vec<usize> = ty.iter().copied().filter(|&x| toks[x].kind != K::Lifetime).collect();
     let kinds: Vec<K<'_>> = ty.iter().map(|&x| toks[x].kind).collect();
-    let items = |from: usize, to: usize| -> &[usize] { ty.get(from..to).unwrap_or(&[]) };
     Ok(Some(match kinds.as_slice() {
         [] | [K::Punct('('), K::Punct(')')] if result => Kind::Void,
         [K::Ident("String")] => Kind::Text { mutable: false },
@@ -400,18 +399,9 @@ fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>,
             Some(t) => Kind::Scalar(t),
             None => Kind::Struct(structs.layout(toks, w, 0)?),
         },
-        [K::Punct('&'), K::Punct('['), .., K::Punct(']')] if !result => {
-            let inner = items(2, ty.len() - 1);
-            Kind::Slice { item: item_type(toks, inner, structs)?, mutable: false }
-        }
-        [K::Punct('&'), K::Ident("mut"), K::Punct('['), .., K::Punct(']')] if !result => {
-            let inner = items(3, ty.len() - 1);
-            Kind::Slice { item: item_type(toks, inner, structs)?, mutable: true }
-        }
-        [K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] => {
-            let inner = items(2, ty.len() - 1);
-            Kind::Slice { item: item_type(toks, inner, structs)?, mutable: false }
-        }
+        [K::Punct('&'), K::Punct('['), .., K::Punct(']')] if !result => Kind::Slice { item: item_type(toks, &ty[2..ty.len() - 1], structs)?, mutable: false },
+        [K::Punct('&'), K::Ident("mut"), K::Punct('['), .., K::Punct(']')] if !result => Kind::Slice { item: item_type(toks, &ty[3..ty.len() - 1], structs)?, mutable: true },
+        [K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] => Kind::Slice { item: item_type(toks, &ty[2..ty.len() - 1], structs)?, mutable: false },
         [K::Punct('&'), K::Ident(w)] if !result && scalar(w).is_none() => Kind::Ptr(structs.layout(toks, w, 0)?, false),
         [K::Punct('&'), K::Ident("mut"), K::Ident(w)] if !result && scalar(w).is_none() && *w != "str" => Kind::Ptr(structs.layout(toks, w, 0)?, true),
         _ if !result && kinds.windows(2).any(|w| w == [K::Ident("fn"), K::Punct('(')]) => {

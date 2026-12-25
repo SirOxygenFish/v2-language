@@ -1534,7 +1534,7 @@ pub(super) fn args_at(code: &Code, site: u32) -> &[Arg] {
 }
 
 /// The value of a literal.
-pub(super) fn literal(e: &Expr) -> Option<Value> {
+pub(crate) fn literal(e: &Expr) -> Option<Value> {
     Some(match &e.kind {
         ExprKind::Null => Value::Null,
         ExprKind::Bool(b) => Value::Bool(*b),
