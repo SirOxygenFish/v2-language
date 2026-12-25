@@ -456,12 +456,14 @@ fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
 fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
     let word = if cpp { "static_assert" } else { "_Static_assert" };
     let mut out = String::new();
+    // Gives the type at `at` a name, so that the expressions stay short along a chain of structs.
     let mut check = |what: &str, holds: String, at: &str| {
         let new = seen.insert(format!("{what} {holds}"));
+        let (name, it) = (format!("__v2t{}", seen.len()), format!("(*(__v2t{}*)0)", seen.len()));
         if new {
-            let _ = writeln!(out, "__extension__ {word}({}, \"V2 cannot follow how {what} is laid out (packed, or another type of that name?): write a wrapper with a plain signature\");", holds.replace('@', at));
+            let _ = writeln!(out, "typedef __typeof__{at} {name}; __extension__ {word}({}, \"V2 cannot follow how {what} is laid out (packed, or another type of that name?): write a wrapper with a plain signature\");", holds.replace('@', &it));
         }
-        new
+        new.then_some(it)
     };
     // The types to look at, each with what to call it and an expression of it: C++ knows a struct that stands in
     // another one only by its field.
@@ -490,7 +492,7 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
                     let size = f.ty.size_align().map_or(0, |(size, _)| size);
                     let _ = write!(holds, " && __builtin_offsetof(__typeof__@, {0}) == {1} && sizeof(@.{0}) == {size}", f.name, f.offset);
                 }
-                if check(&what, holds, &at) {
+                if let Some(at) = check(&what, holds, &at) {
                     todo.extend(d.fields.iter().map(|f| (&f.ty, format!("{what}.{}", f.name), format!("({at}.{})", f.name))));
                 }
             }
