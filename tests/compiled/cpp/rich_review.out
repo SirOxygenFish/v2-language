@@ -3,3 +3,4 @@
 {"x": 1, "y": 2} 2
 ConvertError: argument 1 ('p', Pk*) of 'getb': expected a native pointer or null, got dict
 ConvertError: argument 1 ('p', At*) of 'getat': expected a native pointer or null, got dict
+ConvertError: argument 1 ('p', Lead*) of 'getlead': expected a native pointer or null, got dict

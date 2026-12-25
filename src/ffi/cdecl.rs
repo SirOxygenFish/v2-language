@@ -1131,6 +1131,10 @@ impl<'a> P<'a> {
             if self.at_end() {
                 return Err(self.err_tok(open, "this struct's `{` is never closed"));
             }
+            // C++'s attributes before a field's type are the field's, as those after its name.
+            while self.cpp_attribute_at(self.pos) {
+                self.attribute()?;
+            }
             // A C++ static member isn't part of the object (15.3).
             let mut k = self.pos;
             let mut is_static = false;

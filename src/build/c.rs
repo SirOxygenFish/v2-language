@@ -326,10 +326,14 @@ mod tests {
         assert_eq!(decls, ["int * @", "int ( * @ ) [ 3 ]", "int @"]);
         // One that changes how a type is laid out or called refuses the type, as `__attribute__` does.
         let typed = |body: &str| low(&format!("{body}\nint f(rec r) {{ return 0; }}"), Dialect::Cpp);
-        assert!(typed("struct rec { char c; int x [[maybe_unused]]; };").is_ok_and(|s| matches!(&s.params[0].c, CTy::Struct(d) if d.size == 8)));
+        for t in ["struct rec { char c; int x [[maybe_unused]]; };", "struct rec { [[maybe_unused]] static int n; [[maybe_unused]] char c; int x; };"] {
+            assert!(typed(t).is_ok_and(|s| matches!(&s.params[0].c, CTy::Struct(d) if d.size == 8 && d.fields.len() == 2)), "{t}");
+        }
         for t in [
             "struct rec { char c; int x [[gnu::packed]]; };",
             "struct rec { char c; int x [[using gnu: aligned(16)]]; };",
+            "struct rec { char c; [[gnu::packed]] int x; };",
+            "struct rec { [[maybe_unused]] [[gnu::ms_abi]] int (*x)(int); };",
             "typedef int rec [[gnu::mode(DI)]];",
             "typedef float rec [[__gnu__::__vector_size__(16)]];",
             "typedef int (*rec)(int) [[gnu::ms_abi]];",

@@ -12,20 +12,22 @@
     struct Pk { char a; int b; };
     #pragma pack(pop)
     struct At { char a; int b [[gnu::packed]]; };
+    struct Lead { char a; [[gnu::packed]] int b; };
     int code(Color c) { return (int)c * 10; }
     int code2(size s, int* out) { out[0] = (int)s; return 1; }
     A make() { A a; a.x = 1; a.y = 2; return a; }
     int gety(A* p) { return p->y; }
     int getb(Pk* p) { return p->b + (HELP[0] == 'u' ? 0 : 1); }
     int getat(At* p) { return p->b; }
-    @export { code, code2, make, gety, getb, getat }
+    int getlead(Lead* p) { return p->b; }
+    @export { code, code2, make, gety, getb, getat, getlead }
 }
-import { code, code2, make, gety, getb, getat } from cx
+import { code, code2, make, gety, getb, getat, getlead } from cx
 print(code(2))
 let o = [0]
 print(code2(2, o), o)
 print(make(), gety({x: 1, y: 2}))
-for f in [getb, getat] {
+for f in [getb, getat, getlead] {
     try {
         f({a: 1, b: 2})
     } catch e {
