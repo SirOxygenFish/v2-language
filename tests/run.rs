@@ -931,10 +931,7 @@ fn a_worker_the_last_second_stops_gets_a_note() {
     // The note waits for the end, which a closed stdout makes 141 with nothing more said.
     let home = TempHome::new();
     std::fs::write(home.0.join("late.v2"), thread("5")).unwrap();
-    let mut child = v2_command(&home.0).arg("late.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    drop(child.stdout.take());
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(20)).unwrap();
-    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(141), ""));
+    assert_eq!(run_with_a_closed_stream(&home.0, &["late.v2"], true), (Some(141), String::new()));
     needs!("js");
     let timer = |ms: &str| format!("@js {{ setTimeout(() => {{ console.log(\"timer done\") }}, {ms}); 1 }}\nprint(\"body done\")\n");
     let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", &timer("5000"))], &["late.v2"]);
