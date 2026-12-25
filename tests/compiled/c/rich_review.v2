@@ -54,3 +54,53 @@ try {
 } catch e {
     print(e.type + ": " + e.message)
 }
+// An enum with an attribute before its name isn't the int that one without a definition is.
+try {
+    @c en {
+        enum __attribute__((packed)) kind { SMALL, LARGE };
+        struct item { char tag; enum kind kind; char n; };
+        int getn(struct item i) { return i.n; }
+        @export { getn }
+    }
+} catch e {
+    print(e.type + ": " + e.message)
+}
+// What only the compiler sees: a packed struct behind a macro, a name with another type, a field left out by #if.
+func refused(f, what) {
+    try {
+        f()
+    } catch e {
+        print(e.type, e.line, what in e.message)
+    }
+}
+func macro() {
+    @c mac {
+        #define PACKED __attribute__((packed))
+        struct item { char tag; int n; } PACKED;
+        int getn(const struct item* i) { return i->n; }
+        @export { getn }
+    }
+}
+refused(macro, "'getn': static assertion failed")
+func named() {
+    @c lon {
+        #define LONG long
+        void fill(LONG* xs, int n) { for (int i = 0; i < n; i++) xs[i] = i; }
+        @export { fill }
+    }
+}
+refused(named, "V2 cannot follow how LONG* is laid out")
+func left_out() {
+    @c iff {
+        struct item {
+            int a;
+            #ifdef NOT_DEFINED
+            int b;
+            #endif
+            int c;
+        };
+        int third(const struct item* i) { return i->c; }
+        @export { third }
+    }
+}
+refused(left_out, "in generated wrapper for 'third'")

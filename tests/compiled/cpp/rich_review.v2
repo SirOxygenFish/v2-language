@@ -13,6 +13,9 @@
     #pragma pack(pop)
     struct At { char a; int b [[gnu::packed]]; };
     struct Lead { char a; [[gnu::packed]] int b; };
+    enum [[nodiscard]] Level { LOW, HIGH };
+    struct [[maybe_unused]] Item { char a; Level l; int b; };
+    int geti(const Item* p) { return p->l * 100 + p->b; }
     int code(Color c) { return (int)c * 10; }
     int code2(size s, int* out) { out[0] = (int)s; return 1; }
     A make() { A a; a.x = 1; a.y = 2; return a; }
@@ -20,10 +23,10 @@
     int getb(Pk* p) { return p->b + (HELP[0] == 'u' ? 0 : 1); }
     int getat(At* p) { return p->b; }
     int getlead(Lead* p) { return p->b; }
-    @export { code, code2, make, gety, getb, getat, getlead }
+    @export { code, code2, make, gety, getb, getat, getlead, geti }
 }
-import { code, code2, make, gety, getb, getat, getlead } from cx
-print(code(2))
+import { code, code2, make, gety, getb, getat, getlead, geti } from cx
+print(code(2), geti({a: 1, l: 1, b: 7}))
 let o = [0]
 print(code2(2, o), o)
 print(make(), gety({x: 1, y: 2}))

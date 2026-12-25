@@ -771,6 +771,8 @@ impl<'a> P<'a> {
                             _ => "enum",
                         };
                         self.pos += 1;
+                        // Attributes before the tag: `struct __attribute__((packed)) s`, `enum [[nodiscard]] e`.
+                        let own = self.attributes();
                         let tag = match self.peek() {
                             Some(CT::Ident(tag)) if !C_KEYWORDS.contains(&tag) => {
                                 self.pos += 1;
@@ -778,6 +780,10 @@ impl<'a> P<'a> {
                             }
                             _ => None,
                         };
+                        if let (Err(e), Some(tag)) = (&own, tag) {
+                            self.refuse(kind, tag, e);
+                        }
+                        own?;
                         spelled.push(w);
                         let hi = self.toks[self.pos.saturating_sub(1)].hi;
                         // A head by itself defines no type: `:` and `{` are refused below.
@@ -793,7 +799,11 @@ impl<'a> P<'a> {
                             fixed = Some(t);
                         }
                         if defines && matches!(self.peek(), Some(CT::Punct('{'))) {
-                            let ty = if kind == "enum" { self.enum_body(tag, fixed)? } else { self.tag_body(kind, tag)? };
+                            let r = if kind == "enum" { self.enum_body(tag, fixed) } else { self.tag_body(kind, tag) };
+                            if let (Err(e), Some(tag)) = (&r, tag) {
+                                self.refuse(kind, tag, e);
+                            }
+                            let ty = r?;
                             spelled.push(tag.unwrap_or("{…}"));
                             span = Some((span.map_or(t.lo, |s| s.0), self.toks[self.pos - 1].hi));
                             base = Some(Base::Named(ty));
@@ -1064,12 +1074,9 @@ impl<'a> P<'a> {
             let Some((name, ..)) = name else { return Err(self.err_here("cannot read this typedef")) };
             // An anonymous struct takes the typedef's name (`point`, 16.8).
             if let CTy::Struct(d) = &base {
-                if d.name.starts_with("struct {") {
-                    let named = CTy::Struct(Rc::new(StructDef { name: name.clone(), ..(**d).clone() }));
-                    if ty == base {
-                        ty = named.clone();
-                    }
-                    base = named;
+                if d.name.starts_with("struct {") && ty == base {
+                    ty = CTy::Struct(Rc::new(StructDef { name: name.clone(), ..(**d).clone() }));
+                    base = ty.clone();
                 }
             }
             self.after_declarator()?;
@@ -1090,14 +1097,29 @@ impl<'a> P<'a> {
         }
     }
 
-    /// `{ … }` after `struct` or `union` (16.8): a struct's fields and layout; a union, opaque in
-    /// a header and refused in an `extern` body.
-    fn tag_body(&mut self, kind: &'static str, tag: Option<&str>) -> Result<CTy, CdeclError> {
-        let r = self.tag_fields(kind, tag);
-        if let (Err(e), Some(t)) = (&r, tag) {
-            self.tables.refused.entry(format!("{kind} {t}").into()).or_insert_with(|| e.message.clone());
+    /// A tag whose definition V2 can't follow, and why; an enum's values stay unknown.
+    fn refuse(&mut self, kind: &str, tag: &str, why: &CdeclError) {
+        self.tables.refused.entry(format!("{kind} {tag}").into()).or_insert_with(|| why.message.clone());
+        if kind == "enum" {
+            self.tables.enums.entry(tag.into()).or_insert(None);
         }
-        r
+    }
+
+    /// The attributes at the cursor, each skipped or refused (`attribute`); past them either way.
+    fn attributes(&mut self) -> Result<(), CdeclError> {
+        let mut r = Ok(());
+        loop {
+            if matches!(self.peek(), Some(CT::Ident("__attribute__" | "__attribute" | "__declspec"))) {
+                self.pos += 1;
+            } else if !self.cpp_attribute_at(self.pos) {
+                return r;
+            }
+            let at = self.pos;
+            r = r.and(self.attribute());
+            if self.pos == at {
+                return r; // (its brackets don't close)
+            }
+        }
     }
 
     /// Why a value of type `t` can't be taken: `m`, value_type's, unless `t` is a struct whose
@@ -1114,7 +1136,9 @@ impl<'a> P<'a> {
         }
     }
 
-    fn tag_fields(&mut self, kind: &'static str, tag: Option<&str>) -> Result<CTy, CdeclError> {
+    /// `{ … }` after `struct` or `union` (16.8): a struct's fields and layout; a union, opaque in
+    /// a header and refused in an `extern` body.
+    fn tag_body(&mut self, kind: &'static str, tag: Option<&str>) -> Result<CTy, CdeclError> {
         let open = self.pos;
         if kind == "union" {
             if self.mode == Mode::Extern {
@@ -1132,9 +1156,7 @@ impl<'a> P<'a> {
                 return Err(self.err_tok(open, "this struct's `{` is never closed"));
             }
             // C++'s attributes before a field's type are the field's, as those after its name.
-            while self.cpp_attribute_at(self.pos) {
-                self.attribute()?;
-            }
+            self.attributes()?;
             // A C++ static member isn't part of the object (15.3).
             let mut k = self.pos;
             let mut is_static = false;
@@ -1188,10 +1210,7 @@ impl<'a> P<'a> {
         }
         self.pos += 1;
         // `struct s { … } __attribute__((packed))`: refused before the struct is recorded.
-        while matches!(self.peek(), Some(CT::Ident("__attribute__" | "__attribute" | "__declspec"))) {
-            self.pos += 1;
-            self.attribute()?;
-        }
+        self.attributes()?;
         let name: Rc<str> = format!("struct {}", tag.unwrap_or("{…}")).into();
         // Every field has a size (checked above): only a struct too large for memory has none.
         let Some(def) = StructDef::new(name.clone(), fields) else { return Err(self.err_tok(open, format!("{name} is too large for V2 to lay out"))) };
@@ -1259,14 +1278,8 @@ impl<'a> P<'a> {
     /// `{ … }` after `enum` (16.8): the enumerators' values, then the integer type that holds them
     /// all, as C picks it (`int` while they fit), or `fixed`, the type it names.
     fn enum_body(&mut self, tag: Option<&str>, fixed: Option<CTy>) -> Result<CTy, CdeclError> {
-        let r = self.enumerators(fixed).and_then(|t| {
-            // `enum e { … } __attribute__((packed))`: refused (16.8).
-            while matches!(self.peek(), Some(CT::Ident("__attribute__" | "__attribute" | "__declspec"))) {
-                self.pos += 1;
-                self.attribute()?;
-            }
-            Ok(t)
-        });
+        // `enum e { … } __attribute__((packed))`: refused (16.8).
+        let r = self.enumerators(fixed).and_then(|t| self.attributes().map(|()| t));
         if let Some(tag) = tag {
             let new = r.as_ref().ok().cloned();
             if let Some(old) = self.tables.enums.get(tag).cloned() {
@@ -1900,6 +1913,7 @@ mod tests {
         // Layouts extern can't follow are refused, not guessed; in a header, skipped.
         assert!(err("struct pk { char c; int i; } __attribute__((packed)); int f(struct pk* p);").starts_with("'packed' changes how the type is laid out"));
         assert!(err("struct al { int i __attribute__((aligned(16))); }; int f(struct al* p);").starts_with("'aligned' changes"));
+        assert!(err("struct __attribute__((packed)) pk { char c; int i; }; int f(struct pk* p);").starts_with("'packed' changes how the type is laid out"));
         assert!(err("typedef int v4 __attribute__((vector_size(16))); v4 f(void);").starts_with("'vector_size' changes"));
         let packed = "#pragma pack(push, 1)\nstruct pp { char c; int i; };\n#pragma pack(pop)\nint f(struct pp* p);";
         assert!(parse_with_header("", packed).unwrap_err().message.starts_with("this struct is laid out under #pragma pack(1)"));
@@ -1916,6 +1930,10 @@ mod tests {
         let (h, _) = parse_with_header("enum s { A = sizeof(int) }; int f(enum s x); int g(void);", "").unwrap();
         assert_eq!(names(&h), ["g"]);
         assert_eq!(err("enum s { A = sizeof(int) }; int f(int x);"), "V2 can't work out the value of 'A': write it as a number");
+        // One with an attribute before its name isn't the `int` that one defined nowhere is.
+        let (h, _) = parse_with_header("enum __attribute__((packed)) k { K }; struct s { char c; enum k k; }; enum __attribute__((unused)) u { U = 0xffffffff }; int f(enum k x); int g(struct s x); enum u h(void);", "").unwrap();
+        assert_eq!(names(&h), ["h"]);
+        assert_eq!(h[0].ret_c, int(4, false));
         // glibc's `__extension__ typedef`, and a header's typedef of a name V2 also knows.
         let (h, _) = parse_with_header("__extension__ typedef struct { long long quot; long long rem; } lldiv_t; lldiv_t lldiv(long long a, long long b); typedef long LONG; LONG big(void);", "").unwrap();
         assert_eq!(names(&h), ["lldiv", "big"]);

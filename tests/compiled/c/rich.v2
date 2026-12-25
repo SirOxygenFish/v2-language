@@ -20,9 +20,14 @@
     int shade(color c) { return (int)c + 1; }
     int fold(const int* xs, int n, int (*f)(int acc, int x), int start) { for (int i = 0; i < n; i++) start = f(start, xs[i]); return start; }
     size2 swap(size2 s) { size2 t = {s.h, s.w}; return t; }
+    // An attribute before a name that changes no layout, and a struct named by its second typedef.
+    enum __attribute__((unused)) level { LOW, HIGH = 1 << 4 };
+    struct __attribute__((unused)) item { char tag; enum level level; char n; struct { short a, b; } in; };
+    typedef struct { struct item it[2]; double x; } *pairp, pair;
+    int sum_pair(const pair* p, pairp q) { q->x += 1; return p->it[1].n + p->it[1].in.b + p->it[0].level; }
     @export { * }
 }
-import { run_ops, area, grow, kept_box, nothing, sum_rows, fill, shade, fold, swap } from shapes
+import { run_ops, area, grow, kept_box, nothing, sum_rows, fill, shade, fold, swap, sum_pair } from shapes
 print(run_ops({op: x => x * 2, base: 1}, 20))
 let b = {s: {w: 2, h: 5}, label: "box", tags: [1, 2]}
 print(area(b), b)
@@ -40,6 +45,9 @@ print(buf)
 print(shade(5))
 print(fold([1, 2, 3], 3, (acc, x) => acc * 10 + x, 0))
 print(swap({w: 1, h: 2}))
+let it = {tag: 1, level: 16, n: 3, in: {a: 1, b: 20}}
+let pair = {it: [it, it], x: 0.5}
+print(sum_pair(pair, pair), pair.x)
 try {
     grow({s: {w: 1}, label: "", tags: [0, 0]}, 1)
 } catch e {

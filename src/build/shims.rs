@@ -7,7 +7,8 @@
 //! Also what the scans of Zig, Go and Rust bodies (15.3) share: their tokens, their structs'
 //! layouts, and the parameters and results made of the types they read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 use std::rc::Rc;
 
 use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, StructDef};
@@ -450,6 +451,45 @@ fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
     }
 }
 
+/// The layouts V2 read in the text for an export's types, held against the compiler's own (16.8): a macro that is
+/// `packed`, a header's typedef and a flag such as `-fshort-enums` show only there. `seen`: what is checked already.
+fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<Rc<str>>) -> String {
+    let mut out = String::new();
+    let mut check = |what: &str, holds: String| {
+        let word = if cpp { "static_assert" } else { "_Static_assert" };
+        let _ = writeln!(out, "__extension__ {word}({holds}, \"V2 cannot follow how {what} is laid out (packed, or another type of that name?): write a wrapper with a plain signature\");");
+    };
+    let named = |t: &CTy| matches!(t, CTy::Struct(d) if !d.name.contains('{'));
+    // What a parameter points at (a std::string isn't one); a struct with a name is checked field by field below.
+    for p in sig.params.iter().filter(|p| p.ty == CType::Ptr) {
+        if let (Some(d), CTy::Ptr { to, .. }) = (&p.decl, &p.c) {
+            if let Some((size, _)) = to.size_align().filter(|_| !named(to.get()) && seen.insert(d.clone())) {
+                check(&p.spelling, format!("sizeof(*({})0) == {size}", d.replace('@', "")));
+            }
+        }
+    }
+    let mut todo: Vec<&CTy> = sig.params.iter().map(|p| &p.c).chain([&sig.ret_c]).collect();
+    while let Some(t) = todo.pop() {
+        match t.get() {
+            CTy::Ptr { to, .. } | CTy::Array(to, _) => todo.push(to),
+            CTy::Func(f) => todo.extend(f.params.iter().map(|p| &p.c).chain([&f.ret])),
+            // One without a name is checked as a part of the struct it stands in.
+            t @ CTy::Struct(d) if named(t) && seen.insert(d.name.clone()) => {
+                let s = &d.name;
+                let mut holds = format!("sizeof({s}) == {}", d.size);
+                for f in &d.fields {
+                    let (n, size) = (&f.name, f.ty.size_align().map_or(0, |(size, _)| size));
+                    let _ = write!(holds, " && __builtin_offsetof({s}, {n}) == {} && sizeof((({s}*)0)->{n}) == {size}", f.offset);
+                }
+                check(s, holds);
+                todo.extend(d.fields.iter().map(|f| &f.ty));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// A C shim (15.4): one signature for every export, `void __v2x_f(const v2_slot* v2_a, v2_slot*
 /// v2_r, char** v2_err)`, so V2 calls it without libffi; the arguments come out of their slots
 /// as the lowered types, and the result goes into `*v2_r`.
@@ -481,7 +521,8 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool
         gen.push_str(CPP_STRING_HELPERS);
     }
     let shim = if cpp { cpp_shim } else { c_shim };
-    let shim_lines = append(&mut gen, exports.iter().enumerate().map(|(i, (name, sig))| (i, shim(name, sig))));
+    let mut seen = HashSet::new();
+    let shim_lines = append(&mut gen, exports.iter().enumerate().map(|(i, (name, sig))| (i, layouts(sig, cpp, &mut seen) + &shim(name, sig))));
     gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_init(const v2_host_api* api) {\n    v2__api = api;\n}\n");
     gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_free(char* p) {\n    free(p);\n}\n");
     // C++ also flushes std::cout, whose own buffer an unsynced stream (sync_with_stdio(false))
