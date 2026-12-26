@@ -9622,6 +9622,21 @@ fn a_trial_run_that_fails_builds_nothing() {
     assert!(!other.0.join(".v2/cache/packed").exists());
 }
 
+#[test]
+fn a_block_that_ends_with_exec_is_packed() {
+    // INTERNALS 23.7: what a language's program becomes once it has read the block is a program that the block starts,
+    // but for one that is given the block too: then the language's command names a wrapper, which looked into it.
+    let home = home_with(&[("wrap.sh", "#!/bin/sh\nread -r line < \"$1\"\nexec cat \"$@\"\n")]);
+    executable(home.0.join("wrap.sh"));
+    for (run, block, says) in [("sh {file}", "exec uname -s", "  sh  starts uname: it must be on the machine\n"), ("./wrap.sh {file}", "Linux", "")] {
+        write_files(&home.0, &[("app.v2", &format!("lang sh {{ run: \"{run}\" }}\n@sh {{ {block} }}\n"))]);
+        let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
+        assert!(code == Some(0) && out.starts_with("Linux\nbuilt app (1 file)\npacked:\n  sh  "), "{out}{err}");
+        assert_eq!(out.split_once("\nnot packed:\n").map_or("", |(_, rest)| before_the_list(rest)), says, "{out}{err}");
+        std::fs::remove_file(home.0.join("app.packlist")).unwrap();
+    }
+}
+
 /// 23.7: the build stops when the program of its trial run does (Ctrl+Z), and goes on with it: one that stopped only
 /// after `fg` used to stay stopped, and the build waited for it.
 #[test]
@@ -9642,6 +9657,24 @@ fn ctrl_z_stops_a_trial_run_and_its_build() {
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.code() == Some(0) && stdout.starts_with("1\nend\nbuilt app (1 file)\n"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    // Where Ctrl+Z was ignored when V2 started (as by a shell without job control), the program ignores it, as in a run.
+    std::fs::remove_file(home.0.join("started")).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "--pack", "app.v2"]).current_dir(&home.0).process_group(0);
+    // SAFETY: one call, which may be made between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGTSTP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let child = start(&mut cmd);
+    let build = child.id();
+    assert!(wait_until(60, || home.0.join("started").exists()));
+    signal(children(build)[0], libc::SIGTSTP);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!stopped(build), "it stopped, and nothing tells it to go on");
+    assert_eq!(wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap().status.code(), Some(0));
 }
 
 #[test]

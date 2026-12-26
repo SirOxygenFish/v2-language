@@ -115,6 +115,8 @@ struct Proc {
     since: (usize, usize),
     /// Another program that a language or V2 started, or below one: its files are its own.
     other: bool,
+    /// It opened a file that V2's command for its language names: the block, or the adapter.
+    reads: bool,
     /// What the next process it starts belongs to.
     mark: Option<String>,
     /// The command of the `exec` it asked for last.
@@ -156,12 +158,10 @@ pub fn of(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
         libc::pthread_sigmask(libc::SIG_BLOCK, &int, &mut old);
         (int, old)
     };
-    // Ctrl+Z is the program's too: this build stops when it does (`stopped`).
-    // SAFETY: a filled struct; put back below.
+    // SAFETY: a filled struct; put back below (`run` ignores Ctrl+Z).
     let tstp = unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
         libc::sigaction(libc::SIGTSTP, std::ptr::null(), &mut old);
-        libc::signal(libc::SIGTSTP, libc::SIG_IGN);
         old
     };
     // Its file, the last thing written before it starts, has the clock files get their times from.
@@ -195,6 +195,10 @@ fn run(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
     let argv = args.iter().map(|a| nul(a)).collect::<Result<Vec<_>, _>>()?;
     let told = |what: &str, e: &std::io::Error| format!("{what}: {}", crate::syntax::span::os_message(e));
     let (main, mut why) = start(&exe, &argv).map_err(|(what, e)| told(what, &e))?;
+    // Ctrl+Z is the program's alone now: this build stops when it does (`stopped`). One that was ignored when V2
+    // started is so for the program too, as in a run.
+    // SAFETY: a plain signal's action.
+    unsafe { libc::signal(libc::SIGTSTP, libc::SIG_IGN) };
     let mut rec = Recorder { main, ..Recorder::default() };
     rec.procs.insert(main, Proc::default());
     loop {
@@ -243,7 +247,7 @@ fn start(exe: &CStr, argv: &[CString]) -> Result<(pid_t, std::io::PipeReader), (
             let mut none: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut none);
             libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-            for sig in [libc::SIGPIPE, libc::SIGXFSZ, libc::SIGTSTP] {
+            for sig in [libc::SIGPIPE, libc::SIGXFSZ] {
                 libc::signal(sig, libc::SIG_DFL);
             }
             // Until the recorder watches it: nothing to read when it can't, and it ends.
@@ -355,8 +359,10 @@ impl Recorder {
         let run = self.langs.entry(lang.clone()).or_default();
         // A script's interpreter too, which the kernel starts.
         let another = |run: &mut LangRun| run.others.extend(shebang(&program).map(|(p, _)| p.into()).into_iter().chain([program.clone()]));
-        // (exec() and a compiled block have no shim: what their program becomes is another one.)
-        if p.first && !(p.runs && (lang == EXEC || lang == BLOCK)) {
+        // A shim becomes the language's program; exec() and a compiled block have none. One that read the block was that
+        // program already, and its block became another one, unless this one is given the block too (`pipx run`).
+        let given = argv.ends_with(run.first.get(1..).unwrap_or_default());
+        if p.first && !(p.runs && (lang == EXEC || lang == BLOCK || p.reads && !given)) {
             if std::mem::replace(&mut p.runs, true) {
                 // What the shim before it used: the language starts without that.
                 run.files.truncate(p.since.0);
@@ -428,6 +434,7 @@ impl Recorder {
             argv.splice(..argv.len().min(1), [path.into_os_string()]);
             p.exec = argv;
         } else {
+            p.reads |= opened && run.first.iter().skip(1).any(|a| *a == *path);
             *run.files.entry(path).or_default() |= opened;
         }
     }
@@ -488,4 +495,24 @@ fn words_at(pid: pid_t, addr: u64) -> Vec<OsString> {
         }
     }
     words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 23.7: the build ignores Ctrl+Z only while the program runs.
+    #[test]
+    fn ctrl_z_is_as_it_was_after_a_trial_run() {
+        // SAFETY: a zeroed struct, which the call fills.
+        let now = || unsafe {
+            let mut is: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(libc::SIGTSTP, std::ptr::null(), &mut is);
+            is.sa_sigaction
+        };
+        let before = now();
+        assert_ne!(before, libc::SIG_IGN);
+        of(Path::new("/bin/true"), &["true".into()]).unwrap();
+        assert_eq!(now(), before);
+    }
 }
