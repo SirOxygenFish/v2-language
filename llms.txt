@@ -514,12 +514,12 @@ c.free(p)
 - Structs: declare them in the body (`struct div_t { int quot; int rem; };`, `typedef` too); by
   value they are dicts with exactly their fields. A pointer to a known type takes a list (or a dict
   for a struct): copied in, and what C changed copied back after the call unless `const`, so
-  `let db = [null]; sq.sqlite3_open(path, db)` leaves the pointer in `db[0]` (a list of lists
-  for `int**` too), and `{}` is a struct of zeros for C to fill. A pointer C returns to a known type
+  `let db = [null]; sq.sqlite3_open(path, db)` leaves the pointer in `db[0]` (a list of lists for
+  `int**` too), and `{}` is a struct of zeros for C to fill. A pointer C returns to a known type
   reads and writes as `p.field` and `p[i]` (a struct may point at itself); a `char*` read so is a
-  `str`. `p[0:n]` gives a list of `n` items, `bytes` on a `void*`, `char*` or `unsigned char*`. Unions, bitfields, an `#if` among
-  a struct's fields and packed or aligned layouts are refused by value and as dicts, and are native
-  pointers behind a pointer; an enum has the size C gives it.
+  `str`. `p[0:n]` gives a list of `n` items, `bytes` on a `void*`, `char*` or `unsigned char*`.
+  Unions, bitfields, an `#if` among a struct's fields and packed or aligned layouts are refused by
+  value and as dicts, and are native pointers behind a pointer; an enum has the size C gives it.
 - Callbacks: a function-pointer parameter (`int (*cmp)(const int*, const int*)`) takes a V2
   function, valid for the rest of the run, one C pointer per function and C signature (read back, it
   is the V2 function again); its errors are raised when the C call returns. A declaration ending in
