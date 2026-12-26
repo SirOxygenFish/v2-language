@@ -1119,9 +1119,8 @@ What this means for you:
   `prototype` has its own properties besides `constructor` (like Node's `EventEmitter`); other
   functions are called plainly.
 - `process.exit()` inside a block throws an error instead of stopping its worker.
-- Each block runs in its own JavaScript realm, so values that come from packages or from V2 may
-  fail `instanceof Array` / `instanceof Error`; use `Array.isArray(x)` and check `e.name` /
-  `e.message`.
+- Each block runs in its own JavaScript realm. `x instanceof Array`, `e instanceof Error` and the like
+  hold for what Node, packages and V2 make too, but `x.constructor === Object` doesn't.
 
 ### TypeScript — `@ts`
 
@@ -2983,8 +2982,8 @@ else.
   spawn or forkserver (the default from Python 3.14): put them in a `.py` file next to the script
   ([Python](#python--py)).
 - **Each block has its own variables**, also in JavaScript: share them with `@export`. Each `@js`
-  block is a JavaScript realm of its own, so a list or dict from V2 isn't `instanceof Array` or
-  `Object` there, nor a V2 error `instanceof Error`: test with `Array.isArray(x)` and `e.type`.
+  block is a JavaScript realm of its own, so what another block made isn't `instanceof Array` or
+  `Error` there: test with `Array.isArray(x)` and `e.name`.
 - **Blocks can't read standard input:** read it in V2 with `input()` and pass it in.
 - **Programs a block starts print to standard error**, not standard output (`subprocess.run`,
   `os.system`, `child_process`), so `v2 x.v2 > out.txt` doesn't catch what they print. Capture

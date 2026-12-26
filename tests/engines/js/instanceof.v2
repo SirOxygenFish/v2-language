@@ -1,0 +1,43 @@
+// requires: js ts
+// `x instanceof Error` in a block, for what Node, packages and V2 make in their own realm as for the block's own (DOCS
+// chapter 5, INTERNALS 12.4): the usual test in a catch, and the one for a list.
+@ts files {
+    const { readFileSync } = require("node:fs");
+    function readConfig(path: string): string {
+        try {
+            return readFileSync(path, "utf8");
+        } catch (e) {
+            if (e instanceof Error && "code" in e && e.code === "ENOENT") return "(no config)";
+            throw e;
+        }
+    }
+    @export { readConfig }
+}
+import { readConfig } from files
+print(readConfig("/nope/nothing"))
+@js lists {
+    const flat = (x) => (x instanceof Array ? x.flatMap(flat) : [x]);
+    const message = (f) => { try { f(); } catch (e) { return e instanceof Error ? e.message : "not an Error"; } };
+    @export { flat, message }
+}
+import { flat, message } from lists
+print(flat([1, [2, [3]]]), message(() => { throw error("Late", "from V2") }))
+// What Node's own realm makes, of each class; the next one's is no such value, but an AggregateError is an Error.
+print(@js {
+    const main = require("vm").runInThisContext(`[{}, () => 1, [], Promise.resolve(1), new Map(), new Set(), new Date(0), /a/,
+        new ArrayBuffer(1), new Uint8Array(1), new Error("a"), new AggregateError([]), new EvalError("a"), new RangeError("a"),
+        new ReferenceError("a"), new SyntaxError("a"), new TypeError("a"), new URIError("a")]`);
+    const classes = [Object, Function, Array, Promise, Map, Set, Date, RegExp, ArrayBuffer, Uint8Array, Error, AggregateError,
+        EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError];
+    [main.every((x, i) => x instanceof classes[i]), classes.filter((C, i) => i && main[i + 1] instanceof C).map((C) => C.name)]
+})
+// The block's own values, a class that extends one, and what no class has are as they were.
+print(@js {
+    class NotFound extends Error {}
+    class Row extends Array {}
+    const node = (() => { try { require("fs").readFileSync("/nope/nothing"); } catch (e) { return e; } })();
+    [new NotFound("a") instanceof NotFound, new NotFound("a") instanceof Error, node instanceof NotFound, new Error("a") instanceof NotFound,
+     new Row() instanceof Array, [] instanceof Row, node instanceof TypeError, node instanceof Array, new Error("a") instanceof Error, [] instanceof Error]
+})
+print(@js { [5, "a", null, undefined, Symbol("a"), Object.create(null)].map((x) => x instanceof Object) })
+print(@js(f: len, d: {a: 1}) { [f instanceof Function, d instanceof Object, Buffer.from("a") instanceof Uint8Array, d instanceof Map] })

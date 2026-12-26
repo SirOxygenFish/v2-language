@@ -550,7 +550,7 @@ Each unit is a fresh module (`__v2_<unit>`, no dot), parsed with `line − 1` bl
 
 ### 12.4 JavaScript load
 
-Each unit is its own `vm` context, `require` rooted at the `.v2` file. Exports are read by getters that see `let`/`const`/`class`, a name that is none of these from `module.exports`, with that object as `this`; `@export { * }` takes new function properties without `_` names.
+Each unit is its own `vm` context, `require` rooted at the `.v2` file. Node, packages and V2 make their values in the main realm: in a unit whose text has `instanceof`, the context's built-in classes (`CLASSES`) take the main realm's values too, by a `Symbol.hasInstance` that leaves a subclass exact. Exports are read by getters that see `let`/`const`/`class`, a name that is none of these from `module.exports`, with that object as `this`; `@export { * }` takes new function properties without `_` names.
 
 ### 12.5 TypeScript
 

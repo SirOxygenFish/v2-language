@@ -235,8 +235,7 @@ print(avg, up)
   waits until its language is first needed, so its top-level output may come late or never.
 - Blocks of one language share one worker process, started on first need and kept until the end.
   Blocks can't read standard input (read it in V2 and pass it in). What a program started in a block
-  prints (`subprocess.run`) goes to standard error: capture it, or use V2's `exec`. In JS a list or
-  dict from V2 isn't `instanceof Array` or `Object`: use `Array.isArray(x)`. In JS use
+  prints (`subprocess.run`) goes to standard error: capture it, or use V2's `exec`. In JS use
   `require(...)`, not `import` statements; `process.exit()` and Python's `sys.exit()` raise instead
   of exiting.
 

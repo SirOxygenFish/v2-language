@@ -1265,7 +1265,23 @@ function checkName(k, what = 'block arg', lang = 'js') {
   throw new Fail('ValueError', `${what} '${k}' is not a valid JavaScript name: ${other(IDENT.test(k) ? k + '_' : 'name')}`);
 }
 
-function newContext(file) {
+// What a block's `instanceof` of these takes besides its own realm's (12.4).
+const CLASSES = ['Object', 'Function', 'Array', 'Promise', 'Map', 'Set', 'Date', 'RegExp', 'ArrayBuffer', 'Uint8Array', 'Error',
+  'AggregateError', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError'];
+const isInstance = Function.prototype[Symbol.hasInstance];
+
+// `e instanceof Error` in a block holds for the errors of this realm too, where Node, packages and V2 make their values.
+// Only for the class itself: `class NotFound extends Error` inherits this function, and stays exact.
+function shareClasses(realm) {
+  for (const name of CLASSES) {
+    const own = realm[name];
+    const main = globalThis[name];
+    const value = function (x) { return isInstance.call(this, x) || (this === own && isInstance.call(main, x)); };
+    Object.defineProperty(own, Symbol.hasInstance, { value, configurable: true });
+  }
+}
+
+function newContext(file, source) {
   // One vm context (one realm) per unit: private top-level names (12.4).
   const sb = {};
   const module = { exports: {} };
@@ -1282,6 +1298,7 @@ function newContext(file) {
   Object.assign(sb, { console, module, exports: module.exports, require: blockRequire(file), __filename: file, __dirname: path.dirname(file) });
   const ctx = vm.createContext(sb);
   sb.global = vm.runInContext('Error.stackTraceLimit = 50; globalThis', ctx);
+  if (source.includes('instanceof')) shareClasses(sb.global);
   return ctx;
 }
 
@@ -1720,7 +1737,7 @@ function doLoad(m) {
     objectBraces(src, m);
     joinedLines(src, m);
   }
-  const ctx = newContext(m.file);
+  const ctx = newContext(m.file, m.source);
   for (const [k, v] of Object.entries(m.args)) defineData(ctx, checkName(k, 'block arg', m.lang), decoded(m, v));
   bindImports(ctx, m.imports || [], m.kind !== 'action', m.lang);
   const script = compileOrExplain(src, m);
