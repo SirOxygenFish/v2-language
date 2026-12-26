@@ -21,7 +21,7 @@ pub struct Processed {
 }
 
 /// The fixed compiled tags: no block args, exports by function name only (4.4, 4.5, 15.2).
-pub(super) fn compiled_tag(tag: &str) -> bool {
+pub(crate) fn compiled_tag(tag: &str) -> bool {
     matches!(canonical_tag(tag), "c" | "cpp" | "rust" | "zig" | "go")
 }
 

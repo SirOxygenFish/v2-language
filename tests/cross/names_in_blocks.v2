@@ -72,4 +72,24 @@ hint(() => @py { hidden(1) })
 hint(() => @js { SIDES + 1 })
 hint(() => @py again { limit + 1 })
 hint(() => @py { zzqqx9 })
+hint(() => @py { args() })
+hint(() => @js { args() })
+hint(() => @lua { args() })
+// A block takes only functions by `@import`: what isn't one, or can't be told, goes in as an argument. A block that is a
+// value can't export.
+print("constants")
+@js conf {
+    const LEVEL = 5;
+    const twice = (x) => x * 2;
+    const hid = 1;
+    @export { LEVEL, twice }
+}
+let first = @js {
+    const rows = ["b", "a"];
+    rows.sort()[0]
+}
+hint(() => @py { LEVEL })
+hint(() => @lua { twice(2) })
+hint(() => @py { hid })
+hint(() => @py { rows })
 over(9)

@@ -21,3 +21,11 @@ block 'shapes' defines it without exporting it: add @export { hidden } inside it
 'SIDES' is a constant of another block: import it in V2 and pass it in, @js(SIDES) { ... }
 'limit' is a V2 variable, and blocks don't see V2 variables: pass it in, @py again(limit) { ... }
 null
+args is V2's function, which blocks don't see: in Python, write sys.argv[1:]
+args is V2's function, which blocks don't see: in JavaScript, write process.argv.slice(2)
+args is V2's function, which blocks don't see: in Lua, write arg
+constants
+'LEVEL' is a constant of another block: import it in V2 and pass it in, @py(LEVEL) { ... }
+block 'conf' exports it: add @import { twice } from conf in this block
+block 'conf' defines it without exporting it: add @export { hid } inside it, then import it in V2 and pass it in, @py(hid) { ... }
+null

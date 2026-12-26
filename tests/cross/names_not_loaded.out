@@ -1,0 +1,3 @@
+block 'conf' exports it: import it in V2 and pass it in, @js shop(LIMIT) { ... }
+block 'conf' exports it: add @import { area } from conf in this block
+block 'sums' exports it: import it in V2 and pass it in, @js shop(add) { ... }

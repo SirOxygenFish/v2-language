@@ -16,6 +16,7 @@ use crate::runtime::interp::Interp;
 use crate::runtime::value::{Callable, Func, Value};
 use crate::syntax::scan::canonical_tag;
 use crate::syntax::ast::*;
+use crate::syntax::directives::compiled_tag;
 use crate::syntax::span::{absolute_clean, FileId, SourceMap, Span};
 
 /// The blocks a waiting `@import`'s statement saw, for what it finds later (12.7).
@@ -33,6 +34,8 @@ pub struct FileScope {
     top: HashMap<Rc<str>, (Span, &'static str)>,
     /// The definition blocks that may wait for their language (12.7).
     pub(super) waiting: HashSet<UnitId>,
+    /// The blocks used as a value, which can't export.
+    values: HashSet<UnitId>,
     /// The blocks that are statements of the file itself, not inside an `if`, a loop or a function.
     top_blocks: HashSet<UnitId>,
     /// The `@import` statements that may, by span start (13.4).
@@ -60,6 +63,7 @@ impl FileScope {
         stmts(program, &mut walk);
         let mut bodies = std::mem::take(&mut walk.bodies);
         let inner = std::mem::take(&mut walk.inner);
+        let values = std::mem::take(&mut walk.values);
         let mut modules = HashMap::new();
         bodies.sort_by_key(|b| b.unit_id.offset);
         let blocks = bodies.iter().filter(|b| b.directives.exports.is_some()).cloned().collect();
@@ -93,7 +97,7 @@ impl FileScope {
             };
             top.extend(crate::syntax::check::declarations(s).into_iter().map(|(n, at)| (n, (at, how))));
         }
-        FileScope { frame, blocks, bodies, top, waiting, top_blocks, eligible, inner, modules }
+        FileScope { frame, blocks, bodies, top, waiting, values, top_blocks, eligible, inner, modules }
     }
 
     /// `print(summe)` after the loop whose body declared `summe` (5.9): where it is declared, and
@@ -119,8 +123,8 @@ impl FileScope {
     }
 
     /// A NameError's hint (5.9): a block of the file exports `name`, or `name` is a block's label,
-    /// so the `@import` that would bring it in is missing: in V2's code, or in that of block `user`
-    /// (DOCS 4.4).
+    /// so the import that would bring it in is missing: in V2's code, or in that of block `user`
+    /// (DOCS 4.4), whose `@import` takes only functions.
     pub(crate) fn import_hint(&self, name: &str, sm: &SourceMap, user: Option<&EngineBlock>) -> Option<String> {
         let (import, here) = if user.is_some() { ("@import", " in this block") } else { ("import", "") };
         let bodies = || self.bodies.iter().filter(|b| user.is_none_or(|u| u.unit_id != b.unit_id));
@@ -130,16 +134,22 @@ impl FileScope {
         }
         // `@py { def double(x): ... }`, then `double(4)`: defined at a block's top level, so V2
         // can have it once the block exports it.
-        let b = exporter.or_else(|| bodies().find(|b| defines(b, name)))?;
+        let b = exporter.or_else(|| bodies().find(|b| !self.values.contains(&b.unit_id) && defines(b, name).is_some()))?;
         let from = match &b.label {
             Some(l) => l.text.to_string(),
             None => format!("@{}", canonical_tag(&b.tag.text)),
         };
         let star = b.directives.exports.as_ref().is_some_and(|x| x.star.is_some() && !name.starts_with('_'));
+        let (add, way) = match user {
+            Some(u) if !compiled_tag(canonical_tag(&b.tag.text)) && defines(b, name) != Some(true) => {
+                ("", format!("import it in V2 and pass it in, @{}({name}) {{ ... }}", super::units::tag_shown(u)))
+            }
+            _ => ("add ", format!("{import} {{ {name} }} from {from}{here}")),
+        };
         Some(if exporter.is_some() || star {
-            format!("{} exports it: add {import} {{ {name} }} from {from}{here}", block_name(sm, b))
+            format!("{} exports it: {add}{way}", block_name(sm, b))
         } else {
-            format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then {import} {{ {name} }} from {from}{here}", block_name(sm, b))
+            format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then {way}", block_name(sm, b))
         })
     }
 }
@@ -165,6 +175,7 @@ pub fn every_block(program: &[Stmt]) -> Vec<Rc<EngineBlock>> {
 #[derive(Default)]
 struct Walk {
     bodies: Vec<Rc<EngineBlock>>,
+    values: HashSet<UnitId>,
     /// Names used as anything but the callee of a direct call.
     not_called: HashSet<Rc<str>>,
     /// Names used as anything but the receiver of a plain member read or method call.
@@ -252,7 +263,10 @@ fn expr(e: &Expr, out: &mut Walk) {
     match &e.kind {
         ExprKind::Name(n, _) => out.other_use(n),
         ExprKind::Func(f) => func(f, out),
-        ExprKind::Block(b) => block(b, out),
+        ExprKind::Block(b) => {
+            out.values.insert(b.unit_id);
+            block(b, out);
+        }
         kind => e.children(|x| match (kind, &x.kind) {
             (ExprKind::Member { optional: false, .. }, ExprKind::Name(n, _)) => {
                 out.not_called.insert(n.clone());
@@ -409,14 +423,19 @@ fn not_exported_by_block<'a>(name: &str, text: &str, exported: impl IntoIterator
     }
 }
 
-/// Whether a block's top level defines `name` as a function or a class (`def`, `class`; in
-/// JavaScript also `function` and `const`/`let`/`var`), read from its lines as written.
-fn defines(b: &EngineBlock, name: &str) -> bool {
-    let py = canonical_tag(&b.tag.text) == "py";
-    let forms: &[&str] = if py { &["def ", "async def ", "class "] } else { &["function ", "async function ", "class ", "const ", "let ", "var "] };
-    b.body.lines().any(|line| {
-        forms.iter().any(|f| {
-            line.strip_prefix(f).and_then(|rest| rest.trim_start_matches('*').trim_start().strip_prefix(name)).is_some_and(|after| after.starts_with(['(', ':', ' ', '=', '{', '<']) || after.is_empty())
+/// Whether a script block's top level defines `name` (`def`, `class`; in JavaScript also `function` and
+/// `const`/`let`/`var`), read from its lines as written, and if as a function or a class.
+fn defines(b: &EngineBlock, name: &str) -> Option<bool> {
+    let forms: &[&str] = match canonical_tag(&b.tag.text) {
+        "py" => &["def ", "async def ", "class "],
+        tag if compiled_tag(tag) => &[],
+        _ => &["function ", "async function ", "class ", "const ", "let ", "var "],
+    };
+    b.body.lines().find_map(|line| {
+        forms.iter().find_map(|f| {
+            let after = line.strip_prefix(f)?.trim_start_matches('*').trim_start().strip_prefix(name)?;
+            let variable = matches!(*f, "const " | "let " | "var ");
+            (after.starts_with(['(', ':', ' ', '=', '{', '<']) || after.is_empty()).then(|| !variable || ["=>", "function", "class"].iter().any(|k| after.contains(k)))
         })
     })
 }

@@ -3,7 +3,11 @@ SyntaxError 17 5 return works only inside a function — a block's value is its 
 SyntaxError 21 5 return works only inside a function — a block's value is its last expression: write it on the last line, without return
 SyntaxError 25 5 a Lua block of several statements gives its value with return: return t == 3 and "three"
 SyntaxError 27 1 a Lua block of several statements gives its value with return: return t
-SyntaxError 29 22 '(' was never closed
-SyntaxError 32 5 unexpected symbol near '='
+SyntaxError 31 5 a Lua block of several statements gives its value with return: return {ok, v}
+SyntaxError 35 5 a Lua block of several statements gives its value with return
+SyntaxError 42 9 return works only inside a function
+SyntaxError 49 9 return works only inside a function
+SyntaxError 54 22 '(' was never closed
+SyntaxError 57 5 unexpected symbol near '='
 1
 3

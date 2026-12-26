@@ -1168,7 +1168,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
   action block starts afresh each time it runs. `@export` names globals of the block, or fields of the
   table it returns (`return M`), not `local`s.
 - `nil` is `null`; inside lists and dicts it is `V2.null`, as a Lua table can't hold `nil`: compare with
-  it (`d.x == V2.null`), as it counts as true. Its `type()` is `"userdata"`.
+  it (`d.x == V2.null`), as it counts as true. Its `type()` is `"userdata"`, so `next()` doesn't take it.
   Integers and floats keep their kind (`1.0` stays a float). A string that isn't UTF-8 is a
   `ConvertError`: for bytes, wrap it, `V2.bytes(s)`. A table whose keys are 1..n is a list, one
   whose keys are strings a dict (its keys sorted: a Lua table has no order), `{}` an empty list

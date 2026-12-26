@@ -1266,8 +1266,10 @@ function checkName(k, what = 'block arg', lang = 'js') {
 }
 
 // What a block's `instanceof` of these takes besides its own realm's (12.4).
-const CLASSES = ['Object', 'Function', 'Array', 'Promise', 'Map', 'Set', 'Date', 'RegExp', 'ArrayBuffer', 'Uint8Array', 'Error',
-  'AggregateError', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError'];
+const CLASSES = ['Object', 'Function', 'Array', 'Promise', 'Map', 'Set', 'Date', 'RegExp', 'ArrayBuffer', 'DataView',
+  'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array',
+  'Float64Array', 'BigInt64Array', 'BigUint64Array', 'Error', 'AggregateError', 'EvalError', 'RangeError', 'ReferenceError',
+  'SyntaxError', 'TypeError', 'URIError'];
 const isInstance = Function.prototype[Symbol.hasInstance];
 
 // `e instanceof Error` in a block holds for the errors of this realm too, where Node, packages and V2 make their values.
@@ -1322,11 +1324,11 @@ function blockRequire(file) {
   return Object.assign(require, req);
 }
 
-const NO_RETURN = () => "return works only inside a function — a block's value is its last expression: write it on the last line, without return";
+const NO_RETURN = (m) => 'return works only inside a function' + (m.kind === 'action' ? " — a block's value is its last expression: write it on the last line, without return" : '');
 const EXPLAIN = [
-  ['Cannot use import statement outside a module', (lang) => `import statements are not allowed in @${lang} blocks — use require(...), await import(...) inside an async function, or @import { x } from js.<package>`],
-  ["Unexpected token 'export'", (lang) => `export statements are not allowed in @${lang} blocks — use @export { name }`],
-  ['await is only valid in async functions', (lang) => `top-level await is not allowed in @${lang} blocks — end the block with a Promise (it is awaited) or export an async function`],
+  ['Cannot use import statement outside a module', ({ lang }) => `import statements are not allowed in @${lang} blocks — use require(...), await import(...) inside an async function, or @import { x } from js.<package>`],
+  ["Unexpected token 'export'", ({ lang }) => `export statements are not allowed in @${lang} blocks — use @export { name }`],
+  ['await is only valid in async functions', ({ lang }) => `top-level await is not allowed in @${lang} blocks — end the block with a Promise (it is awaited) or export an async function`],
   ['Illegal return statement', NO_RETURN],
   ['Return statement is not allowed here', NO_RETURN], // TypeScript's stripper
 ];
@@ -1337,7 +1339,7 @@ function compileOrExplain(src, m) {
   } catch (e) {
     if (e && e.name === 'SyntaxError') {
       const hit = EXPLAIN.find(([needle]) => String(e.message).includes(needle));
-      if (hit) e.message = hit[1](m.lang);
+      if (hit) e.message = hit[1](m);
       // V8 puts the location on the stack's first line, `file:line`, then the source line and
       // a caret under the column.
       const loc = /^(.*):(\d+)\r?\n(?:[^\n]*\r?\n([ \t]*)\^)?/.exec(e.stack || '');
@@ -1403,7 +1405,7 @@ function stripTypes(src, m) {
     const what = /^\s*[x\u00d7] (.+)$/m.exec(full);
     const message = snippet && what ? what[1].trim() : full;
     const hit = EXPLAIN.find(([needle]) => message.includes(needle));
-    const err = new SyntaxError(hit ? hit[1](m.lang) : e && e.code ? `${message} (${e.code})` : message);
+    const err = new SyntaxError(hit ? hit[1](m) : e && e.code ? `${message} (${e.code})` : message);
     // The body position: the snippet's caret (Node 22), a `[line:col]` marker, or (Node 24) the
     // stack's first line `:line`, then source lines (the one before too) and a caret under the
     // column.
@@ -1627,7 +1629,13 @@ function exportLookup(unit, name) {
 
 // The block replaced this global with its own (a `function fetch`): no longer the forwarding accessor.
 function replacedGlobal(ctx, k) {
-  return NODE_NAMES.has(k) && Object.getOwnPropertyDescriptor(ctx, k).get === undefined;
+  return NODE_NAMES.has(k) && Object.getOwnPropertyDescriptor(ctx, k)?.get === undefined;
+}
+
+// Whether `n`, which is `v`, is JavaScript's or Node's own name (`escape`, `fetch`), not one that the block declares.
+function languagesOwn(ctx, before, n, v) {
+  const declared = before.has(n) ? replacedGlobal(ctx, n) : Object.hasOwn(ctx, n);
+  return !declared && v === vm.runInContext('globalThis', ctx)[n];
 }
 
 const exportEntry = (n, v) => (typeof v === 'function' ? { name: n, kind: 'func' } : { name: n, kind: 'value', value: encodeValue(v, n) });
@@ -1639,18 +1647,21 @@ function exportReply(unit, before, requested) {
   for (const n of requested) {
     if (n === '*' || seen.has(n)) continue;
     let v;
+    let found = true;
     try {
       v = exportLookup(unit, n);
     } catch (e) {
       if (!(e && e.name === 'ReferenceError')) throw e;
-      // `module.exports = { n }`, as a CommonJS file exports it: called on that object, as a module's (13.5).
-      const self = unit.ctx.module?.exports ?? {};
-      if (!Object.hasOwn(self, n)) {
-        missing.push(n);
-        continue;
-      }
+      found = false;
+    }
+    // `module.exports = { n }`, as a CommonJS file exports it: called on that object, as a module's (13.5).
+    const self = unit.ctx.module?.exports;
+    if (holds(self, n) && (!found || languagesOwn(unit.ctx, before, n, v))) {
       unit.get.set(n, Object.assign(() => self[n], { self }));
       v = self[n];
+    } else if (!found) {
+      missing.push(n);
+      continue;
     }
     seen.add(n);
     exports.push(exportEntry(n, v));
@@ -1769,7 +1780,7 @@ function castHint(e, source) {
 }
 
 function doInit(m) {
-  if (Array.isArray(m.argv)) process.argv.splice(1, Infinity, ...m.argv); // as in a script that Node runs
+  if (Array.isArray(m.argv)) process.argv = [process.argv[0], ...m.argv]; // as in a script that Node runs
   const given = m.terminals !== null && typeof m.terminals === 'object' ? m.terminals : {};
   for (const [name, w] of [['stdout', stdoutStream], ['stderr', stderrStream]]) {
     const size = given[name];

@@ -1,6 +1,6 @@
 // requires: py js lua
 // exit: 1
-// stderr: value_with_return.v2:38:5: ForeignError: SyntaxError: a Lua block of several statements gives its value with return: return t * 2
+// stderr: value_with_return.v2:63:5: ForeignError: SyntaxError: a Lua block of several statements gives its value with return: return t * 2
 // stderr: t * 2
 // stderr: ^
 // A block's value written with return, or in Lua without it (DOCS 4.5): the message says how it is written, at its line.
@@ -25,6 +25,31 @@ say(() => @lua(nums) {
     t == 3 and "three"
 })
 say(() => @lua(nums) { local t = #nums; t })
+// Several values are one table; a long last line isn't repeated.
+say(() => @lua {
+    local ok, v = pcall(tostring, 5)
+    ok, v
+})
+say(() => @lua {
+    local t = 1
+    "a long text, longer than what a message repeats of the last line of a block" .. t
+})
+// In a block that exports, it is only in the wrong place.
+say(() => {
+    @py lib {
+        def total(xs):
+            s = sum(xs)
+        return s
+        @export { total }
+    }
+})
+say(() => {
+    @js jslib {
+        function total(xs) { }
+        return 1;
+        @export { total }
+    }
+})
 // Each language's other syntax errors say what they said, and Lua's return takes its value.
 say(() => @py { print( })
 say(() => @lua {

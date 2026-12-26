@@ -31,6 +31,10 @@
         e.add_note("in rows.csv")
         e.add_note("at line 3")
         raise e
+    def noted_syntax():
+        e = SyntaxError("bad line")
+        e.add_note("in rows.csv")
+        raise e
     def total_of(total):
         return totl + 1
     def dump(rows):
@@ -40,9 +44,9 @@
     def own_text():
         raise AttributeError("no such field")
     has = [sys.version_info >= (3, 11), sys.version_info >= (3, 12)]
-    @export { port, slip, group, named, noted, total_of, dump, unknown, own_text, has }
+    @export { port, slip, group, named, noted, noted_syntax, total_of, dump, unknown, own_text, has }
 }
-import { port, slip, group, named, noted, total_of, dump, unknown, own_text, has } from conf
+import { port, slip, group, named, noted, noted_syntax, total_of, dump, unknown, own_text, has } from conf
 func fails(f) {
     try { f() } catch e { return e }
 }
@@ -58,9 +62,9 @@ if has[0] {
     e = fails(group)
     print(e.message, "|", e.cause.foreign_type, "|", e.cause.message, "|", e.cause.cause)
     print(fails(() => named(@py { KeyError })).cause.message)
-    print(fails(noted).message == "bad row\nin rows.csv\nat line 3")
+    print(fails(noted).message == "bad row\nin rows.csv\nat line 3", fails(noted_syntax).message == "bad line\nin rows.csv")
 } else {
-    print("two failed (2 sub-exceptions) | ValueError | the first | null\n'the cause'\ntrue")
+    print("two failed (2 sub-exceptions) | ValueError | the first | null\n'the cause'\ntrue true")
 }
 // The names Python means are 3.12's; a name nothing is like has none, nor has a text of the program's own.
 let meant = [fails(() => total_of(1)).message, fails(() => dump([1])).message, fails(() => @py { "a".uper() }).message]

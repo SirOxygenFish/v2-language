@@ -3,6 +3,6 @@ null
 'TypeError' object has no attribute 'mesage' | object of type 'int' has no len()
 two failed (2 sub-exceptions) | ValueError | the first | null
 'the cause'
-true
+true true
 true
 name 'zzqqx9' is not defined | no such field

@@ -7689,6 +7689,16 @@ fn a_rust_command_with_more_words_builds_with_the_rustc_it_picks() {
 }
 
 #[test]
+fn a_project_module_named_like_one_of_pythons_stays_the_projects() {
+    // What V2 loads for an error's text (INTERNALS 14.3) is Python's own, and a block's later import is the project's.
+    needs!("py");
+    let script = "try { @py { totl } } catch e { print(e.message) }\n@py { import token, textwrap, linecache; print(token.WHOSE, textwrap.WHOSE, linecache.WHOSE) }\ntry { @py { totl } } catch e { print(e.message) }\n";
+    let own = "print('loaded')\nWHOSE = 'mine'\n";
+    let (code, stdout, stderr, _home) = run_with_files(&[("main.v2", script), ("token.py", own), ("textwrap.py", own), ("linecache.py", own)], &["main.v2"]);
+    assert_eq!((code, &*stdout), (Some(0), "name 'totl' is not defined\nloaded\nloaded\nloaded\nmine mine mine\nname 'totl' is not defined\n"), "{stderr}");
+}
+
+#[test]
 fn a_rust_edition_in_the_flags_is_the_only_one() {
     // 15.7: rustc takes one `--edition`, and with crates it is Cargo.toml's. A trait object without `dyn` needs one before
     // 2021; `Future` is in the prelude of 2024, which also wants V2's own attributes `unsafe` (15.4). An integer wraps,

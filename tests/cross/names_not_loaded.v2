@@ -1,0 +1,23 @@
+// requires: py js lua
+// A name of a block that hasn't loaded (its language hasn't started, INTERNALS 12.7): only what is written as a function
+// is one to `@import` (DOCS 6.2).
+@py conf {
+    LIMIT = 5
+    def area(r):
+        return r * r
+    @export { LIMIT, area }
+}
+@lua sums {
+    add = function(a, b) return a + b end
+    @export { add }
+}
+@js shop {
+    function over(x) { return x > LIMIT; }
+    function square() { return area(2); }
+    function sum() { return add(1, 2); }
+    @export { over, square, sum }
+}
+import { over, square, sum } from shop
+for f in [() => over(9), square, sum] {
+    try { f() } catch e { print(e.hint) }
+}

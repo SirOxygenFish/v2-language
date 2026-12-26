@@ -89,6 +89,17 @@ if __name__ == "__main__":
                 sys.path[:] = saved
         return sys.modules[name]
 
+    def own_traceback():
+        """Python's traceback, loaded for an error's text (14.3). Of what that loads, a name that a project file has too
+        (`token.py`) is forgotten again, as a block may import it later."""
+        before = set(sys.modules)
+        module = stdlib("traceback")
+        folders = [p for p in sys.path if p not in ORIGINAL_PATH]
+        for name in set(sys.modules) - before:
+            if any(os.path.exists(os.path.join(p, name + end)) for p in folders for end in (".py", "")):
+                del sys.modules[name]
+        return module
+
     class BlockNames:
         """A block's module is named for its place in this run (12.1), so a `__v2_` name that isn't
         loaded comes from somewhere else, such as a pickle another run saved (14.3)."""
@@ -1016,7 +1027,7 @@ if __name__ == "__main__":
         report(header + text)
 
     def python_traceback(e):
-        import traceback  # only now, so startup stays lean
+        traceback = own_traceback()  # only now, so startup stays lean
 
         te = traceback.TracebackException.from_exception(e)
 
@@ -1098,8 +1109,7 @@ if __name__ == "__main__":
                     out["v2"] = dict(e._v2, data=None, cause=None)
             return out
         try:
-            # A SyntaxError's location is in its frame, not repeated in the message.
-            message = e.msg if isinstance(e, SyntaxError) and isinstance(e.msg, str) else as_printed(e)
+            message = as_printed(e)
         except Exception:
             message = "<unprintable %s>" % type(e).__name__
         if isinstance(e, SystemExit):
@@ -1126,12 +1136,11 @@ if __name__ == "__main__":
 
     def as_printed(e):
         """str(e) with what Python prints after it: `Did you mean: 'total'?` (3.12+), then the notes (3.11+)."""
-        text = str(e)
+        # A SyntaxError's location is in its frame, not repeated in the message.
+        text = e.msg if isinstance(e, SyntaxError) and isinstance(e.msg, str) else str(e)
         if isinstance(e, (NameError, AttributeError, ImportError)):
             try:
-                import traceback  # only on this error path
-
-                text = str(traceback.TracebackException(type(e), e, e.__traceback__, limit=0))
+                text = str(own_traceback().TracebackException(type(e), e, e.__traceback__, limit=0))
             except Exception:
                 pass
         notes = getattr(e, "__notes__", None)
@@ -1744,7 +1753,9 @@ if __name__ == "__main__":
             if text is not None and isinstance(e.offset, int) and e.offset > 0:
                 e.offset = len(text.encode("utf-8")[:e.offset - 1].decode("utf-8", "ignore")) + 1
             if e.msg == "'return' outside function":
-                e.msg = "return works only inside a function — a block's value is its last expression: write it on the last line, without return"
+                e.msg = "return works only inside a function"
+                if m["kind"] == "action":
+                    e.msg += " — a block's value is its last expression: write it on the last line, without return"
             raise e.with_traceback(None)
         sys.modules[name] = mod
         keep = False

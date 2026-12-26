@@ -1110,6 +1110,14 @@ local function mod_get(mod, name)
   return nil
 end
 
+-- What unit `u` has by `name`: a module's; else what the table that the block returned has (`homes`), or its global.
+local function unit_get(u, name)
+  if u.mod then return mod_get(u.mod, name) end
+  local home = u.homes[name]
+  if home then return home[name] end
+  return rawget(u.env, name)
+end
+
 local function make_same_stub(unit, name, route)
   local f = function(...)
     local u = UNITS[unit]
@@ -1117,8 +1125,7 @@ local function make_same_stub(unit, name, route)
       if u.kinds[name] == "value" then
         error(v2err("ImportError", "'" .. name .. "' is a constant — pass it in as a block arg"), 0)
       end
-      local target
-      if u.mod then target = mod_get(u.mod, name) else target = rawget(u.env, name) end
+      local target = unit_get(u, name)
       if target == nil then error(v2err("NameError", "'" .. name .. "' is not defined in its block"), 0) end
       return target(...)
     end
@@ -1132,8 +1139,7 @@ end
 unit_target = function(unit, name)
   local u = UNITS[unit]
   if u then
-    local v
-    if u.mod then v = mod_get(u.mod, name) else v = rawget(u.env, name) end
+    local v = unit_get(u, name)
     if v ~= nil then return v end
   end
   return make_same_stub(unit, name, nil)
@@ -1204,7 +1210,7 @@ local function bind_import(e, env, as)
     if u.kinds[name] == "value" then
       error(v2err("ImportError", "'" .. name .. "' is a constant — pass it in as a block arg"), 0)
     end
-    local v = rawget(u.env, name)
+    local v = unit_get(u, name)
     if obj_callable(v) then return v end
   end
   local stub = make_same_stub(unit, name, route)
@@ -1224,7 +1230,7 @@ local function rebind(unit)
   for env, binds in next, pend do
     for as, b in next, binds do
       if rawget(env, as) == b.stub and u.kinds[b.name] == "func" then
-        local v = rawget(u.env, b.name)
+        local v = unit_get(u, b.name)
         if obj_callable(v) then rawset(env, as, v) end
       end
     end
@@ -1245,7 +1251,9 @@ local function compile(source, file, line, env)
       -- The value on the last line, as in the other languages: all it lacks is `return`.
       local before, last = source:match("^(.*[\n;])%s*([^%s;][^\n;]-)%s*;?%s*$")
       if last and load(before .. "return " .. last, "=", "t") then
-        l, msg = line + select(2, before:gsub("\n", "")), "a Lua block of several statements gives its value with return: return " .. last
+        if not load("return (" .. last .. ")", "=", "t") then last = "{" .. last .. "}" end   -- several values: V2 takes one
+        l, msg = line + select(2, before:gsub("\n", "")), "a Lua block of several statements gives its value with return"
+        if #last <= 80 then msg = msg .. ": return " .. last end
       end
       error(setmetatable({message = msg or tostring(err), file = file, line = tonumber(l) or line}, SYNTAX_MT), 0)
     end
@@ -1319,7 +1327,7 @@ HANDLERS.load = function(m)
   local value = (fn())
   local vjson = "null"
   if p.want_value == true then vjson = encode(to_lua(value)) end
-  local ex, missing, kinds, listed, star = {}, {}, {}, {}, false
+  local ex, missing, kinds, homes, listed, star = {}, {}, {}, {}, {}, false
   if getmetatable(p.exports) == RAWARR then
     for i = 1, p.exports.n do
       local name = p.exports[i]
@@ -1328,8 +1336,8 @@ HANDLERS.load = function(m)
         listed[name] = true
         local v = rawget(env, name)
         if v == nil and type(value) == "table" then   -- `return M`, as a module's file ends: M's function
-          v = rawget(value, name)
-          env[name] = v
+          v = value[name]
+          homes[name] = value
         end
         if v == nil then
           missing[#missing + 1] = quote(name)
@@ -1352,7 +1360,7 @@ HANDLERS.load = function(m)
   end
   local after
   if kind == "definition" and #missing == 0 then
-    UNITS[unit] = {env = env, kinds = kinds}
+    UNITS[unit] = {env = env, kinds = kinds, homes = homes}
     after = function() rebind(unit) end
   end
   return ',"value":' .. vjson .. ',"exports":[' .. table.concat(ex, ",") .. '],"missing":['
@@ -1627,8 +1635,7 @@ HANDLERS.call = function(m)
   CALL_NAMES[#STACK] = type(name) == "string" and name or nil
   local u = UNITS[unit]
   if not u then error(v2err("NameError", "unit " .. tostring(unit) .. " is not loaded in the Lua worker"), 0) end
-  local f
-  if u.mod then f = mod_get(u.mod, name) else f = rawget(u.env, name) end
+  local f = unit_get(u, name)
   if f == nil then error(v2err("NameError", "'" .. tostring(name) .. "' is not defined in its block anymore"), 0) end
   local args, n = dec_args(p.args)
   local v = (f(table.unpack(args, 1, n)))

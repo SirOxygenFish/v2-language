@@ -133,12 +133,17 @@ fn missing_name<'e>(b: &EngineBlock, e: &'e ErrorValue) -> Option<&'e str> {
     name.filter(|n| crate::syntax::lexer::is_plain_name(n) && !b.args.iter().any(|(arg, _)| &*arg.text == *n))
 }
 
-/// How V2's `name`, which is `found`, gets into block `b` (DOCS 4.4).
-fn way_in(b: &EngineBlock, name: &str, found: Held) -> String {
-    let tag = match &b.label {
+/// A block's tag with its label: `py shop`.
+pub(super) fn tag_shown(b: &EngineBlock) -> String {
+    match &b.label {
         Some(l) => format!("{} {}", b.tag.text, l.text),
         None => b.tag.text.to_string(),
-    };
+    }
+}
+
+/// How V2's `name`, which is `found`, gets into block `b` (DOCS 4.4).
+fn way_in(b: &EngineBlock, name: &str, found: Held) -> String {
+    let tag = tag_shown(b);
     match found {
         // V2's own functions (`print` in a @js block): the block's language has its own way.
         Held::Builtin => {
@@ -180,6 +185,7 @@ fn python_way(name: &str) -> Option<&'static str> {
         "make_dir" => "os.makedirs(path, exist_ok=True)",
         "remove_file" => "os.remove(path)",
         "env" => "os.environ.get(name)",
+        "args" => "sys.argv[1:]",
         "sleep" => "time.sleep(seconds)",
         "from_json" => "json.loads(text)",
         "to_json" => "json.dumps(value)",
@@ -201,6 +207,7 @@ fn javascript_way(name: &str) -> Option<&'static str> {
         "write_file" => "require(\"fs\").writeFileSync(path, text)",
         "exists" => "require(\"fs\").existsSync(path)",
         "env" => "process.env[name]",
+        "args" => "process.argv.slice(2)",
         "from_json" => "JSON.parse(text)",
         "to_json" => "JSON.stringify(value)",
         "type" => "typeof x",
@@ -231,6 +238,7 @@ fn lua_way(name: &str) -> Option<&'static str> {
         "read_file" => "io.open(path):read(\"a\")",
         "write_file" => "io.open(path, \"w\"):write(text)",
         "env" => "os.getenv(name)",
+        "args" => "arg",
         "div" => "a // b",
         _ => return None,
     })
