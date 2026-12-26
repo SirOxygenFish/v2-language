@@ -895,22 +895,36 @@ int v2_range_bounds(V *g, int n, int64_t *start, int64_t *step, uint64_t *count)
     return 0;
 }
 
+static inline __attribute__((always_inline)) int range_list(V *args, int n, int form, V *out) {
+    int64_t start, step;
+    uint64_t count;
+    if (v2_range_bounds(args, n, &start, &step, &count)) return 1;
+    if (count > 100000000ULL)
+        return v2_fail_hint("ValueError", "for a long loop, write for i in 0..n, which makes no list", "range too large: a list of %llu items (100000000 at most)", (unsigned long long)count);
+    List *l = v2_list_try(form, (size_t)count);
+    if (!l) return v2_fail("ValueError", "range too large");
+    l->len = (size_t)count;
+    uint64_t i = (uint64_t)start; /* (A step past the last may be out of an int's range.) */
+    for (size_t k = 0; k < l->len; k++, i += (uint64_t)step) {
+        if (form) ((long long *)V2_NUMS(l))[k] = (long long)i;
+        else l->items[k] = v2_int((int64_t)i);
+    }
+    v2_put(out, v2_obj(T_LIST, l));
+    return 0;
+}
+
 int v2b_range(V *a, int site, V *out) {
     (void)site;
     List *given = (List *)a[0].o;
-    int64_t start, step;
-    uint64_t count;
-    if (v2_range_bounds(given->items, (int)given->len, &start, &step, &count)) return 1;
-    if (count > 100000000ULL)
-        return v2_fail_hint("ValueError", "for a long loop, write for i in 0..n, which makes no list", "range too large: a list of %llu items (100000000 at most)", (unsigned long long)count);
-    List *l = v2_list_try((size_t)count);
-    if (!l) return v2_fail("ValueError", "range too large");
-    __int128 i = start;
-    for (uint64_t k = 0; k < count; k++) {
-        l->items[l->len++] = v2_int((int64_t)i);
-        i += step;
-    }
-    v2_put(out, v2_obj(T_LIST, l));
+    return range_list(given->items, (int)given->len, 0, out);
+}
+
+int v2_range_ints(V *args, int n, int site, V *out) {
+    V made;
+    int r = range_list(args, n, T_INT, &made);
+    for (int k = 0; k < n; k++) v2_rel(&args[k]);
+    if (r) return v2_raise(site);
+    v2_put(out, made);
     return 0;
 }
 
@@ -1006,41 +1020,45 @@ int v2b_sleep(V *a, int site, V *out) {
     return 0;
 }
 
-static int extreme(V *a, const char *name, int want, V *out) {
-    List *values = (List *)a[0].o;
-    V *items = values->items;
-    size_t n = values->len;
-    if (n == 1 && items[0].t == T_LIST) {
-        items = ((List *)items[0].o)->items;
-        n = ((List *)values->items[0].o)->len;
-    }
+static inline __attribute__((always_inline)) int extreme_of(int form, const List *l, const char *name, int want, V *out) {
+    size_t n = l->len;
     if (!n) return v2_fail("ValueError", "%s() of an empty list", name);
-    int k0 = items[0].t == T_STR ? 1 : (items[0].t == T_INT || items[0].t == T_FLOAT) ? 0 : -1;
-    for (size_t i = 0; i < n; i++) {
-        int k = items[i].t == T_STR ? 1 : (items[i].t == T_INT || items[i].t == T_FLOAT) ? 0 : -1;
-        if (k < 0 && V2_HANDLE(items[i])) {
+    V best = v2_it_as(form, l, 0);
+    int k0 = best.t == T_STR;
+    for (size_t i = 0; i < n && form != T_INT && form != T_FLOAT; i++) {
+        V x = v2_it_as(form, l, i);
+        int k = x.t == T_STR ? 1 : (x.t == T_INT || x.t == T_FLOAT) ? 0 : -1;
+        if (k < 0 && V2_HANDLE(x)) {
             char py[32], js[32], lua[48];
             snprintf(py, sizeof py, "%s(h)", name);
             snprintf(js, sizeof js, "Math.%s(...h)", name);
             snprintf(lua, sizeof lua, "math.%s(table.unpack(h))", name);
-            return v2_handle_fail(items[i], py, js, lua, "%s() needs numbers or strings, got handle", name);
+            return v2_handle_fail(x, py, js, lua, "%s() needs numbers or strings, got handle", name);
         }
-        if (k < 0) return v2_fail("TypeError", "%s() needs numbers or strings, got %s", name, v2_type_name(items[i]));
+        if (k < 0) return v2_fail("TypeError", "%s() needs numbers or strings, got %s", name, v2_type_name(x));
     }
-    for (size_t i = 0; i < n; i++) {
-        int k = items[i].t == T_STR ? 1 : 0;
-        if (k != k0) return v2_fail("TypeError", "%s() can't compare %s and %s", name, v2_type_name(items[0]), v2_type_name(items[i]));
+    for (size_t i = 0; i < n && !form; i++) {
+        V x = l->items[i];
+        if ((x.t == T_STR) != k0) return v2_fail("TypeError", "%s() can't compare %s and %s", name, v2_type_name(best), v2_type_name(x));
     }
-    V best = items[0];
     for (size_t i = 1; i < n; i++) {
+        V x = v2_it_as(form, l, i);
         int c;
-        if (v2_order(items[i], best, name, &c)) return 1;
-        if (c == want) best = items[i];
+        if (x.t == T_INT && best.t == T_INT) c = (x.i > best.i) - (x.i < best.i);
+        else if (x.t == T_FLOAT && best.t == T_FLOAT) c = (x.f > best.f) - (x.f < best.f);
+        else if (v2_order(x, best, name, &c)) return 1;
+        if (c == want) best = x;
     }
     best.konst = 0;
     v2_inc(best);
     v2_put(out, best);
     return 0;
+}
+
+static int extreme(V *a, const char *name, int want, V *out) {
+    const List *l = (const List *)a[0].o;
+    if (l->len == 1 && l->items[0].t == T_LIST) l = (const List *)l->items[0].o;
+    return V2_BY_FORM(l, extreme_of, l, name, want, out);
 }
 
 int v2b_min(V *a, int site, V *out) {
@@ -1053,21 +1071,29 @@ int v2b_max(V *a, int site, V *out) {
     return extreme(a, "max", 1, out);
 }
 
-int v2b_sum(V *a, int site, V *out) {
-    if (a[0].t != T_LIST) return v2_fail("TypeError", "sum() argument 'xs' must be a list, got %s", v2_type_name(a[0]));
-    List *l = (List *)a[0].o;
+static inline __attribute__((always_inline)) int sum_of(int form, const List *l, V *out) {
     V total = v2_int(0);
     for (size_t i = 0; i < l->len; i++) {
-        V x = l->items[i];
+        V x = v2_it_as(form, l, i);
         int64_t n;
         if (x.t == T_INT && total.t == T_INT && !__builtin_add_overflow(total.i, x.i, &n)) total.i = n;
         else if (x.t == T_FLOAT && total.t == T_FLOAT) total.f += x.f;
         else if (x.t != T_INT && x.t != T_FLOAT) return v2_fail("TypeError", "sum() needs a list of numbers, got %s at [%zu]", v2_type_name(x), i);
-        else if (v2_binop(OP_ADD, &total, &x, -1, -1, -1, &total)) return 1;
+        else {
+            V p = total, q = x; /* (The two themselves stay in registers.) */
+            if (v2_binop(OP_ADD, &p, &q, -1, -1, -1, &p)) return 1;
+            total = p;
+        }
     }
-    (void)site;
     v2_put(out, total);
     return 0;
+}
+
+int v2b_sum(V *a, int site, V *out) {
+    (void)site;
+    if (a[0].t != T_LIST) return v2_fail("TypeError", "sum() argument 'xs' must be a list, got %s", v2_type_name(a[0]));
+    const List *l = (const List *)a[0].o;
+    return V2_BY_FORM(l, sum_of, l, out);
 }
 
 int v2b_abs(V *a, int site, V *out) {

@@ -3,7 +3,7 @@
 //! it all the same, in the name's place in `L` or a temporary, and check at the end that something else still has it.
 
 use super::*;
-use infer::{DICT, LIST, PLAIN};
+use infer::{DICT, LIST, NULL, PLAIN};
 
 /// The C variable of a name that is lent its value and whose place would be `slot`: `b3` for `L[3]`.
 pub(super) fn lent_var(slot: &str) -> String {
@@ -72,27 +72,36 @@ impl<'a> Gen<'a> {
     }
 
     /// A loop over what is a list or a dict for sure and stays the same in it: by place, with no copy of it, and its
-    /// names are lent what is there. Whether it is one.
+    /// names are lent what is there. Whether it is one. A list that may change, or be null, is copied first.
     pub(super) fn over(&mut self, s: &Stmt, first: &'a Name, second: Option<&'a Name>, e: &'a Expr, body: &'a Body, labels: [&str; 3]) -> bool {
         let kinds = self.typed.kinds(e);
-        if !matches!(kinds, LIST | DICT) || !self.typed.same(e, s) || pairs_texts(self.sm, e, first, second).is_some() {
+        let same = matches!(kinds, LIST | DICT) && self.typed.same(e, s);
+        if !same && kinds & !NULL != LIST || pairs_texts(self.sm, e, first, second).is_some() {
             return false;
         }
         let [top, cont, brk] = labels;
         let sp = self.f.sp;
-        let stays = self.rooted(e) && self.typed.stays(e, s);
+        let stays = same && self.rooted(e) && self.typed.stays(e, s);
         let (of, held) = if stays {
             self.holder(e, true)
         } else {
             let r = self.alloc();
             self.expr_into(e, r);
+            if !same {
+                let (it, site, hint) = (self.new_iter(), self.site(e.span), self.null_hint(e));
+                self.check(format!("v2_iter_init(&t[{r}], &it[{it}], {site}, {hint}, NULL, NULL)"));
+            }
             (format!("&t[{r}]"), Vec::new())
         };
         let (p, k) = (format!("p[{}]", self.new_p()), self.new_range());
         let o = self.object_of(e, &of);
+        let form = self.typed.form(e);
         self.line(match kinds {
             DICT => format!("{p} = (V *)((Dict *){o})->e; ri[{k}] = 0; re[{k}] = ((Dict *){o})->used;"),
-            _ => format!("{p} = ((List *){o})->items; ri[{k}] = 0; re[{k}] = (int64_t)((List *){o})->len;"),
+            _ => {
+                let items = if form.is_some() { format!("V2_NUMS((List *){o})") } else { format!("((List *){o})->items") };
+                format!("{p} = {items}; ri[{k}] = 0; re[{k}] = (int64_t)((List *){o})->len;")
+            }
         });
         self.let_go_of(held);
         self.f.sp = if stays { sp } else { sp + 1 };
@@ -122,7 +131,13 @@ impl<'a> Gen<'a> {
             if second.is_some() {
                 self.decl_int(first.slot, &format!("ri[{k}]"));
             }
-            self.given_at(item, &format!("{p}[ri[{k}]]"));
+            self.given_at(item, &match form {
+                Some(form) => {
+                    let (tag, field) = known::parts(form);
+                    format!("(V){{.w = {tag}, .{field} = (({} *){p})[ri[{k}]]}}", known::c_type(form))
+                }
+                None => format!("{p}[ri[{k}]]"),
+            });
         }
         self.loop_body(body, brk, cont);
         self.put_label(cont);

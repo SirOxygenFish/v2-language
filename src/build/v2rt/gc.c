@@ -20,7 +20,7 @@ static size_t nroots, roots_cap;
 #define MARKS ((size_t)10000)
 #define MORE ((size_t)64 << 20)
 static size_t limit = MARKS, next = MARKS, full = MORE;
-static size_t live; /* what the last collection walked and found alive: bytes, about, without the texts */
+static size_t live; /* what the last collection walked and found alive: bytes, about, without texts and lists of numbers */
 static int collecting;
 int v2_freeing(void);
 void v2_sweep(int on);
@@ -32,11 +32,12 @@ static void child_v(Objs *s, V v) {
     if (V2_ISOBJ(v.t) && v2_container(v.o)) v2_objs_push(s, v.o);
 }
 
-/* The containers o refers to, onto s; how many values it has. */
+/* The containers o refers to, onto s; how many values this looked at. */
 static size_t children(Obj *o, Objs *s) {
     switch (o->kind) {
     case T_LIST: {
         List *l = (List *)o;
+        if (l->h.form) return 0;
         for (size_t i = 0; i < l->len; i++) child_v(s, l->items[i]);
         return l->len;
     }

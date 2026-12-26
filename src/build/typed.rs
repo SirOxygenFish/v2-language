@@ -496,6 +496,16 @@ impl<'a> Plan<'a> {
         self.types.items(e)
     }
 
+    /// The kind of the numbers that the lists `e` can give have as such: its `V2_LIST_OF` form.
+    pub(super) fn form(&self, e: &Expr) -> Option<u16> {
+        self.types.form(e)
+    }
+
+    /// That form for the list that the runtime makes for the call `e`, which begins as one of `V`s.
+    pub(super) fn packs(&self, e: &Expr) -> Option<u16> {
+        self.types.packs(e)
+    }
+
     /// How many items the lists that `e` can give have for good, the fewest and the most.
     pub(super) fn lengths(&self, e: &Expr) -> Option<(usize, usize)> {
         self.types.lengths(e)

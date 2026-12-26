@@ -12,7 +12,7 @@ static int too_deep(void) { return v2_fail("RecursionError", "value nested too d
 
 /* -- equality (5.2) ------------------------------------------------------------------------------ */
 
-int v2_same_at(const V *a, const V *b) {
+static inline __attribute__((always_inline)) int same_at(const V *a, const V *b) {
     if (a->t != b->t) {
         if (a->t == T_INT && b->t == T_FLOAT) return v2_eq_if(a->i, b->f);
         if (a->t == T_FLOAT && b->t == T_INT) return v2_eq_if(b->i, a->f);
@@ -26,6 +26,23 @@ int v2_same_at(const V *a, const V *b) {
     case T_STR: return v2_is_text(a, (Str *)b->o);
     }
     return -1;
+}
+
+int v2_same_at(const V *a, const V *b) { return same_at(a, b); }
+
+static int eq_at(V a, V b, int depth, int *out);
+
+/* The same of the items of two lists, as many in each; `forms`: one of the lists has a form. */
+static inline __attribute__((always_inline)) int eq_items(int forms, const List *x, const List *y, int depth, int *out) {
+    for (size_t i = 0; i < x->len; i++) {
+        int e;
+        V p = forms ? v2_it(x, i) : x->items[i], q = forms ? v2_it(y, i) : y->items[i];
+        if (p.t == T_INT && q.t == T_INT && p.i == q.i) continue;
+        if (eq_at(p, q, depth + 1, &e)) return 1;
+        if (!e) { *out = 0; return 0; }
+    }
+    *out = 1;
+    return 0;
 }
 
 static int eq_at(V a, V b, int depth, int *out) {
@@ -47,14 +64,11 @@ static int eq_at(V a, V b, int depth, int *out) {
         if (x == y) { *out = 1; return 0; }
         if (depth >= MAX_VALUE_DEPTH) return too_deep();
         if (x->len != y->len) { *out = 0; return 0; }
-        for (size_t i = 0; i < x->len; i++) {
-            int e;
-            V p = x->items[i], q = y->items[i];
-            if (p.t == T_INT && q.t == T_INT && p.i == q.i) continue;
-            if (eq_at(p, q, depth + 1, &e)) return 1;
-            if (!e) { *out = 0; return 0; }
-        }
-        *out = 1;
+        if (!x->h.form && !y->h.form) return eq_items(0, x, y, depth, out);
+        if (x->h.form != y->h.form) return eq_items(1, x, y, depth, out);
+#define SAME(T) ({ const T *p = V2_NUMS(x), *q = V2_NUMS(y); size_t i = 0; while (i < x->len && p[i] == q[i]) i++; i == x->len; })
+        *out = x->h.form == T_FLOAT ? SAME(double) : x->h.form == T_BOOL ? SAME(_Bool) : SAME(long long);
+#undef SAME
         return 0;
     }
     case T_DICT: {
@@ -195,13 +209,15 @@ static int repeat_str(Str *s, int64_t count, V *out) {
 static int repeat_list(List *l, int64_t count, V *out) {
     size_t n;
     if (repeat_capacity(l->len, count, MAX_ITEMS, "items", "100000000", &n)) return 1;
-    List *r = v2_list_try(n);
+    List *r = v2_list_try(l->h.form, n);
     if (!r) return v2_fail("ValueError", "repetition result too large");
     for (size_t i = 0; n && i < l->len; i++) {
-        r->items[i] = l->items[i];
-        if (V2_ISOBJ(r->items[i].t)) r->items[i].o->rc += count;
+        V x = v2_it(l, i);
+        if (V2_ISOBJ(x.t)) x.o->rc += count;
+        v2_put_it(r, i, x);
     }
-    if (n) repeat(r->items, l->len * sizeof(V), n * sizeof(V));
+    size_t width = v2_width(l->h.form);
+    if (n) repeat(l->h.form ? V2_NUMS(r) : (void *)r->items, l->len * width, n * width);
     r->len = n;
     v2_put(out, v2_obj(T_LIST, r));
     return 0;
@@ -268,10 +284,18 @@ static int binop(int op, V a, V b, V *r) {
         }
         if (a.t == T_LIST && b.t == T_LIST) {
             List *p = (List *)a.o, *q = (List *)b.o;
-            size_t pl = p->len, ql = q->len;
-            List *l = v2_list_new(pl + ql);
-            v2_copy_values(l->items, p->items, pl);
-            v2_copy_values(l->items + pl, q->items, ql);
+            size_t pl = p->len, ql = q->len, width = v2_width(p->h.form);
+#ifdef V2_DEBUG
+            v2_fits(p->h.form, q->h.form);
+#endif
+            List *l = v2_list_like(p, pl + ql);
+            if (p->h.form) {
+                v2_copy_nums(V2_NUMS(l), V2_NUMS(p), pl, width);
+                v2_copy_nums((char *)V2_NUMS(l) + pl * width, V2_NUMS(q), ql, width);
+            } else {
+                v2_copy_values(l->items, p->items, pl);
+                v2_copy_values(l->items + pl, q->items, ql);
+            }
             l->len = pl + ql;
             v2_put(r, v2_obj(T_LIST, l));
             return 0;
@@ -416,13 +440,24 @@ static int in_text(const Str *x, const Str *y) {
     return x->len == 0 || (x->len <= y->len && memmem(y->p, y->len, x->p, x->len) != NULL);
 }
 
+static inline __attribute__((always_inline)) int find_in(int form, const List *l, V x, size_t *at) {
+    for (size_t i = 0; i < l->len; i++) {
+        V it = v2_it_as(form, l, i);
+        int e = same_at(&it, &x);
+        if (!e) continue;
+        *at = i;
+        return e;
+    }
+    return 0;
+}
+
+int v2_find_in(const List *l, V x, size_t *at) { return V2_BY_FORM(l, find_in, l, x, at); }
+
 int v2_in_at(const V *x, const V *y) {
     switch (y->t) {
     case T_LIST: {
-        const List *l = (const List *)y->o;
-        int e = 0;
-        for (size_t i = 0; i < l->len && !e; i++) e = v2_same_at(&l->items[i], x);
-        return e;
+        size_t at;
+        return v2_find_in((const List *)y->o, *x, &at);
     }
     case T_DICT: return x->t == T_STR && v2_dict_get((Dict *)y->o, (Str *)x->o) != NULL;
     case T_STR: return x->t == T_STR ? in_text((Str *)x->o, (Str *)y->o) : -1;

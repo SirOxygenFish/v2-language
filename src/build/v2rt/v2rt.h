@@ -51,7 +51,8 @@ typedef struct Obj {
         struct {
             uint8_t kind;
             uint8_t gc; /* the cycle collector's colour and flags */
-            uint16_t small; /* value.c: its size in 16 bytes, 0 when malloc gave it */
+            uint8_t small; /* value.c: its size in 16 bytes, 0 when malloc gave it */
+            uint8_t form; /* of a list: 0 when its items are `V`s, else the tag of all of them (`V2_NUMS`) */
             uint32_t at; /* a marked container: its place in gc.c's roots; a string or bytes that malloc gave: its size as `small`; another string: its hash, once a dict asked */
         };
         uint64_t head; /* the four at once, for a new one */
@@ -98,6 +99,21 @@ typedef struct List {
     size_t len, cap;
     V *items;
 } List;
+/* A list that the build found to hold nothing but ints, floats or bools has them as C's numbers (INTERNALS 23.2):
+ * `long long`, `double` or `_Bool`, none of them the type of a field of the list, so that the C compiler knows that a
+ * store of an item changes none. What takes them for `V`s doesn't get far in a debug build. */
+#ifdef V2_DEBUG
+#define V2_OFF (INT64_C(1) << 62)
+void v2_fits(int form, int got); /* aborts unless what goes into a list of that form is of it */
+#else
+#define V2_OFF 0
+#endif
+#define V2_HIDE(p) ((V *)((char *)(p) + V2_OFF))
+#define V2_NUMS(l) ((void *)((char *)(l)->items - V2_OFF))
+#define V2_AS(T, p) (*(T *)(p))
+/* The kind of a new list of the form, for its head; and the bytes that an item takes. */
+#define V2_LIST_OF(form) (T_LIST | (form) << 24)
+static inline size_t v2_width(int form) { return !form ? sizeof(V) : form == T_BOOL ? sizeof(_Bool) : sizeof(double); }
 
 typedef struct DEnt {
     Str *k; /* NULL: a removed entry's hole */
@@ -133,11 +149,13 @@ typedef struct Dict {
 #define SMALL 19
 #define FEW_ITEMS ((SMALL * 16 - 16 - sizeof(List)) / sizeof(V))
 #define FEW_ENTRIES ((SMALL * 16 - 16 - sizeof(Dict)) / sizeof(DEnt))
+#define OWN_BYTES (FEW_ITEMS * sizeof(V))
 #define OWN_ITEMS(l) ((V *)((l) + 1))
 #define OWN_ENTRIES(d) ((DEnt *)((d) + 1))
 /* Item i of the list o, an `Obj *`, when it was made with n items at most and its length never changes; the value of
  * entry i of the dict o, when it was made with that one, has n at most and never loses one (INTERNALS 23.2). */
 #define V2_ITEM(o, n, i) (&((n) <= FEW_ITEMS ? OWN_ITEMS((List *)(o)) : ((List *)(o))->items)[i])
+#define V2_NUM(T, o, n, i) ((V *)&((T *)((n) * sizeof(T) <= OWN_BYTES ? OWN_ITEMS((List *)(o)) : V2_NUMS((List *)(o))))[i])
 #define V2_FIELD(o, n, i) (&((n) <= FEW_ENTRIES ? OWN_ENTRIES((Dict *)(o)) : ((Dict *)(o))->e)[i].v)
 
 typedef struct Layout {
@@ -331,6 +349,7 @@ static inline __attribute__((always_inline)) void *v2_few(size_t size, int kind)
     return o;
 }
 List *v2_list_new(size_t cap);
+List *v2_list_like(const List *l, size_t cap); /* of l's form */
 Dict *v2_dict_sized(size_t cap); /* with room for so many keys */
 /* The same for up to FEW_ITEMS and FEW_ENTRIES. */
 static inline __attribute__((always_inline)) List *v2_list_few(size_t cap) {
@@ -352,6 +371,15 @@ static inline __attribute__((always_inline)) Dict *v2_dict_few(size_t cap) {
 }
 /* The same for a literal's items, as many as the compiler knows. */
 static inline __attribute__((always_inline)) List *v2_list_of(size_t n) { return n <= FEW_ITEMS ? v2_list_few(n) : v2_list_new(n); }
+List *v2_nums_new(int form, size_t cap);
+static inline __attribute__((always_inline)) List *v2_nums_of(int form, size_t n) {
+    if (n * v2_width(form) > OWN_BYTES) return v2_nums_new(form, n);
+    List *l = v2_few(sizeof(List) + n * v2_width(form), V2_LIST_OF(form));
+    l->len = 0;
+    l->cap = n;
+    l->items = V2_HIDE(OWN_ITEMS(l));
+    return l;
+}
 static inline __attribute__((always_inline)) Dict *v2_dict_of(size_t n) { return n <= FEW_ENTRIES ? v2_dict_few(n) : v2_dict_sized(n); }
 void v2_obj_free(Obj *o); /* its memory only */
 void *v2_arr(size_t bytes);
@@ -514,16 +542,45 @@ static inline void v2_str_add(V *x, Str *r) {
 V v2_str(Str *s);
 Bytes *v2_bytes_new(const uint8_t *p, size_t n);
 List *v2_list_from(const V *x, size_t n); /* a new one of these */
+List *v2_list_part(const List *l, size_t at, size_t n); /* n items of l, from at on; of its form */
+List *v2_list_values(const List *l); /* all of them, as `V`s */
+void v2_pack(V *v, int form); /* v, if it is a list of `V`s that a call has just made, gets that form */
+/* Item i, whatever form the list has, not counted; and v there, which it doesn't look at. (By fields: `v2_put`.) */
+static inline __attribute__((always_inline)) V v2_it_as(int form, const List *l, size_t i) {
+    V v = {.w = form ? form : l->items[i].t};
+    if (form == T_BOOL) v.i = ((const _Bool *)V2_NUMS(l))[i];
+    else memcpy(&v.i, form ? (const char *)V2_NUMS(l) + i * 8 : (const char *)&l->items[i].i, 8);
+    return v;
+}
+static inline V v2_it(const List *l, size_t i) { return v2_it_as(l->h.form, l, i); }
+/* f(form, ...), always inline, with l's form a constant: a loop for each form, in which nothing asks for it. */
+#define V2_BY_FORM(l, f, ...) \
+    (!(l)->h.form ? f(0, __VA_ARGS__) : (l)->h.form == T_INT ? f(T_INT, __VA_ARGS__) : (l)->h.form == T_FLOAT ? f(T_FLOAT, __VA_ARGS__) : f(T_BOOL, __VA_ARGS__))
+static inline __attribute__((always_inline)) void v2_put_as(int form, List *l, size_t i, V v) {
+#ifdef V2_DEBUG
+    if (form) v2_fits(form, v.t);
+#endif
+    if (!form) v2_put(&l->items[i], v);
+    else if (form == T_BOOL) ((_Bool *)V2_NUMS(l))[i] = v.i != 0;
+    else memcpy((char *)V2_NUMS(l) + i * 8, &v.i, 8);
+}
+static inline void v2_put_it(List *l, size_t i, V v) { v2_put_as(l->h.form, l, i, v); }
 void v2_copy_values(V *to, const V *from, size_t n); /* each counted once more */
-List *v2_list_try(size_t cap); /* NULL when memory has no room */
+List *v2_list_try(int form, size_t cap); /* NULL when memory has no room */
 Str *v2_str_try(size_t n);
 void v2_list_push(List *l, V v); /* takes v */
 void v2_list_add(List *l, V v);  /* the same while l is being made (v2_dict_put) */
+void v2_list_more(List *l, V v); /* v2_list_push of a list of any form: the other two are for `V`s */
+void v2_copy_nums(void *to, const void *from, size_t n, size_t width);
 void v2_list_grow(List *l);
 /* The place of a new last item, to be written at once (v2_stored is the caller's). */
 static inline V *v2_room(List *l) {
     if (l->len == l->cap) v2_list_grow(l);
     return &l->items[l->len++];
+}
+static inline void *v2_num_room(List *l, size_t width) {
+    if (l->len == l->cap) v2_list_grow(l);
+    return (char *)V2_NUMS(l) + l->len++ * width;
 }
 /* Whether n bytes are the same at a and b. libc's memcmp reads 32 at once also for a short text: into
  * the next block, which stalls when that was written just before. */
@@ -605,6 +662,7 @@ int v2_same_text(V *a, V *b); /* two strings, consumed */
 /* Comparisons of values where they are, both declared. Whether a and b are equal, as v2_eq has it: 1 or 0, -1
  * when that takes a look inside. */
 int v2_same_at(const V *a, const V *b);
+int v2_find_in(const List *l, V x, size_t *at); /* `v2_same_at` of the first item it isn't 0 for, *at; 0 when it is for all */
 int v2_order_text(const Str *a, const Str *b); /* below 0, 0 or above 0 */
 int v2_is_ascii(const char *s, size_t len);
 static inline int v2_is_text(const V *v, const Str *s) {
@@ -947,7 +1005,7 @@ static inline __attribute__((always_inline)) int v2_index(V *o, V *k, int site, 
     if (o->t == T_LIST && k->t == T_INT) {
         List *l = (List *)o->o;
         int64_t i = k->i < 0 ? k->i + (int64_t)l->len : k->i;
-        if ((uint64_t)i < l->len) at = &l->items[i];
+        if ((uint64_t)i < l->len && !l->h.form) at = &l->items[i];
     } else if (o->t == T_DICT && k->t == T_STR) {
         at = v2_dict_get((Dict *)o->o, (Str *)k->o);
     }
@@ -973,6 +1031,12 @@ static inline int v2_at(const V *o, int64_t i, V *out) {
     List *l = (List *)o->o;
     if (i < 0) i += (int64_t)l->len;
     if ((uint64_t)i >= l->len) return 0;
+    if (l->h.form) {
+        V x = v2_it(l, (size_t)i);
+        out->w = x.w;
+        out->i = x.i;
+        return 1;
+    }
     V *at = &l->items[i];
     uint8_t t = at->t;
     int64_t p = at->i;
@@ -1011,8 +1075,8 @@ static inline int v2_push(V *o, V *v) {
     if (o->t != T_LIST) return 0;
     List *l = (List *)o->o;
     v2_stored(&l->h, v->t);
-    if (l->len < l->cap) v2_put(&l->items[l->len++], *v);
-    else v2_list_add(l, *v);
+    if (l->len < l->cap && !l->h.form) v2_put(&l->items[l->len++], *v);
+    else v2_list_more(l, *v);
     v->t = T_NULL;
     v2_rel(o);
     return 1;
@@ -1108,6 +1172,17 @@ static inline V *v2_li(const Obj *o, int64_t i) {
 static inline V *v2_ln(const Obj *o, size_t n, int64_t i) {
     if (i < 0) i += (int64_t)n;
     return (uint64_t)i < n ? v2_there(V2_ITEM(o, n, i)) : NULL;
+}
+/* The same two of a list of numbers, of `width` bytes each: where the number is. */
+static inline V *v2_num(const Obj *o, size_t width, int64_t i) {
+    const List *l = (const List *)o;
+    if (i < 0) i += (int64_t)l->len;
+    return (uint64_t)i < l->len ? v2_there((V *)((char *)V2_NUMS(l) + (size_t)i * width)) : NULL;
+}
+static inline V *v2_num_ln(const Obj *o, size_t width, size_t n, int64_t i) {
+    if (i < 0) i += (int64_t)n;
+    char *own = (char *)(n * width <= OWN_BYTES ? OWN_ITEMS((List *)o) : V2_NUMS((List *)o));
+    return (uint64_t)i < n ? v2_there((V *)(own + (size_t)i * width)) : NULL;
 }
 static inline V *v2_ds(const Obj *o, const Str *k, uint32_t *at) {
     Dict *d = (Dict *)o;
@@ -1222,6 +1297,10 @@ static inline int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
     return 1;
 }
 int v2_range_bounds(V *args, int n, int64_t *start, int64_t *step, uint64_t *count);
+int v2_range_ints(V *args, int n, int site, V *out); /* range() with its ints as C's; takes the arguments */
+/* map() of a function that gives only what the form is for, and values() of a dict that holds nothing else. */
+int v2_map_nums(V *self, V *a, int site, V *out, int form);
+int v2_values_nums(V *self, V *a, int site, V *out, int form);
 int v2_range_iter(V *args, int n, Iter *it); /* for i in range(…): a counter, no list (5.8); consumes args */
 int v2_is_builtin(V f, const char *name);
 

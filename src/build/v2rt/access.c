@@ -223,7 +223,7 @@ static int do_index(V o, V k, V *out) {
         List *l = (List *)o.o;
         if (index_of(k, "list", &i)) return 1;
         if (!v2_place(i, l->len, &n)) return index_error("list", i, l->len);
-        v2_put(out, l->items[n]);
+        v2_put(out, v2_it(l, n));
         v2_inc(*out);
         return 0;
     }
@@ -384,7 +384,7 @@ int v2_slice(V *o, V *lo, V *hi, int site, V *out) {
         List *l = (List *)o->o;
         size_t x = bound(lo, 0, l->len), y = bound(hi, l->len, l->len);
         if (y < x) y = x;
-        res = v2_obj(T_LIST, v2_list_from(l->items + x, y - x));
+        res = v2_obj(T_LIST, v2_list_part(l, x, y - x));
     } else if (o->t == T_BYTES) {
         Bytes *bs = (Bytes *)o->o;
         size_t x = bound(lo, 0, bs->len), y = bound(hi, bs->len, bs->len);
@@ -558,7 +558,7 @@ int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const ch
         it->kind = IT_LIST;
         it->n = l->len;
         if (l->h.rc == 1) return 0; /* the loop's own already */
-        List *snap = v2_list_from(l->items, l->len);
+        List *snap = v2_list_part(l, 0, l->len);
         v2_rel(x);
         *x = v2_obj(T_LIST, snap);
         return 0;

@@ -39,16 +39,23 @@ void v2_has_object(const Obj *o, const V *v) {
 void v2_sure(const V *v, unsigned kinds, unsigned items, const char *at) {
     int bad = !(kinds >> v->t & 1);
     const List *l = v->t == T_LIST ? (const List *)v->o : NULL;
-    for (size_t i = 0; l && i < l->len && i < 100; i++) bad |= !(items >> l->items[i].t & 1);
+    for (size_t i = 0; l && i < l->len && i < 100; i++) bad |= !(items >> v2_it(l, i).t & 1);
     if (!bad) return;
     fprintf(stderr, "v2: internal error: %s: %s value, which the build ruled out (%x, %x)\n", at, v2_a_type_name(*v), kinds, items);
+    abort();
+}
+
+void v2_fits(int form, int got) {
+    if (form == got) return;
+    fprintf(stderr, "v2: internal error: a list of the form %d gets something of %d\n", form, got);
     abort();
 }
 
 void v2_fixed(const V *v, size_t least, size_t most, const Str *key, const char *at) {
     if (v->t == T_LIST) {
         List *l = (List *)v->o;
-        if (!key && l->len >= least && l->len <= most && (most > FEW_ITEMS || l->items == OWN_ITEMS(l))) return;
+        const void *own = OWN_ITEMS(l);
+        if (!key && l->len >= least && l->len <= most && (most * v2_width(l->h.form) > OWN_BYTES || (l->h.form ? V2_NUMS(l) : l->items) == own)) return;
     } else if (v->t == T_DICT) {
         Dict *d = (Dict *)v->o;
         const Str *k = least < d->used && d->used <= most ? d->e[least].k : NULL;

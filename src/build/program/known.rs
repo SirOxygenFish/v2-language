@@ -20,6 +20,15 @@ pub(super) fn parts(kind: u16) -> (&'static str, &'static str) {
     }
 }
 
+/// The C type of the numbers in a list of that form (v2rt.h's `V2_NUMS`).
+pub(super) fn c_type(form: u16) -> &'static str {
+    match form {
+        BOOL => "_Bool",
+        INT => "long long",
+        _ => "double",
+    }
+}
+
 /// The C that puts the number `v` in the C place `to`.
 pub(super) fn boxed(to: &str, kind: u16, v: &str) -> String {
     let (tag, field) = parts(kind);
@@ -51,6 +60,8 @@ pub(super) struct Place {
     /// Where it always is, unless `of` is null: an item of a list whose length never changes, or a key that its dict
     /// was made with and never loses.
     there: Option<String>,
+    /// Of an item, the list's form.
+    form: Option<u16>,
     /// Where the program has it.
     at: Span,
     site: usize,
@@ -71,12 +82,29 @@ impl Place {
         let obj = &self.obj;
         let find = match (&self.there, &self.key) {
             (Some(there), _) => there.clone(),
-            (_, Key::At(i, Some(n))) => format!("v2_ln({obj}, {n}, {i})"),
-            (_, Key::At(i, None)) => format!("v2_li({obj}, {i})"),
+            (_, Key::At(i, n)) => match (self.form.map(c_type), n) {
+                (None, Some(n)) => format!("v2_ln({obj}, {n}, {i})"),
+                (None, None) => format!("v2_li({obj}, {i})"),
+                (Some(ty), Some(n)) => format!("v2_num_ln({obj}, sizeof({ty}), {n}, {i})"),
+                (Some(ty), None) => format!("v2_num({obj}, sizeof({ty}), {i})"),
+            },
             (_, Key::Text(k)) => format!("v2_dt({obj}, {k})"),
             (_, Key::Named { name, cell, .. }) => format!("v2_ds({obj}, {name}, {cell})"),
         };
         if self.null { format!("(({})->t == T_NULL ? NULL : {find})", self.of) } else { find }
+    }
+
+    /// Whether it is in a list of numbers.
+    pub(super) fn numbers(&self) -> bool {
+        self.form.is_some()
+    }
+
+    /// The number of `kind` where `p`, what `find` gave, points to: a C place.
+    pub(super) fn number(&self, p: &str, kind: u16) -> String {
+        match self.form {
+            Some(form) => format!("V2_AS({}, {p})", c_type(form)),
+            None => format!("{p}->{}", parts(kind).1),
+        }
     }
 
     /// The C that puts the C place `v` under its key, there or not.
@@ -244,7 +272,7 @@ impl<'a> Gen<'a> {
             ExprKind::Index { .. } | ExprKind::Member { .. } => {
                 let sp = self.f.sp;
                 let (p, held) = self.item(e);
-                let n = self.load(kind, format!("{p}->{field}"));
+                let n = self.load(kind, self.form_at(e).map_or_else(|| format!("{p}->{field}"), |form| format!("V2_AS({}, {p})", c_type(form))));
                 self.let_go_of(held);
                 self.f.sp = sp;
                 n
@@ -320,9 +348,14 @@ impl<'a> Gen<'a> {
         if v.len() > 200 { self.load(FLOAT, v) } else { v }
     }
 
-    /// Where the item or member `e` (`known_item`) is, a C `V *`, tested to be there; and the temporaries that
-    /// hold what it is in, to be let go of after the last use. It stays there until something runs that
-    /// can change a list or a dict.
+    /// The form of the list that `e` is an item of.
+    fn form_at(&self, e: &Expr) -> Option<u16> {
+        if let ExprKind::Index { obj, .. } = &e.kind { self.typed.form(obj) } else { None }
+    }
+
+    /// Where the item or member `e` (`known_item`) is, a C `V *` (or to the number, by its list's form), tested to be
+    /// there; and the temporaries that hold what it is in, to be let go of after the last use. It stays there until
+    /// something runs that can change a list or a dict.
     pub(super) fn item(&mut self, e: &'a Expr) -> (String, Vec<usize>) {
         let (obj, key, at) = match &e.kind {
             ExprKind::Index { obj, index, bracket } => (obj, Ok(&**index), *bracket),
@@ -333,7 +366,9 @@ impl<'a> Gen<'a> {
         let hint = if place.null && key.is_ok() { self.null_hint(obj) as i64 } else { -1 };
         let none = place.none(hint, index_flags(obj));
         let p = self.found(&place, none);
-        self.sure(e, &format!("(*{p})"));
+        if !place.numbers() {
+            self.sure(e, &format!("(*{p})"));
+        }
         (p, held)
     }
 
@@ -342,7 +377,10 @@ impl<'a> Gen<'a> {
         let sp = self.f.sp;
         self.kept(|s| {
             let (p, held) = s.item(e);
-            s.line(format!("v2_copy({p}, &{to});"));
+            s.line(match s.form_at(e) {
+                Some(form) => boxed(to, form, &format!("V2_AS({}, {p})", c_type(form))),
+                None => format!("v2_copy({p}, &{to});"),
+            });
             s.let_go_of(held);
         });
         self.f.sp = sp;
@@ -355,6 +393,7 @@ impl<'a> Gen<'a> {
         let object = self.object_of(obj, &of);
         let site = self.site(at);
         let mut there = None;
+        let form = self.typed.form(obj);
         let key = match (written_key(key), key) {
             (None, Ok(index)) if self.typed.kinds(index) == INT => {
                 let long = self.typed.lengths(obj);
@@ -362,7 +401,10 @@ impl<'a> Gen<'a> {
                     self.fixed(&of, (least, most), "NULL", at);
                     if let ExprKind::Int(i) = index.kind {
                         let i = if i < 0 && least == most { i + most as i64 } else { i };
-                        there = (0..least as i64).contains(&i).then(|| format!("V2_ITEM({object}, {most}, {i})"));
+                        there = (0..least as i64).contains(&i).then(|| match form {
+                            Some(form) => format!("V2_NUM({}, {object}, {most}, {i})", c_type(form)),
+                            None => format!("V2_ITEM({object}, {most}, {i})"),
+                        });
                     }
                 }
                 Key::At(self.num(index, INT), long.filter(|(least, most)| least == most).map(|n| n.0))
@@ -386,7 +428,7 @@ impl<'a> Gen<'a> {
                 Key::Named { name, cell, member: key.is_err() }
             }
         };
-        (Place { of, obj: object, null: self.typed.kinds(obj) & NULL != 0, key, there, at, site }, held)
+        (Place { of, obj: object, null: self.typed.kinds(obj) & NULL != 0, key, there, form, at, site }, held)
     }
 
     /// In a debug build, what `Plan::lengths` or `Plan::entry` found of the list or dict at the C `V *` `of` is checked.
@@ -431,7 +473,7 @@ impl<'a> Gen<'a> {
                 return (format!("&{v}"), Vec::new());
             }
         }
-        if still && self.known_item(e) {
+        if still && self.known_item(e) && self.form_at(e).is_none() {
             return self.item(e);
         }
         let r = self.expr(e);
@@ -519,11 +561,11 @@ impl<'a> Gen<'a> {
             let k = one(there).expect("a number");
             // (Its error has no hint.)
             let p = self.found(&place, place.none(-1, 0));
-            self.sure_kinds(there, infer::ALL, at, &format!("(*{p})"));
-            let old = self.load(k, format!("{p}->{}", parts(k).1));
+            self.sure_there(&place, there, &p);
+            let old = self.load(k, place.number(&p, k));
             let v = self.onto((k, old), op, span, value);
             if still {
-                self.line(format!("{p}->{} = {v};", parts(k).1));
+                self.line(format!("{} = {v};", place.number(&p, k)));
             } else {
                 // The value may have moved it.
                 self.put_number(&place, there, k, v);
@@ -552,19 +594,26 @@ impl<'a> Gen<'a> {
         let v = self.load(kind, v);
         let set = |p: &str| match there {
             // (Over one of its own kind.)
-            _ if there == kind => format!("{p}->{} = {v};", parts(kind).1),
+            _ if there == kind || place.numbers() => format!("{} = {v};", place.number(p, kind)),
             _ if there & !PLAIN == 0 => boxed(&format!("(*{p})"), kind, &v),
             _ => format!("{{ V n; {} v2_replace({p}, &n); }}", boxed("n", kind, &v)),
         };
         if let Some(p) = self.target(place) {
-            self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
+            self.sure_there(place, there, &p);
             self.line(set(&p));
         } else {
             let p = format!("p[{}]", self.new_p());
             self.line(format!("if (({p} = {})) {{", place.find()));
-            self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
+            self.sure_there(place, there, &p);
             self.line(set(&p));
             self.line(format!("}} else {{ V n; {} {} }}", boxed("n", kind, &v), place.put("n")));
+        }
+    }
+
+    /// In a debug build, a value that an assignment to `place` finds, at `p`, is checked to be of `kinds`.
+    fn sure_there(&mut self, place: &Place, kinds: u16, p: &str) {
+        if !place.numbers() {
+            self.sure_kinds(kinds, infer::ALL, place.at, &format!("(*{p})"));
         }
     }
 

@@ -267,7 +267,12 @@ int v2m_bytes_hex(V *self, V *a, int site, V *out) {
 
 /* -- list ---------------------------------------------------------------------------------------- */
 
-static List *copy_items(List *l) { return v2_list_from(l->items, l->len); }
+/* The items from `from` on moved to `to` on. */
+static void shift(List *l, size_t from, size_t to) {
+    size_t n = l->len - from, width = v2_width(l->h.form);
+    if (!l->h.form) memmove(l->items + to, l->items + from, n * sizeof(V));
+    else memmove((char *)V2_NUMS(l) + to * width, (char *)V2_NUMS(l) + from * width, n * width);
+}
 
 /* The method table's entry, by which v2_call_method knows push and does it itself. */
 int v2m_list_push(V *self, V *a, int site, V *out) {
@@ -283,8 +288,8 @@ int v2m_list_pop(V *self, V *a, int site, V *out) {
     if (!l->len) return v2_fail("IndexError", "pop from empty list");
     size_t k;
     if (!v2_place(i, l->len, &k)) return v2_fail("IndexError", "list index %lld out of range (length %zu)", (long long)i, l->len);
-    v2_put(out, l->items[k]);
-    memmove(l->items + k, l->items + k + 1, (l->len - k - 1) * sizeof(V));
+    v2_put(out, v2_it(l, k));
+    shift(l, k + 1, k);
     l->len--;
     return 0;
 }
@@ -295,7 +300,7 @@ int v2m_list_get(V *self, V *a, int site, V *out) {
     if (v2_arg_int(a[0], "list.get", "i", &i)) return 1;
     List *l = (List *)self->o;
     size_t k;
-    v2_put(out, v2_place(i, l->len, &k) ? l->items[k] : a[1]);
+    v2_put(out, v2_place(i, l->len, &k) ? v2_it(l, k) : a[1]);
     v2_inc(*out);
     return 0;
 }
@@ -309,57 +314,75 @@ int v2m_list_insert(V *self, V *a, int site, V *out) {
     if (i < 0 && __builtin_add_overflow(i, len, &k)) k = INT64_MIN;
     if (k < 0) k = 0;
     if (k > len) k = len;
+    if (l->len == l->cap) v2_list_grow(l);
+    shift(l, (size_t)k, (size_t)k + 1);
+    l->len++;
     v2_inc(a[1]);
-    v2_list_push(l, a[1]);
-    memmove(l->items + k + 1, l->items + k, (size_t)(len - k) * sizeof(V));
-    l->items[k] = a[1];
-    l->items[k].konst = 0;
+    v2_stored(&l->h, a[1].t);
+    a[1].konst = 0;
+    v2_put_it(l, (size_t)k, a[1]);
     v2_put(out, V2_NULLV);
     return 0;
+}
+
+/* The n things of `width` bytes at p in the opposite order. */
+static inline __attribute__((always_inline)) void turn(char *p, size_t n, size_t width) {
+    for (char *q = p + n * width; q > p + width; p += width) {
+        char t[sizeof(V)];
+        q -= width;
+        memcpy(t, p, width);
+        memcpy(p, q, width);
+        memcpy(q, t, width);
+    }
 }
 
 int v2m_list_reverse(V *self, V *a, int site, V *out) {
     (void)a;
     (void)site;
     List *l = (List *)self->o;
-    for (size_t i = 0, j = l->len; i + 1 < j; i++, j--) {
-        V t = l->items[i];
-        l->items[i] = l->items[j - 1];
-        l->items[j - 1] = t;
-    }
+    if (!l->h.form) turn((char *)l->items, l->len, sizeof(V));
+    else if (l->h.form == T_BOOL) turn(V2_NUMS(l), l->len, sizeof(_Bool));
+    else turn(V2_NUMS(l), l->len, sizeof(double));
     v2_put(out, V2_NULLV);
     return 0;
 }
 
-int v2m_list_map(V *self, V *a, int site, V *out) {
-    List *items = copy_items((List *)self->o);
-    List *r = v2_list_new(items->len);
+static inline __attribute__((always_inline)) int map(V *self, V *a, int site, V *out, int form) {
+    List *l = (List *)self->o, *items = v2_list_part(l, 0, l->len);
+    List *r = form ? v2_nums_new(form, items->len) : v2_list_new(items->len);
     for (size_t i = 0; i < items->len; i++) {
-        V y;
-        if (v2_call_one(a[0], &items->items[i], site, &y)) {
+        V x = v2_it(items, i), y;
+        if (v2_call_one(a[0], &x, site, &y)) {
             v2_decref_obj(&items->h);
             v2_decref_obj(&r->h);
             return 1;
         }
-        v2_put(&r->items[r->len++], y);
+        if (form) v2_put_it(r, r->len++, y);
+        else v2_put(&r->items[r->len++], y);
     }
     v2_decref_obj(&items->h);
     v2_put(out, v2_obj(T_LIST, r));
     return 0;
 }
 
+int v2m_list_map(V *self, V *a, int site, V *out) { return map(self, a, site, out, 0); }
+
+int v2_map_nums(V *self, V *a, int site, V *out, int form) { return map(self, a, site, out, form); }
+
 int v2m_list_filter(V *self, V *a, int site, V *out) {
-    List *items = copy_items((List *)self->o);
-    List *r = v2_list_new(0);
+    List *l = (List *)self->o, *items = v2_list_part(l, 0, l->len);
+    List *r = v2_list_like(l, 0);
     for (size_t i = 0; i < items->len; i++) {
-        V y;
-        if (v2_call_one(a[0], &items->items[i], site, &y)) {
+        V x = v2_it(items, i), y;
+        if (v2_call_one(a[0], &x, site, &y)) {
             v2_decref_obj(&items->h);
             v2_decref_obj(&r->h);
             return 1;
         }
-        if (v2_truth(&y)) {
-            v2_list_add(r, items->items[i]);
+        if (!v2_truth(&y)) continue;
+        if (l->h.form) v2_list_more(r, x);
+        else {
+            v2_list_add(r, x);
             items->items[i] = V2_NULLV;
         }
     }
@@ -372,8 +395,8 @@ int v2m_list_join(V *self, V *a, int site, V *out) {
     Str *sep;
     if (v2_arg_str(a[0], "list.join", "sep", &sep)) return 1;
     List *l = (List *)self->o;
-    size_t texts = 0, len = 0;
-    while (texts < l->len && l->items[texts].t == T_STR) len += ((Str *)l->items[texts++].o)->len;
+    size_t texts = 0, len = 0, most = l->h.form ? 0 : l->len;
+    while (texts < most && l->items[texts].t == T_STR) len += ((Str *)l->items[texts++].o)->len;
     if (texts && texts == l->len) {
         Str *to = v2_str_alloc(len + (texts - 1) * sep->len);
         char *p = to->p;
@@ -385,7 +408,7 @@ int v2m_list_join(V *self, V *a, int site, V *out) {
         v2_put(out, v2_str(to));
         return 0;
     }
-    List *items = copy_items((List *)self->o);
+    List *items = v2_list_values((List *)self->o);
     Buf b = {0};
     for (size_t i = 0; i < items->len; i++) {
         if (i) v2_buf_add(&b, sep->p, sep->len);
@@ -405,22 +428,21 @@ int v2m_list_join(V *self, V *a, int site, V *out) {
 int v2m_list_index_of(V *self, V *a, int site, V *out) {
     (void)site;
     List *l = (List *)self->o;
-    for (size_t i = 0; i < l->len; i++) {
-        int e;
+    size_t i = 0;
+    int e = v2_find_in(l, a[0], &i);
+    while (e < 0) { /* (Only an item that is a container can tell whether it is the same.) */
         if (v2_eq(l->items[i], a[0], &e)) return 1;
-        if (e) {
-            v2_put(out, v2_int((int64_t)i));
-            return 0;
-        }
+        if (!e && ++i < l->len) e = -1;
     }
-    v2_put(out, v2_int(-1));
+    v2_put(out, v2_int(e ? (int64_t)i : -1));
     return 0;
 }
 
 int v2m_list_copy(V *self, V *a, int site, V *out) {
     (void)a;
     (void)site;
-    v2_put(out, v2_obj(T_LIST, copy_items((List *)self->o)));
+    List *l = (List *)self->o;
+    v2_put(out, v2_obj(T_LIST, v2_list_part(l, 0, l->len)));
     return 0;
 }
 
@@ -537,14 +559,29 @@ static void sort_ranked(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
 
 /* The error for keys that aren't all numbers or all strings. */
 static int cannot_sort(List *keys) {
-    V first = keys->items[0], other = first;
+    V first = v2_it(keys, 0), other = first;
     for (size_t i = 0; i < keys->len; i++) {
-        V k = keys->items[i];
+        V k = v2_it(keys, i);
         if (V2_HANDLE(k)) return v2_handle_fail(k, "sorted(h)", "[...h].sort()", "table.sort(h)", "cannot sort a list containing handle (only numbers or strings)");
         if (k.t != T_INT && k.t != T_FLOAT && k.t != T_STR) return v2_fail("TypeError", "cannot sort a list containing %s (only numbers or strings)", v2_type_name(k));
         if ((other.t == T_STR) == (first.t == T_STR)) other = k;
     }
     return v2_fail("TypeError", "cannot sort a list mixing %s and %s", v2_type_name(first), v2_type_name(other));
+}
+
+/* The rank of each key; `ints`: they are all ints. */
+static inline __attribute__((always_inline)) int rank(int form, const List *keys, int ints, int reverse, Ranked *x) {
+    for (size_t i = 0; i < keys->len; i++) {
+        V k = v2_it_as(form, keys, i);
+        uint64_t r = ints ? (uint64_t)k.i ^ 1ull << 63 : k.t == T_STR ? text_rank((Str *)k.o) : float_rank(k.t == T_INT ? (double)k.i : k.f);
+        x[i] = (Ranked){reverse ? ~r : r, i};
+    }
+    return 0;
+}
+
+/* What the n places of x name, of the `width` bytes each at `from`. */
+static inline __attribute__((always_inline)) void pick(char *to, const char *from, const Ranked *x, size_t n, size_t width) {
+    for (size_t i = 0; i < n; i++) memcpy(to + i * width, from + x[i].at * width, width);
 }
 
 int v2m_list_sort(V *self, V *a, int site, V *out) {
@@ -553,11 +590,11 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
     reverse = (int)a[1].i;
     List *l = (List *)self->o, *items = l, *keys = l;
     if (a[0].t != T_NULL) {
-        items = copy_items(l); /* the key function may change l */
+        items = v2_list_part(l, 0, l->len); /* the key function may change l */
         keys = v2_list_new(items->len);
         for (size_t i = 0; i < items->len; i++) {
-            V y;
-            if (v2_call_one(a[0], &items->items[i], site, &y)) {
+            V x = v2_it(items, i), y;
+            if (v2_call_one(a[0], &x, site, &y)) {
                 v2_decref_obj(&items->h);
                 v2_decref_obj(&keys->h);
                 return 1;
@@ -570,41 +607,43 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
             return v2_fail("ValueError", "list modified during sort()");
         }
     }
-    size_t n = items->len, ints = 0, floats = 0, texts = 0;
-    for (size_t i = 0; i < n; i++) {
-        ints += keys->items[i].t == T_INT;
-        floats += keys->items[i].t == T_FLOAT;
-        texts += keys->items[i].t == T_STR;
+    size_t n = items->len, ints = keys->h.form == T_INT ? n : 0, floats = keys->h.form == T_FLOAT ? n : 0, texts = 0;
+    for (size_t i = 0; i < n && !keys->h.form; i++) {
+        int t = keys->items[i].t;
+        ints += t == T_INT;
+        floats += t == T_FLOAT;
+        texts += t == T_STR;
     }
     int r = texts == n || ints + floats == n ? 0 : cannot_sort(keys);
     if (!r) {
         Ranked *ix = v2_alloc((n + 1) * sizeof *ix), *tmp = v2_alloc((n + 1) * sizeof *tmp);
-        for (size_t i = 0; i < n; i++) {
-            V k = keys->items[i];
-            uint64_t rank = ints == n ? (uint64_t)k.i ^ 1ull << 63 : k.t == T_STR ? text_rank((Str *)k.o) : float_rank(k.t == T_INT ? (double)k.i : k.f);
-            ix[i] = (Ranked){reverse ? ~rank : rank, i};
-        }
+        V2_BY_FORM(keys, rank, keys, ints == n, reverse, ix);
         sort_ranked(&(Order){keys->items, ints == n || floats == n, reverse}, ix, tmp, n);
-        V *sorted = v2_arr(n * sizeof(V));
-        for (size_t i = 0; i < n; i++) sorted[i] = items->items[ix[i].at];
-        items->len = 0;
-        for (size_t i = 0; i < l->len; i++) v2_dec(l->items[i]);
-        if (n <= l->cap && l->items == OWN_ITEMS(l)) { /* (Where a program may look for them: V2_ITEM.) */
-            if (n) memcpy(l->items, sorted, n * sizeof(V));
-            v2_arr_free(sorted, n * sizeof(V));
-            l->len = n;
+        if (l->h.form) {
+            char *to = (char *)tmp;
+            if (l->h.form == T_BOOL) pick(to, V2_NUMS(items), ix, n, sizeof(_Bool));
+            else pick(to, V2_NUMS(items), ix, n, sizeof(double));
+            memcpy(V2_NUMS(l), to, n * v2_width(l->h.form));
         } else {
-            v2_items_free(l);
-            l->items = sorted;
-            l->len = l->cap = n;
+            V *sorted = v2_arr(n * sizeof(V));
+            for (size_t i = 0; i < n; i++) sorted[i] = items->items[ix[i].at];
+            items->len = 0;
+            for (size_t i = 0; i < l->len; i++) v2_dec(l->items[i]);
+            if (n <= l->cap && l->items == OWN_ITEMS(l)) { /* (Where a program may look for them: V2_ITEM.) */
+                if (n) memcpy(l->items, sorted, n * sizeof(V));
+                v2_arr_free(sorted, n * sizeof(V));
+                l->len = n;
+            } else {
+                v2_items_free(l);
+                l->items = sorted;
+                l->len = l->cap = n;
+            }
         }
         free(ix);
         free(tmp);
     }
-    if (items != l) {
-        v2_decref_obj(&items->h);
-        v2_decref_obj(&keys->h);
-    }
+    if (items != l) v2_decref_obj(&items->h);
+    if (keys != l) v2_decref_obj(&keys->h);
     if (r) return 1;
     v2_put(out, V2_NULLV);
     return 0;
@@ -626,18 +665,28 @@ int v2m_dict_keys(V *self, V *a, int site, V *out) {
     return 0;
 }
 
-int v2m_dict_values(V *self, V *a, int site, V *out) {
-    (void)a;
-    (void)site;
-    Dict *d = (Dict *)self->o;
-    List *l = v2_list_new(d->n);
+static inline __attribute__((always_inline)) int values(int form, const Dict *d, V *out) {
+    List *l = form ? v2_nums_of(form, d->n) : v2_list_new(d->n);
     for (size_t i = 0; i < d->used; i++)
         if (d->e[i].k) {
             v2_inc(d->e[i].v);
-            l->items[l->len++] = d->e[i].v;
+            v2_put_as(form, l, l->len++, d->e[i].v);
         }
     v2_put(out, v2_obj(T_LIST, l));
     return 0;
+}
+
+int v2m_dict_values(V *self, V *a, int site, V *out) {
+    (void)a;
+    (void)site;
+    return values(0, (const Dict *)self->o, out);
+}
+
+int v2_values_nums(V *self, V *a, int site, V *out, int form) {
+    (void)a;
+    (void)site;
+    const Dict *d = (const Dict *)self->o;
+    return form == T_INT ? values(T_INT, d, out) : form == T_FLOAT ? values(T_FLOAT, d, out) : values(T_BOOL, d, out);
 }
 
 int v2m_dict_get(V *self, V *a, int site, V *out) {

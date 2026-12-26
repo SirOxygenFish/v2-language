@@ -425,8 +425,9 @@ int v2_spread(V *list, V *x, int site) {
     }
     List *from = (List *)x->o, *to = (List *)list->o;
     for (size_t i = 0; i < from->len; i++) {
-        v2_inc(from->items[i]);
-        v2_list_add(to, from->items[i]);
+        V item = v2_it(from, i);
+        v2_inc(item);
+        v2_list_add(to, item);
     }
     v2_rel(x);
     return 0;
@@ -553,7 +554,7 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
     if (m->f == v2m_list_push && nn == 0) {
         List *l = (List *)o->o;
         for (int i = 0; i < n; i++) {
-            v2_list_push(l, pos[i]);
+            v2_list_more(l, pos[i]);
             pos[i].t = T_NULL;
         }
         v2_rel(o);

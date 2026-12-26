@@ -157,7 +157,7 @@ void v2_arr_free(void *p, size_t bytes) {
 }
 
 /* own: it is in its object's block, which keeps the room. */
-static void *arr_grow(void *p, size_t old, size_t bytes, int own) {
+static inline __attribute__((always_inline)) void *arr_grow(void *p, size_t old, size_t bytes, int own) {
     if ((old + 15) / 16 >= SMALL) {
         v2_held += bytes - old;
         return v2_realloc(p, bytes);
@@ -182,7 +182,8 @@ _Static_assert(sizeof(List) % 16, "blocks are 16 bytes and their multiples");
 #define INDEX_SIZE(cap) (sizeof(Index) + (cap) * sizeof(DIdx))
 
 void v2_items_free(List *l) {
-    if (l->items != OWN_ITEMS(l)) v2_arr_free(l->items, l->cap * sizeof(V));
+    void *p = l->h.form ? V2_NUMS(l) : l->items;
+    if (p != OWN_ITEMS(l)) v2_arr_free(p, l->h.form ? l->cap * v2_width(l->h.form) : l->cap * sizeof(V));
 }
 
 static inline __attribute__((always_inline)) void dict_arrays_free(Dict *d) {
@@ -197,7 +198,7 @@ void v2_free_flat(Obj *o) {
     Dict *d = l ? NULL : (Dict *)o;
 #ifdef V2_DEBUG
     int bad = o->gc; /* (Marked, a container was stored in it.) */
-    for (size_t i = 0; l && i < l->len; i++) bad |= V2_ISOBJ(l->items[i].t);
+    for (size_t i = 0; l && i < l->len; i++) bad |= V2_ISOBJ(v2_it(l, i).t);
     for (size_t i = 0; d && i < d->used; i++) bad |= !d->e[i].k || d->e[i].k->h.rc < V2_IMMORTAL / 2 || V2_ISOBJ(d->e[i].v.t);
     if (bad) {
         fprintf(stderr, "v2: internal error: a list or a dict that should hold nothing holds something\n");
@@ -223,7 +224,7 @@ static inline __attribute__((always_inline)) void let_go(Obj *o, int plain) {
         break;
     case T_LIST: {
         List *l = (List *)o;
-        for (V *x = l->items, *end = x + l->len; x < end; x++) let(*x, plain);
+        for (V *x = l->items, *end = x + (l->h.form ? 0 : l->len); x < end; x++) let(*x, plain);
         v2_items_free(l);
         break;
     }
@@ -310,7 +311,7 @@ static inline __attribute__((always_inline)) void *obj_new(size_t size, int kind
         o->head = V2_HEAD(kind, c);
     } else {
         o = v2_alloc(size);
-        *o = (Obj){1, {{(uint8_t)kind, 0, 0, (uint32_t)c}}};
+        *o = (Obj){1, {{.kind = (uint8_t)kind, .at = (uint32_t)c}}};
         v2_held += c * 16;
     }
     return o;
@@ -564,14 +565,15 @@ Bytes *v2_bytes_alloc(size_t n) {
 }
 
 /* A list with room for cap items, or NULL when memory has none (range(), `*`: their ValueError). */
-List *v2_list_try(size_t cap) {
-    if (cap < SMALL) return v2_list_new(cap);
-    V *items = cap <= SIZE_MAX / sizeof(V) ? malloc(cap * sizeof(V)) : NULL;
+List *v2_list_try(int form, size_t cap) {
+    size_t width = v2_width(form);
+    if (cap * width < SMALL * 16 && cap < SMALL * 16) return v2_nums_new(form, cap);
+    void *items = cap <= SIZE_MAX / width ? malloc(cap * width) : NULL;
     if (!items) return NULL;
-    v2_held += cap * sizeof(V);
-    List *l = v2_list_new(0);
+    v2_held += cap * width;
+    List *l = v2_nums_new(form, 0);
     l->cap = cap;
-    l->items = items;
+    l->items = form ? V2_HIDE(items) : items;
     return l;
 }
 
@@ -582,7 +584,7 @@ Str *v2_str_try(size_t n) {
     Str *s = malloc(c * 16);
     if (!s) return NULL;
     v2_held += c * 16;
-    s->h = (Obj){1, {{T_STR, 0, 0, (uint32_t)c}}};
+    s->h = (Obj){1, {{.kind = T_STR, .at = (uint32_t)c}}};
     s->len = n;
     s->cap = 0;
     s->chars = -1;
@@ -591,14 +593,22 @@ Str *v2_str_try(size_t n) {
     return s;
 }
 
-List *v2_list_new(size_t cap) {
-    int own = cap <= FEW_ITEMS;
-    List *l = obj_new(sizeof(List) + (own ? cap * sizeof(V) : 0), T_LIST);
+static inline __attribute__((always_inline)) List *list_new(int form, size_t cap) {
+    size_t bytes = cap * v2_width(form);
+    int own = bytes <= OWN_BYTES;
+    List *l = obj_new(sizeof(List) + (own ? bytes : 0), V2_LIST_OF(form));
     l->len = 0;
     l->cap = cap;
-    l->items = own ? OWN_ITEMS(l) : v2_arr(cap * sizeof(V));
+    l->items = own ? OWN_ITEMS(l) : v2_arr(bytes);
+    if (form) l->items = V2_HIDE(l->items);
     return l;
 }
+
+List *v2_list_new(size_t cap) { return list_new(0, cap); }
+
+List *v2_nums_new(int form, size_t cap) { return list_new(form, cap); }
+
+List *v2_list_like(const List *l, size_t cap) { return list_new(l->h.form, cap); }
 
 void v2_copy_values(V *to, const V *from, size_t n) {
     /* (Few of them one by one: a wide read of an int just written waits for its store.) */
@@ -615,6 +625,17 @@ void v2_copy_values(V *to, const V *from, size_t n) {
     for (; from < end; from++) v2_inc(*from);
 }
 
+/* The same of n numbers of that width. */
+static inline void copy_nums(void *to, const void *from, size_t n, size_t width) {
+    if (n && width < 8 || n > 16) {
+        memcpy(to, from, n * width);
+        return;
+    }
+    for (size_t k = 0; k < n; k++) ((uint64_t *)to)[k] = ((const uint64_t *)from)[k];
+}
+
+void v2_copy_nums(void *to, const void *from, size_t n, size_t width) { copy_nums(to, from, n, width); }
+
 List *v2_list_from(const V *x, size_t n) {
     List *l = v2_list_new(n);
     v2_copy_values(l->items, x, n);
@@ -622,18 +643,79 @@ List *v2_list_from(const V *x, size_t n) {
     return l;
 }
 
+List *v2_list_part(const List *l, size_t at, size_t n) {
+    if (!l->h.form) return v2_list_from(l->items + at, n);
+    size_t width = v2_width(l->h.form);
+    List *to = list_new(l->h.form, n);
+    copy_nums(V2_NUMS(to), (char *)V2_NUMS(l) + at * width, n, width);
+    to->len = n;
+    return to;
+}
+
+void v2_pack(V *v, int form) {
+    List *l = (List *)v->o;
+    if (v->t != T_LIST || l->h.form) return;
+    size_t width = v2_width(form), bytes = l->cap * sizeof(V);
+    void *p = l->items;
+    const V *from = p;
+#ifdef V2_DEBUG
+    for (size_t i = 0; i < l->len; i++) v2_fits(form, from[i].t);
+#endif
+    for (size_t i = 0; i < l->len; i++) memcpy((char *)p + i * width, &from[i].i, sizeof(double)); /* (A bool is its first byte.) */
+    l->h.form = (uint8_t)form;
+    l->items = V2_HIDE(p);
+    l->cap = bytes / width;
+    if (l->len * width >= SMALL * 16) { /* (The rest goes back to malloc.) */
+        l->items = V2_HIDE(v2_realloc(p, l->len * width));
+        l->cap = l->len;
+        v2_held -= bytes - l->len * width;
+    }
+}
+
+List *v2_list_values(const List *l) {
+    if (!l->h.form) return v2_list_from(l->items, l->len);
+    List *to = v2_list_new(l->len);
+    for (; to->len < l->len; to->len++) to->items[to->len] = v2_it(l, to->len);
+    return to;
+}
+
 void v2_list_push(List *l, V v) {
     v2_stored(&l->h, v.t);
     v2_list_add(l, v);
 }
 
+static __attribute__((noinline)) void nums_grow(List *l) {
+    size_t bytes = l->cap * v2_width(l->h.form);
+    void *p = V2_NUMS(l);
+    l->items = V2_HIDE(arr_grow(p, bytes, bytes * 2, p == OWN_ITEMS(l)));
+    l->cap *= 2;
+}
+
 void v2_list_grow(List *l) {
-    size_t cap = l->cap ? l->cap * 2 : 4;
-    l->items = arr_grow(l->items, l->cap * sizeof(V), cap * sizeof(V), l->items == OWN_ITEMS(l));
-    l->cap = cap;
+    if (!l->cap) { /* (The first room is of 4 `V`s, whatever the form.) */
+        l->items = v2_arr(4 * sizeof(V));
+        l->cap = l->h.form ? 4 * sizeof(V) / v2_width(l->h.form) : 4;
+        if (l->h.form) l->items = V2_HIDE(l->items);
+        return;
+    }
+    if (l->h.form) {
+        nums_grow(l);
+        return;
+    }
+    l->items = arr_grow(l->items, l->cap * sizeof(V), l->cap * 2 * sizeof(V), l->items == OWN_ITEMS(l));
+    l->cap *= 2;
 }
 
 void v2_list_add(List *l, V v) { v2_put(v2_room(l), v); }
+
+void v2_list_more(List *l, V v) {
+    if (!l->h.form) {
+        v2_list_push(l, v);
+        return;
+    }
+    (void)v2_num_room(l, 0);
+    v2_put_it(l, l->len - 1, v);
+}
 
 /* -- dicts (5.1's DictMap: insertion order, holes for removed entries) -------------------------- */
 
@@ -757,9 +839,8 @@ static void like(V v, V *to) {
 void v2_like(const Obj *k, V *to) {
     if (k->kind == T_LIST) {
         const List *from = (const List *)k;
-        List *l = v2_list_new(from->len);
-        for (size_t i = 0; i < from->len; i++) like(from->items[i], &l->items[i]);
-        l->len = from->len;
+        List *l = from->h.form ? v2_list_part(from, 0, from->len) : v2_list_new(from->len);
+        for (; l->len < from->len; l->len++) like(from->items[l->len], &l->items[l->len]);
         V2_SET(*to, T_LIST, o, &l->h);
         return;
     }
@@ -1357,7 +1438,7 @@ static int repr_at(Buf *b, V v, Objs *path) {
                 v2_quoted(b, d->e[i].k->p, d->e[i].k->len);
                 v2_buf_add(b, ": ", 2);
             }
-            r = repr_at(b, list ? l->items[i] : d->e[i].v, path);
+            r = repr_at(b, list ? v2_it(l, i) : d->e[i].v, path);
         }
         v2_rel(&held);
         if (r) return 1;

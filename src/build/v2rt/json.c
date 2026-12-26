@@ -696,7 +696,7 @@ static int write_value(JW *w, V v, size_t level) {
             if (i) add(w, ",", 1);
             if (pretty) pad(w, level + 1);
             w->open[at].i = i;
-            if (write_value(w, l->items[i], level + 1)) return 1;
+            if (write_value(w, v2_it(l, i), level + 1)) return 1;
         }
         if (pretty && l->len) pad(w, level);
         add(w, "]", 1);

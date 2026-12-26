@@ -2151,11 +2151,7 @@ impl<'a> Gen<'a> {
         let (top, cont, brk) = (self.label(), self.label(), self.label());
         let base = self.f.sp;
         let open = (self.f.iters, self.f.ranges, self.f.np);
-        // `for i in range(…)`, range the builtin and the arguments positional: a counter (5.8).
-        let range_args = match iter {
-            ForIter::Value(Expr { kind: ExprKind::Call { callee, args, .. }, .. }) if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "range") && args.iter().all(|a| matches!(a, Arg::Pos(_))) => Some((callee, args)),
-            _ => None,
-        };
+        let range_args = if let ForIter::Value(e) = iter { infer::range_args(e) } else { None };
         match iter {
             ForIter::Range(a, b) => {
                 let mut looks = Vec::new();
@@ -2577,6 +2573,9 @@ impl<'a> Gen<'a> {
 
     /// Where `obj.key` or `obj[key]` is.
     fn place_of(&mut self, obj: &Expr, key: Result<&Expr, &str>, g: &mut Guard) -> Option<String> {
+        if self.typed.form(obj).is_some() {
+            return None;
+        }
         let o = self.spot(obj, g)?;
         self.spot_in(o, key, g)
     }
@@ -2896,7 +2895,7 @@ impl<'a> Gen<'a> {
         let (o, key) = match &e.kind {
             ExprKind::Name(_, Loc::Slot { hops, index }) => return Some(format!("&{}", self.value_at(*hops, *index))),
             ExprKind::Member { obj, name, optional: false } => (self.spot(obj, g)?, Err(&*name.text)),
-            ExprKind::Index { obj, index, .. } => (self.spot(obj, g)?, Ok(&**index)),
+            ExprKind::Index { obj, index, .. } if self.typed.form(obj).is_none() => (self.spot(obj, g)?, Ok(&**index)),
             _ => return None,
         };
         self.spot_in(o, key, g)
@@ -3136,17 +3135,38 @@ impl<'a> Gen<'a> {
         }
         let big = self.f.big;
         self.f.big |= weigh(e).0 > 64;
-        match &e.kind {
-            ExprKind::List(items) => self.kept(|g| g.made(items.iter().map(|x| (None, x)).collect(), r, None)),
+        match (&e.kind, self.typed.form(e)) {
+            (ExprKind::List(items), Some(form)) => self.kept(|g| g.made_of(items, form, r)),
+            (ExprKind::List(items), None) => self.kept(|g| g.made(items.iter().map(|x| (None, x)).collect(), r, None)),
             // (So few need no index.)
-            ExprKind::Dict(entries) if entries.len() <= 8 && plain_keys(entries) => {
+            (ExprKind::Dict(entries), _) if entries.len() <= 8 && plain_keys(entries) => {
                 let named = if named(entries) { "d->named = 1; " } else { "" };
                 self.kept(|g| g.made(entries.iter().map(|(k, x)| (Some(k), x)).collect(), r, Some(named)));
             }
-            ExprKind::Dict(entries) => self.dict(entries, r),
+            (ExprKind::Dict(entries), _) => self.dict(entries, r),
             _ => unreachable!("a list or a dict"),
         }
         self.f.big = big;
+    }
+
+    /// A list of numbers of `form` into t[r], made once they are worked out, but for the many of a big one.
+    fn made_of(&mut self, items: &'a [Expr], form: u16, r: usize) {
+        let (n, p, ty) = (items.len(), self.new_p(), known::c_type(form));
+        let ahead: Vec<String> = items[..if self.f.big { 0 } else { n }]
+            .iter()
+            .map(|x| {
+                let v = self.num(x, form);
+                self.f.sp = r + 1;
+                self.load(form, v)
+            })
+            .collect();
+        self.line(format!("{{ List *l = v2_nums_of({}, {n}); V2_SET(t[{r}], T_LIST, o, &l->h); p[{p}] = V2_NUMS(l); }}", known::parts(form).0));
+        for (k, x) in items.iter().enumerate() {
+            let v = ahead.get(k).cloned().unwrap_or_else(|| self.num(x, form));
+            self.f.sp = r + 1;
+            self.line(format!("(({ty} *)p[{p}])[{k}] = {v};"));
+        }
+        self.line(format!("((List *)t[{r}].o)->len = {n};"));
     }
 
     /// A list into t[r], or a dict (`dict`: what else its C sets), whose `items` have keys. The numbers it begins with
@@ -3227,8 +3247,20 @@ impl<'a> Gen<'a> {
     fn object(&mut self, e: &Expr) -> (&'static str, String) {
         match &e.kind {
             ExprKind::List(items) => {
-                let (n, all) = (items.len(), items.iter().map(|x| self.data(x)).collect::<Vec<_>>().join(", "));
-                ("List", format!("{{{{V2_IMMORTAL, T_LIST}}, {n}, {n}, {}}}", if n == 0 { "NULL".into() } else { format!("(V[]){{{all}}}") }))
+                let n = items.len();
+                let (form, all) = match self.typed.form(e) {
+                    Some(form) => {
+                        // (A float's bits: C has no way to write every one of them as a constant.)
+                        let ty = if form == infer::FLOAT { "uint64_t" } else { known::c_type(form) };
+                        let all = items.iter().map(|x| match &x.kind {
+                            ExprKind::Float(x) => format!("0x{:x}", x.to_bits()),
+                            _ => number(x).expect("a number").value,
+                        });
+                        (known::parts(form).0, format!("V2_HIDE((({ty}[]){{{}}}))", all.collect::<Vec<_>>().join(", ")))
+                    }
+                    None => ("0", format!("(V[]){{{}}}", items.iter().map(|x| self.data(x)).collect::<Vec<_>>().join(", "))),
+                };
+                ("List", format!("{{{{V2_IMMORTAL, {{{{.kind = T_LIST, .form = {form}}}}}}}, {n}, {n}, {}}}", if n == 0 { "NULL".into() } else { all }))
             }
             ExprKind::Dict(entries) => {
                 let mut all = Vec::new();
@@ -3569,15 +3601,19 @@ impl<'a> Gen<'a> {
                     self.f.sp = r;
                     let (n, _, _) = self.arg_block(args);
                     let site = self.site(callee.span);
-                    let done = match (&callee.kind, n) {
-                        (ExprKind::Name(f, _), 2) if matches!(&**f, "max" | "min") => format!("!v2_most(&t[{r}], {}) && ", (&**f == "max") as u8),
-                        _ => String::new(),
-                    };
-                    self.check(format!("{done}v2_call_builtin({c}, &t[{r}], {n}, {site}, &t[{r}])"));
+                    let ExprKind::Name(f, _) = &callee.kind else { unreachable!("a builtin's name") };
+                    self.check(match (&**f, n) {
+                        ("max" | "min", 2) => format!("!v2_most(&t[{r}], {}) && v2_call_builtin({c}, &t[{r}], {n}, {site}, &t[{r}])", (&**f == "max") as u8),
+                        ("range", _) if self.typed.packs(e).is_some() => format!("v2_range_ints(&t[{r}], {n}, {site}, &t[{r}])"),
+                        _ => format!("v2_call_builtin({c}, &t[{r}], {n}, {site}, &t[{r}])"),
+                    });
                 } else {
                     self.chain(callee, r, short);
                     self.f.sp = r + 1;
                     self.call_args(r, callee, args, Some(*paren), r);
+                }
+                if let Some(form) = self.typed.packs(e) {
+                    self.line(format!("v2_pack(&t[{r}], {});", known::parts(form).0));
                 }
             }
             _ => self.expr_into(e, r),

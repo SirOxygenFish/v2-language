@@ -1,0 +1,234 @@
+// Lists of numbers in built programs (INTERNALS 23.2): their items used as other values are, loops that change what they go over,
+// code that also gets a dict or a text, and every operation at the lengths around those at which its code changes.
+
+// -- an item that something is done with
+
+let ints = [5, 6]
+let floats = [0.5, 1.5]
+let flags = [true, false]
+let uses = [
+    () => ints[0].foo, () => floats[1].foo, () => flags[0].foo, () => ints[1][0], () => floats[0]["a"], () => ints[0](), () => flags[1](2),
+    () => floats[0][0:1], () => ints[0].push(1), () => { ints[0].a = 1 }, () => { floats[1][0] = 1 }, () => { ints[1].a.b += 1 },
+]
+for i, f in uses {
+    try { f() } catch e { print(i, e.message) }
+}
+print(ints[0] == null, floats[-1] != null, null == flags[0], null != ints[1])
+print([ints[0], floats[0], flags[0]], {a: ints[1]}, "${ints[0]} ${floats[1]:.2f} ${flags[1]}", str(ints[0]) + "!", ints[0] == floats[0])
+
+// -- a loop goes over what the list had when it began
+
+for i, x in ints { ints[i] = x * 10; ints[-1] += 1; ints.push(x) }
+print(ints)
+for x in floats { floats[0] = 9.5; floats = floats + [x] }
+print(floats)
+for i, on in flags { flags.insert(0, !on); if on { flags.pop() } }
+print(flags)
+let names = ["a", "b", "c"]
+for i, n in names { names[2] = n + n; names.push(n.upper()); if i == 0 { names.pop(0) } }
+print(names)
+let rows = [[1], [2, 3]]
+for row in rows {
+    for x in row { row.push(x + 1); rows.push([x]) }
+}
+print(rows)
+func fill(xs) {
+    let seen = 0
+    for x in xs {
+        if len(xs) < 40 { xs.push(x + 1) }
+        seen += x
+    }
+    return [seen, len(xs), xs[-1]]
+}
+print(fill([1, 2, 3]), fill(range(30)))
+let found = null
+try {
+    for x in found { print(x) }
+} catch e { print(e.type, e.message) }
+found = [3, 1, 2]
+for i, x in found { found[0] += x; found.sort() }
+print(found, found[0])
+for x in found { break }
+
+// -- the same code for a list and for something else
+
+func bump(of, at) {
+    of[at] += of[at]
+    of[at] = of[at] - 1
+    return of[at]
+}
+func count(of) {
+    let n = 0
+    for x in of { n += 1 }
+    return n
+}
+let shared = [1, 2, 3]
+let entry = {n: 4}
+print(bump(shared, 1), bump(shared, -1), bump(entry, "n"), shared, entry, count(shared), count(entry), count("four"))
+let at = from_json("[0, 1]")
+let marks = [10, 20]
+for i in at { marks[i] += i + 1 }
+print(marks, marks[at[1]])
+let spots = [10, 20, 30]
+for i in at { spots[i] = 7 }
+print(spots, spots[at[1]])
+func tally(of) { let n = 0; for i, x in of { n += x }; return n }
+print(tally([4, 5, 6]), tally({a: 1, b: 2}))
+func put(of, i) { of[i] = 9; return of }
+print(put([1, 2], 1))
+try { put({a: 1}, 0) } catch e { print(e.type, e.message) }
+func pick(k) { return k == 0 ? [1, 2] : [1.5, 2.5] }
+print(pick(0)[1], pick(1)[1], len(pick(0)))
+for x in pick(1) { print(x) }
+let table = [
+    100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
+    116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130,
+]
+print(table[0], table[30], table[-1], table[at[1]], len(table), sum(table))
+let nested = [[1], [2, 3], [4]]
+print(nested.index_of([4]), nested.index_of([2, 3]), nested.index_of([2]), [[1], 5].index_of(5), [1] in nested, [3] in nested)
+
+// -- every operation, at lengths from 0 to 40, against the same worked out with `+` and slices
+
+func ints_at(n) {
+    let xs = []
+    for i in 0..n { xs.push(i * 7 % 11 - 3) }
+    return xs
+}
+let wrong = 0
+func must(ok, what, n) {
+    if !ok { wrong += 1; print("wrong:", what, n) }
+}
+for n in 0..41 {
+    let xs = ints_at(n)
+    let turned = []
+    let total = 0
+    for x in xs { turned = [x] + turned; total += x }
+    let back = xs.copy()
+    back.reverse()
+    must(back == turned && len(back) == n, "reverse", n)
+    must(sum(xs) == total && type(sum(xs)) == "int", "sum", n)
+    let up = xs.copy()
+    up.sort()
+    let down = xs.copy()
+    down.sort(reverse: true)
+    let by = xs.copy()
+    by.sort(x => -x)
+    for i in 1..n { must(up[i - 1] <= up[i] && down[i - 1] >= down[i], "sort", n) }
+    must(sum(up) == total && by == down && (n == 0 || max(xs) == up[-1] && min(xs) == up[0]), "order", n)
+    for v in [-4, -3, 0, 7, 8] {
+        let place = -1
+        for i, x in xs { if x == v && place < 0 { place = i } }
+        must(xs.index_of(v) == place && (v in xs) == (place >= 0) && xs.index_of(v * 1.0) == place, "index_of", n)
+    }
+    must(xs.index_of("x") == -1 && !(true in xs) && !(0.5 in xs) && !(null in xs), "not there", n)
+    let read = from_json(to_json(xs))
+    must(xs == read && read == xs && xs == xs.map(x => x * 1.0) && xs != xs + [1], "==", n)
+    let d = {}
+    for i, x in xs { d["k${i}"] = x }
+    must(d.values() == xs, "values", n)
+    for i in 0..n {
+        let other = xs.copy()
+        other[i] += 1
+        must(other != xs && !(xs == other), "!=", n)
+        other = xs.copy()
+        other.insert(i, 99)
+        must(other == xs[:i] + [99] + xs[i:], "insert", n)
+        must(other.pop(i) == 99 && other == xs, "pop", n)
+    }
+}
+print("ints:", wrong, "wrong")
+
+for n in 0..41 {
+    let xs = ints_at(n).map(x => x / 4)
+    let turned = []
+    let total = 0
+    for x in xs { turned = [x] + turned; total += x }
+    let back = xs.copy()
+    back.reverse()
+    must(back == turned, "reverse", n)
+    must(sum(xs) == total && type(sum(xs)) == (n == 0 ? "int" : "float"), "sum", n)
+    let up = xs.copy()
+    up.sort()
+    let down = xs.copy()
+    down.sort(x => -x)
+    for i in 1..n { must(up[i - 1] <= up[i] && down[i - 1] >= down[i], "sort", n) }
+    must(sum(up) == total && (n == 0 || max(xs) == up[-1] && min(xs) == up[0]), "order", n)
+    must(xs.index_of(0) == (n > 2 ? 2 : -1) && (0 in xs) == (n > 2) && xs.index_of(0.0) == xs.index_of(0), "index_of", n)
+    must(xs == from_json(to_json(xs)) && xs != xs + [0.5], "==", n)
+    let d = {}
+    for i, x in xs { d["k${i}"] = x }
+    must(d.values() == xs, "values", n)
+    if n > 0 {
+        let other = xs.copy()
+        other.insert(n - 1, -9.75)
+        must(other == xs[:-1] + [-9.75, xs[-1]] && other.pop(-2) == -9.75 && other == xs, "insert", n)
+        other[-1] += 0.25
+        must(other != xs, "!=", n)
+    }
+}
+print("floats:", wrong, "wrong")
+
+for n in 0..141 {
+    let xs = []
+    for i in 0..n { xs.push(i % 3 == 1) }
+    let turned = []
+    for i in 0..n { turned.push(xs[n - 1 - i]) }
+    let back = xs.copy()
+    back.reverse()
+    must(back == turned, "reverse", n)
+    must(xs.index_of(true) == (n > 1 ? 1 : -1) && (false in xs) == (n > 0) && !(1 in xs) && !(0 in xs), "index_of", n)
+    let up = xs.copy()
+    up.sort(x => x ? 1 : 0)
+    let ons = len(xs.filter(x => x))
+    must(up == [false] * (n - ons) + [true] * ons && xs == from_json(to_json(xs)), "sort", n)
+    let d = {}
+    for i, x in xs { d["k${i}"] = x }
+    must(d.values() == xs, "values", n)
+    if n > 0 {
+        let other = xs.copy()
+        other.insert(0, true)
+        must(other == [true] + xs && other.pop(0) && other == xs, "insert", n)
+        other[-1] = !other[-1]
+        must(other != xs, "!=", n)
+    }
+}
+print("bools:", wrong, "wrong")
+
+// -- calls that may find null, and a function that isn't the builtin
+
+func half(xs) { return xs?.map(x => x / 2) }
+print(half(null), half([1, 2]), sum(half(range(60))), half(null) == null, len(half([])))
+func over(d) { return d?.values() }
+print(over(null), over({a: 1, b: 2}), over({}))
+func big(xs) { return xs?.map(x => x > 1) }
+print(big(null), big([1, 2, 3]), big(range(70)).index_of(true))
+let long = half(range(60))
+for i in 0..40 { long.push(0.5) }
+print(len(long), long[59], long[-1], sum(long))
+func own() {
+    let range = n => [n, n + 1]
+    let total = 0
+    for x in range(4) { total += x }
+    for i, x in range(10) { total += i * x }
+    return total
+}
+print(own())
+
+// -- numbers that aren't like the others
+
+let nan = float("nan")
+let odd = [2.0, nan, -0.0, 1.0]
+print(odd.index_of(nan), nan in odd, odd == odd.copy(), sum([-0.0]), [0.0] == [-0.0], [-0.0].index_of(0))
+odd.sort()
+print(odd)
+odd.reverse()
+print(odd, max([0.0, -0.0]), min([0.0, -0.0]))
+let most = [9223372036854775807, 1]
+let least = [-9223372036854775807 - 1, 9223372036854775807]
+print(max(most), min(least), sum(least), least.index_of(-9223372036854775808.0), most.index_of(9223372036854775807.0), most == most.map(x => x * 1.0))
+for f in [() => sum(most), () => max(flags), () => min(flags[:0]), () => sum(flags), () => flags.sort(), () => max(ints[:0])] {
+    try { f() } catch e { print(e.type, e.message) }
+}
+print(sum(flags[:0]), sum(floats[:0]), max(...[4, 2]), ((...all) => all)(...ints[:3], ...flags[:2]))
+print(parallel([3, 1, 2], x => x * 2), sum(parallel([1.0, 2.0], x => x / 4)))

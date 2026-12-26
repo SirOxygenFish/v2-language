@@ -270,6 +270,10 @@ pub(super) struct Types {
     fn_ids: HashMap<usize, u32>,
     escaped: HashSet<u32>,
     holds: holds::Holds,
+    /// The one kind of number (or bool) in the lists of a cell whose items are kept as such (`Walk::forms`), and that of
+    /// the list of `V`s that the runtime makes for a call.
+    forms: HashMap<u32, u16>,
+    packs: HashMap<usize, u16>,
 }
 
 impl Types {
@@ -281,6 +285,16 @@ impl Types {
     /// The kinds of the items of the lists `e` can give.
     pub(super) fn items(&self, e: &Expr) -> u16 {
         self.vals.get(&addr(e)).map_or(ALL, |v| v.lists.iter().fold(0, |kinds, &c| kinds | self.g.kinds(c)))
+    }
+
+    /// The kind of the items that the lists `e` can give have as C's numbers, when they do.
+    pub(super) fn form(&self, e: &Expr) -> Option<u16> {
+        self.forms.get(self.vals.get(&addr(e))?.lists.first()?).copied()
+    }
+
+    /// The same of the list that the runtime makes for the call `e`, with `V`s in it.
+    pub(super) fn packs(&self, e: &Expr) -> Option<u16> {
+        self.packs.get(&addr(e)).copied()
     }
 
     /// How many items the lists `e` can give have for good, the fewest and the most, when each does.
@@ -338,6 +352,9 @@ impl Types {
             vars: HashMap::new(),
             known: HashSet::new(),
             lists: HashMap::new(),
+            alike: HashSet::new(),
+            values: HashMap::new(),
+            loose: HashSet::new(),
             dicts: HashMap::new(),
             inner: HashMap::new(),
             modules: HashMap::new(),
@@ -370,7 +387,9 @@ impl Types {
                 return Types::default();
             }
         }
-        let mut t = Types { g: w.g, vals: w.vals, vars: w.vars, places: w.places, owned: w.owned, fn_ids: w.fn_ids, escaped: w.escaped, holds: holds::Holds::default() };
+        let forms = w.forms();
+        let packs = w.values.iter().filter_map(|(c, at)| Some((*at, *forms.get(c)?))).collect();
+        let mut t = Types { g: w.g, vals: w.vals, vars: w.vars, places: w.places, owned: w.owned, fn_ids: w.fn_ids, escaped: w.escaped, holds: holds::Holds::default(), forms, packs };
         t.look(ix, files, imports);
         t
     }
@@ -388,6 +407,13 @@ struct Walk<'a, 'i> {
     lists: HashMap<usize, u32>,
     dicts: HashMap<usize, u32>,
     inner: HashMap<(u32, bool), u32>,
+    /// Of the lists that the runtime makes, by their cells: those that it gives the form of others, and those of `V`s, each
+    /// with what `new_list` got for `at`.
+    alike: HashSet<(u32, u32)>,
+    values: HashMap<u32, usize>,
+    /// The lists that something goes over, or reads or sets an item of, where what it does that with may also be no list,
+    /// or the index no int.
+    loose: HashSet<u32>,
     /// A file's names as the dict an import of it gives.
     modules: HashMap<u32, u32>,
     fns: Vec<Fun<'a>>,
@@ -459,12 +485,42 @@ impl<'a> Walk<'a, '_> {
         *self.dicts.entry(at).or_insert_with(|| self.g.shape(BTreeMap::new()))
     }
 
-    /// A new list made by the expression at `at`, with the items `v` can be.
-    fn new_list(&mut self, at: usize, v: &Val) -> Val {
+    /// A new list made by the expression at `at`, with the items `v` can be: the runtime makes it, in the form of `from`.
+    fn new_list(&mut self, at: usize, v: &Val, from: &[u32]) -> Val {
         let c = self.list_at(at);
+        self.alike.extend(from.iter().map(|&x| (c, x)));
+        if from.is_empty() {
+            self.values.insert(c, at);
+        }
         self.g.long(c, None);
         self.g.flow(v, c);
         Val::list(c)
+    }
+
+    /// The lists that have their items as C's numbers (v2rt.h's `form`), by their cells: those that hold nothing but ints,
+    /// but floats or but bools, or nothing at all. Lists that one expression can give all have the same form, or none has one.
+    fn forms(&self) -> HashMap<u32, u16> {
+        let mut top: Vec<u32> = (0..self.g.cells.len() as u32).collect();
+        fn find(top: &mut [u32], mut c: u32) -> u32 {
+            while top[c as usize] != c {
+                top[c as usize] = top[top[c as usize] as usize];
+                c = top[c as usize];
+            }
+            c
+        }
+        for (c, x) in self.vals.values().flat_map(|v| v.lists.windows(2).map(|two| (two[0], two[1]))).chain(self.alike.iter().copied()) {
+            let (a, b) = (find(&mut top, c), find(&mut top, x));
+            top[a as usize] = b;
+        }
+        // (A list of `V`s that no expression of the program gets first stays one. So does a rest parameter's, and one that
+        // is also used by the code for any value, which is slow with the other forms.)
+        let made = self.values.iter().filter(|(_, at)| !self.vals.contains_key(at)).map(|(c, _)| *c);
+        let values = made.chain(self.fns.iter().map(|f| f.rest)).chain(self.loose.iter().copied());
+        let mut kinds = vec![0; top.len()];
+        for (c, k) in (0..top.len() as u32).map(|c| (c, self.g.kinds(c))).chain(values.map(|c| (c, ALL))) {
+            kinds[find(&mut top, c) as usize] |= k;
+        }
+        (0..top.len() as u32).filter_map(|c| Some((c, kinds[find(&mut top, c) as usize])).filter(|(_, k)| matches!(*k, BOOL | INT | FLOAT))).collect()
     }
 
     /// What `x` gives, written in a literal whose cell `c` it gets into.
@@ -576,6 +632,9 @@ impl<'a> Walk<'a, '_> {
                     }
                     ForIter::Value(e) => {
                         let v = self.expr(e);
+                        if v.kinds & !(LIST | NULL) != 0 || range_args(e).is_some() {
+                            self.loose.extend(&v.lists);
+                        }
                         self.each(&v)
                     }
                 };
@@ -687,7 +746,11 @@ impl<'a> Walk<'a, '_> {
 
     /// An index of `obj`, worked out before: its language gets it when that is a handle.
     fn ask(&mut self, obj: &Expr, index: &Val) {
-        if self.vals[&addr(obj)].kinds & FOREIGN != 0 {
+        let of = &self.vals[&addr(obj)];
+        if of.kinds & !(LIST | NULL) != 0 || index.kinds & !INT != 0 {
+            self.loose.extend(&of.lists);
+        }
+        if of.kinds & FOREIGN != 0 {
             self.g.give(index);
         }
     }
@@ -845,8 +908,8 @@ impl<'a> Walk<'a, '_> {
             // (To no digits, a float gives an int.)
             "round" => if given.pos.len() + given.named.len() == 1 && given.more.is_none() { INT } else { INT | first & FLOAT },
             "exit" => 0,
-            "range" => return self.new_list(at, &Val::of(INT)),
-            "list_dir" | "args" => return self.new_list(at, &Val::of(STR)),
+            "range" => return self.new_list(at, &Val::of(INT), &[]),
+            "list_dir" | "args" => return self.new_list(at, &Val::of(STR), &[]),
             "min" | "max" | "sum" => {
                 let mut of = 0;
                 for v in given.all() {
@@ -875,10 +938,10 @@ impl<'a> Walk<'a, '_> {
         }
         for &s in &o.dicts {
             r.add(&match name {
-                "keys" => self.new_list(at, &Val::of(STR)),
+                "keys" => self.new_list(at, &Val::of(STR), &[]),
                 "values" => {
                     let v = self.g.read(s, None);
-                    self.new_list(at, &v)
+                    self.new_list(at, &v, &[])
                 }
                 "get" | "remove" => {
                     if let ("remove", Some(s)) = (name, &mut self.g.shapes[s as usize]) {
@@ -910,7 +973,7 @@ impl<'a> Walk<'a, '_> {
         if o.kinds & STR != 0 {
             r.add(&match name {
                 "upper" | "lower" | "trim" | "replace" => Val::of(STR),
-                "split" | "lines" => self.new_list(at, &Val::of(STR)),
+                "split" | "lines" => self.new_list(at, &Val::of(STR), &[]),
                 "starts_with" | "ends_with" => Val::of(BOOL),
                 "index_of" => Val::of(INT),
                 "encode" => Val::of(BYTES),
@@ -949,13 +1012,13 @@ impl<'a> Walk<'a, '_> {
                 }
                 match name {
                     "sort" => Val::of(NULL),
-                    "map" => self.new_list(at, &x),
-                    _ => self.new_list(at, &items),
+                    "map" => self.new_list(at, &x, &[]),
+                    _ => self.new_list(at, &items, lists),
                 }
             }
             "join" => Val::of(STR),
             "index_of" => Val::of(INT),
-            "copy" => self.new_list(at, &items),
+            "copy" => self.new_list(at, &items, lists),
             _ => Val::default(),
         }
     }
@@ -1050,7 +1113,7 @@ impl<'a> Walk<'a, '_> {
                     return v;
                 }
                 let items = self.g.items(&o.lists);
-                v.or(&self.new_list(addr(e), &items))
+                v.or(&self.new_list(addr(e), &items, &o.lists))
             }
             ExprKind::Member { obj, name, .. } => {
                 let o = self.expr(obj);
@@ -1106,9 +1169,17 @@ impl<'a> Walk<'a, '_> {
         });
         if op == BinOp::Add && both(LIST, LIST) || op == BinOp::Mul && either(LIST, INT) {
             let items = self.g.items(&a.lists).or(&self.g.items(&b.lists));
-            v.add(&self.new_list(at, &items));
+            v.add(&self.new_list(at, &items, &[&a.lists[..], &b.lists].concat()));
         }
         v
+    }
+}
+
+/// What is called and the arguments of a loop's `range(…)` with only positional ones: a counter, when it is the builtin (5.8).
+pub(in crate::build) fn range_args(e: &Expr) -> Option<(&Expr, &[Arg])> {
+    match &e.kind {
+        ExprKind::Call { callee, args, .. } if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "range") && args.iter().all(|a| matches!(a, Arg::Pos(_))) => Some((callee, args)),
+        _ => None,
     }
 }
 

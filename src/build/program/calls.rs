@@ -2,7 +2,7 @@
 //! of a method of what can only be one kind of value. They go straight to the C function, which leaves the
 //! arguments to its caller, or C does the work where the call is: `len`, `push`, `pop`, `get` and the builtins of numbers.
 
-use super::known::{boxed, parts};
+use super::known::{boxed, c_type, parts};
 use super::*;
 use crate::runtime::call::ParamSpec;
 use infer::{BYTES, DICT, FLOAT, INT, LIST, PLAIN, STR};
@@ -35,6 +35,8 @@ struct Direct<'e> {
     /// It may run the program's code.
     runs: bool,
     site: Span,
+    /// The form of the list it gives (`Plan::packs`).
+    form: Option<u16>,
 }
 
 /// Arguments put in place for a function that leaves them to its caller.
@@ -192,7 +194,10 @@ impl<'a> Gen<'a> {
             },
             Inline::Pop(xs) => {
                 let (l, held) = self.last(xs, callee);
-                let n = self.load(kind, format!("{l}->items[--{l}->len].{field}"));
+                let n = self.load(kind, match self.typed.form(xs) {
+                    Some(form) => format!("(({} *)V2_NUMS({l}))[--{l}->len]", c_type(form)),
+                    None => format!("{l}->items[--{l}->len].{field}"),
+                });
                 self.let_go_of(held);
                 n
             }
@@ -201,7 +206,7 @@ impl<'a> Gen<'a> {
                 let (place, held) = self.place_in(of, Ok(key), e.span, self.still(default));
                 let d = self.num(default, kind);
                 let p = self.looked_up(&place, e);
-                let n = self.load(kind, format!("{p} ? {p}->{field} : {d}"));
+                let n = self.load(kind, format!("{p} ? {} : {d}", place.number(&p, kind)));
                 self.let_go_of(held);
                 n
             }
@@ -248,7 +253,10 @@ impl<'a> Gen<'a> {
             }
             Inline::Pop(xs) => {
                 let (l, held) = self.last(xs, callee);
-                self.line(format!("v2_put(&{to}, {l}->items[--{l}->len]);"));
+                self.line(match self.typed.form(xs) {
+                    Some(form) => boxed(to, form, &format!("(({} *)V2_NUMS({l}))[--{l}->len]", c_type(form))),
+                    None => format!("v2_put(&{to}, {l}->items[--{l}->len]);"),
+                });
                 self.let_go_of(held);
             }
             Inline::Get(of, key, default) => {
@@ -257,7 +265,11 @@ impl<'a> Gen<'a> {
                 let (place, held) = self.place_in(of, Ok(key), e.span, late || default.is_some_and(|d| self.still(d)));
                 let v = default.filter(|_| !late).map(|d| self.expr(d));
                 let p = self.looked_up(&place, e);
-                self.line(format!("if ({p}) {{ v2_copy({p}, &{to}); }} else {{"));
+                let copy = match self.typed.form(of) {
+                    Some(form) => boxed(to, form, &place.number(&p, form)),
+                    None => format!("v2_copy({p}, &{to});"),
+                };
+                self.line(format!("if ({p}) {{ {copy} }} else {{"));
                 match (default, v) {
                     (_, Some(v)) => self.line(format!("v2_put(&{to}, t[{v}]); t[{v}].t = T_NULL;")),
                     (Some(d), None) => self.put(d, to),
@@ -286,7 +298,10 @@ impl<'a> Gen<'a> {
         let p = format!("p[{}]", self.new_p());
         if let Some(k) = known::one(kinds) {
             let v = self.num(x, k);
-            self.line(format!("{p} = v2_room((List *){l}); {}", boxed(&format!("(*{p})"), k, &v)));
+            self.line(match self.typed.form(xs).map(c_type) {
+                Some(ty) => format!("{p} = v2_num_room((List *){l}, sizeof({ty})); V2_AS({ty}, {p}) = {v};"),
+                None => format!("{p} = v2_room((List *){l}); {}", boxed(&format!("(*{p})"), k, &v)),
+            });
         } else {
             let v = self.expr(x);
             if kinds & !(PLAIN | STR | BYTES) != 0 {
@@ -310,7 +325,7 @@ impl<'a> Gen<'a> {
     fn looked_up(&mut self, place: &known::Place, e: &Expr) -> String {
         let p = format!("p[{}]", self.new_p());
         self.line(format!("{p} = {};", place.find()));
-        if cfg!(debug_assertions) {
+        if cfg!(debug_assertions) && !place.numbers() {
             self.line(format!("if ({p})"));
             self.sure_kinds(self.typed.kinds(e), self.typed.item_kinds(e), e.span, &format!("(*{p})"));
             self.line(";");
@@ -331,11 +346,16 @@ impl<'a> Gen<'a> {
         let ExprKind::Call { callee, args, .. } = &e.kind else { return None };
         if let Some((ty, m, obj)) = self.method(e) {
             let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method") };
-            return Some(Direct { f: format!("v2m_{ty}_{}", m.name), of: Some(obj), params: m.params, given: bound(m.params, args)?, runs: m.runs, site: name.span });
+            let form = self.typed.packs(e);
+            let f = match (ty, m.name) {
+                ("list", "map") | ("dict", "values") if form.is_some() => format!("v2_{}_nums", m.name),
+                _ => format!("v2m_{ty}_{}", m.name),
+            };
+            return Some(Direct { f, of: Some(obj), params: m.params, given: bound(m.params, args)?, runs: m.runs, site: name.span, form });
         }
         let ExprKind::Name(name, Loc::Builtin(i)) = &callee.kind else { return None };
         let params = BUILTINS[*i as usize].params;
-        Some(Direct { f: format!("v2b_{name}"), of: None, params, given: bound(params, args)?, runs: true, site: callee.span })
+        Some(Direct { f: format!("v2b_{name}"), of: None, params, given: bound(params, args)?, runs: true, site: callee.span, form: self.typed.packs(e) })
     }
 
     fn call_direct(&mut self, d: Direct<'a>, to: &str) {
@@ -358,8 +378,15 @@ impl<'a> Gen<'a> {
         }
         let site = self.site(d.site);
         let (own, held) = of.map_or((String::new(), Vec::new()), |(p, held)| (format!("{p}, "), held));
-        let call = format!("{}({own}{}, {site}, &{to}) && v2_raise({site})", d.f, placed.at);
+        let (form, pack) = match d.form.map(|form| parts(form).0) {
+            Some(form) if d.f.ends_with("_nums") => (format!(", {form}"), None),
+            form => (String::new(), form),
+        };
+        let call = format!("{}({own}{}, {site}, &{to}{form}) && v2_raise({site})", d.f, placed.at);
         self.run(placed, call);
+        if let Some(form) = pack {
+            self.line(format!("v2_pack(&{to}, {form});"));
+        }
         self.let_go_of(held);
     }
 

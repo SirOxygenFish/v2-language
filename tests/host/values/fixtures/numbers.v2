@@ -1,0 +1,5 @@
+let primes = [2, 3, 5, 7]
+func more(p) {
+    primes.push(p)
+    return primes
+}

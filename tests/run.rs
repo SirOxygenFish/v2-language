@@ -4235,6 +4235,11 @@ fn a_built_program_under_a_memory_limit_keeps_the_memory_for_its_values() {
     ok(run_in_home(&home.0, &["build", "deep.v2"], &[]));
     let got = finish(with_limit(program_command(&home.0.join("deep"), &home.0).current_dir(&home.0), libc::RLIMIT_AS, 80 << 20));
     assert_eq!(got, (Some(0), "let go\n".into(), String::new()));
+    // The collector doesn't wait longer because of a long list of numbers that stays, which it has no need to look at.
+    std::fs::write(home.0.join("bools.v2"), "let all = {flags: [true] * 30000000, me: null}\nall.me = all\nlet n = 0\nfor i in 0..8000 {\n    let c = {xs: [false] * 100000, me: null}\n    c.me = c\n    n += len(c.xs)\n}\nprint(n, len(all.flags))\n").unwrap();
+    ok(run_in_home(&home.0, &["build", "bools.v2"], &[]));
+    let got = finish(with_limit(program_command(&home.0.join("bools"), &home.0).current_dir(&home.0), libc::RLIMIT_AS, 300 << 20));
+    assert_eq!(got, (Some(0), "800000000 30000000\n".into(), String::new()));
 }
 
 /// An `exec` that can't start its program leaves none of the pipes it made open: with room for 7 or 8 descriptors
