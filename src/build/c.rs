@@ -214,7 +214,7 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect, unlike: &[String])
 /// unsupported type int*`. A rich head (15.3) is taken as it is, a `char*` result owned.
 pub fn lower(mut sig: Sig, rich: bool) -> Result<Sig, String> {
     if rich {
-        if sig.ret == CType::Ptr && matches!(&sig.ret_c, CTy::Ptr { to, konst: false } if matches!(**to, CTy::Int { plain_char: true, .. })) {
+        if sig.ret == CType::Ptr && !sig.ret_slice && matches!(&sig.ret_c, CTy::Ptr { to, konst: false } if matches!(**to, CTy::Int { plain_char: true, .. })) {
             sig.ret = CType::OwnedStr;
         }
         return Ok(sig);

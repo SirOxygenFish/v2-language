@@ -1605,7 +1605,7 @@ Plain data is **copied** when it crosses between languages:
 | `int`   | `int`               | `number` (from ±2⁵³ on: `BigInt`)  | integer                   | `int`, `long`, `int64_t`… | `i8`…`i64`, `u8`…`u64` |
 | `float` | `float`             | `number`                           | float                     | `float`, `double`         | `f32`, `f64`    |
 | `str`   | `str`               | `string`                           | string (UTF-8 only)       | `const char*` / `std::string` | `&str` / `String` |
-| `bytes` | `bytes`             | `Buffer`                           | `V2.bytes(s)`             | arguments only: `const void*`, `const unsigned char*` | arguments only: `&[u8]`, `Vec<u8>` |
+| `bytes` | `bytes`             | `Buffer`                           | `V2.bytes(s)`             | `const void*`, `const unsigned char*` (C++: 11.2) | `&[u8]`, `Vec<u8>` |
 | `list`  | `list` (tuples come back as lists) | `Array`             | table with keys 1..n (`{}` too) | a pointer, `double*` (11.2) | `&[T]`, `&mut [T]`, `Vec<T>` (11.2) |
 | `dict`  | `dict` (string keys) | plain object (keys that look like numbers come first, as JavaScript orders them) | table with string keys (`V2.dict()` for an empty one) | a struct (11.2); for other dicts pass `to_json(x)` as a `str` | a `#[repr(C)]` struct (11.2); for other dicts pass `to_json(x)` as a `str` |
 | `func`  | callable            | function                           | function                  | function pointer (11.2)   | `extern "C" fn` (11.2) |
@@ -1850,7 +1850,8 @@ V2 reads each exported function's signature from the source. Supported types:
 | bool      | `bool`                                                    | `bool`                    | `bool`                    | `bool`                    | `bool`   |
 | text in   | `const char*`, `std::string`, `std::string_view`          | `&str`, `String`          | `[]const u8`              | `string`                  | `str`    |
 | text out  | `const char*`, `char*`, `std::string`                     | `String`                  | `[]const u8`              | `string`                  | `str`    |
-| bytes in  | `const void*`, `const unsigned char*`, `const std::vector<unsigned char>&` | `&[u8]`, `Vec<u8>` | —    | `[]byte` (a copy)         | `bytes`  |
+| bytes in  | `const void*`, `const unsigned char*`, `const std::vector<unsigned char>&` (or `char`) | `&[u8]`, `Vec<u8>` | —    | `[]byte` (a copy)         | `bytes`  |
+| bytes out | `std::vector<unsigned char>` (or `char`)                  | `Vec<u8>`                 | —                         | `[]byte`                  | `bytes`  |
 | nothing   | `void`                                                    | `()` / no return type     | `void`                    | no result                 | `null`   |
 | lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`); `std::vector<T>` | `&[T]`, `&mut [T]`, `Vec<T>` | `[]const T`, `[]T`  | `[]T`                     | `list` |
 | dicts     | a struct, by value, by pointer or by C++ reference        | a `#[repr(C)]` struct `S`, `&S`, `&mut S` | an `extern struct` `S`, `*const S`, `*S` | a struct type `S`, `*S` | `dict` |
@@ -1924,7 +1925,7 @@ print(points)                               // [{"x": 11.0, "y": 1.0}, {"x": 12.
   public and none is a `std::string` or another type that can't be copied as bytes. V2 passes every
   argument itself: it doesn't see default values.
 - Results: a struct comes back as a dict, a `std::vector<T>`, a Rust `Vec<T>` or a Zig or Go slice
-  as a list, a C pointer to a type V2 knows as a typed pointer
+  as a list (of bytes, as `bytes`), a C pointer to a type V2 knows as a typed pointer
   ([12.2](#122-pointers-out-parameters-and-arrays)), a callback V2 made as its V2 function, any
   other as a native pointer.
 - A Zig function may return an error union (`!T`, `E!T`): an error comes back as a `ForeignError`
@@ -2230,7 +2231,8 @@ with `p.field`, and items with `p[i]` (`p[0]` is what it points at). A struct ca
 itself, so `n = n.next` walks a linked list. Reading a `char*` this way, through a field, an item
 or a callback's argument, gives a `str` (or `null`). `p[a:b]` is a list of the items from `p[a]` to
 before `p[b]`; on a `void*`, `char*` or `unsigned char*` it is `bytes`: `p[0:n].decode()` is a text of
-`n` bytes.
+`n` bytes. So a text that you must free is read as `p[0:c.strlen(p)].decode()`, from a function
+declared `char*` or an out-parameter declared `void**`, and then `p` goes to the function that frees it.
 
 ```v2
 extern "c" as c {
@@ -2270,7 +2272,7 @@ print(xs)                         // [1, 3, 5, 9]
 
 A declaration ending in `...` takes extra arguments, each converted by its V2 type: an `int` as a
 `long long` (so `%lld`), a `float` as a `double`, a `bool` as an `int`, a `str` as a `const char*`,
-`null` and native pointers as pointers.
+`bytes`, `null` and native pointers as pointers.
 
 ```v2
 extern "c" {

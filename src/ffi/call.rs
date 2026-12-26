@@ -391,17 +391,18 @@ fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Sl
 }
 
 /// An argument past a variadic function's parameters (16.10), by its V2 type: an int as a
-/// `long long`, a float as a `double`, a bool as an `int`, a str as a `const char*`, null and
-/// native pointers as pointers.
+/// `long long`, a float as a `double`, a bool as an `int`, a str as a `const char*`, bytes, null
+/// and native pointers as pointers.
 fn variadic_arg(v: &Value, keep: &mut Keep) -> Result<(Slot, Type), String> {
     Ok(match v {
         Value::Int(n) => (Slot::I64(*n), Type::i64()),
         Value::Float(x) => (Slot::F64(*x), Type::f64()),
         Value::Bool(b) => (Slot::I64(i64::from(*b)), Type::i32()),
         Value::Str(s) => (Slot::Ptr(c_string(s, &mut keep.strings)?), Type::pointer()),
+        Value::Bytes(b) => (Slot::Ptr(c_bytes(b, &mut keep.strings)), Type::pointer()),
         Value::Null => (Slot::Ptr(std::ptr::null()), Type::pointer()),
         Value::Handle(h) if h.is_native() => (Slot::Ptr(h.id as usize as *const c_void), Type::pointer()),
-        other => return Err(format!("expected an int, a float, a bool, a str, null or a native pointer, got {} — declare the function in an extern of its own with this parameter written out", other.type_name())),
+        other => return Err(format!("expected an int, a float, a bool, a str, bytes, null or a native pointer, got {} — declare the function in an extern of its own with this parameter written out", other.type_name())),
     })
 }
 
@@ -729,19 +730,20 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
     // SAFETY: the shim wrote the result its type names (15.4).
     let result = unsafe {
         match (&sig.ret_c, room) {
-            (CTy::Ptr { to, .. }, Some(room)) if sig.ret_slice => {
+            (CTy::Ptr { to, konst }, Some(room)) if sig.ret_slice => {
                 let words = room.cast::<usize>();
                 let (p, n) = (words.read(), words.add(1).read());
                 let (size, align) = to.size_align().unwrap_or((0, 1));
-                let mut items = Vec::with_capacity(n);
-                let read = (0..n).try_for_each(|i| {
-                    items.push(super::mem::read((p as *const u8).add(i * size), to).map_err(|why| format!("the result of '{}': item {i}: {why}", sig.name))?);
-                    Ok(())
-                });
+                let item = |i: usize| super::mem::read((p as *const u8).add(i * size), to).map_err(|why| format!("the result of '{}': item {i}: {why}", sig.name));
+                let read = match n {
+                    0 if *konst && to.is_byte() => Ok(Value::Bytes([].into())),
+                    _ if *konst && to.is_byte() => Ok(Value::Bytes(std::slice::from_raw_parts(p as *const u8, n).into())),
+                    _ => (0..n).map(item).collect::<Result<_, _>>().map(Value::list),
+                };
                 if let (Some(free), true) = (c.free_bytes, n * size > 0) {
                     free(p as *mut u8, n * size, align);
                 }
-                read.map(|()| Value::list(items))
+                read
             }
             (_, Some(room)) => super::mem::read(room, &sig.ret_c).map_err(|why| format!("the result of '{}': {why}", sig.name)),
             _ => Ok(word_result(ret, c, sig)?),
@@ -755,7 +757,7 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
 fn slice_arg(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Slot, String> {
     let CTy::Ptr { to, konst } = &p.c else { unreachable!("a slice is a pointer to its items (15.3)") };
     // Go's `[]byte` too, which has no way to say that a function only reads it.
-    let bytes = matches!(to.get(), CTy::Int { size: 1, signed: false, .. }) && (*konst || matches!(&*p.spelling, "[]byte" | "[]uint8"));
+    let bytes = to.is_byte() && (*konst || matches!(&*p.spelling, "[]byte" | "[]uint8"));
     let (data, n) = match v {
         Value::List(l) => {
             let n = l.borrow().len();

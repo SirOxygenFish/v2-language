@@ -1,6 +1,6 @@
 // requires: c cpp rust go zig
 // Bytes as arguments (DOCS 11.2): for a pointer to const bytes in C and C++, a slice of u8 in Rust, []byte
-// in Go. What a function may change, and other items, need a list.
+// in Go. What a function may change, and other items, need a list. Results of such a type are bytes too.
 func show(f) {
     try {
         print(f())
@@ -57,3 +57,28 @@ show(() => flip(b))
 show(() => signed(b))
 show(() => Wide(b))
 show(() => size(b))
+@cpp back {
+    #include <cstdint>
+    #include <vector>
+    std::vector<uint8_t> flipped(const std::vector<char>& xs) { std::vector<uint8_t> out; for (char c : xs) out.push_back(~c); return out; }
+    std::vector<char> chars() { return {'h', 0, -1}; }
+    std::vector<signed char> small() { return {1, -1}; }
+    @export { flipped, chars, small }
+}
+@rust packed {
+    pub fn pack(xs: &[u8]) -> Vec<u8> { xs.iter().flat_map(|x| [*x, 0]).collect() }
+    pub fn wide(xs: &[u8]) -> Vec<u16> { xs.iter().map(|x| *x as u16 * 256).collect() }
+    @export { pack, wide }
+}
+@go twice {
+    func Twice(xs []byte) []byte { return append(xs, xs...) }
+    @export { Twice }
+}
+import { flipped, chars, small } from back
+import { pack, wide } from packed
+import { Twice } from twice
+print(flipped(b), chars(), small(), flipped(b""))
+print(pack(b), pack(b""), wide(b), Twice(b), Twice(b""))
+let file = env("HOME") + "/packed"
+write_file(file, pack(b))
+print(read_file(file, binary: true) == b"\x01\0\0\0\xff\0")

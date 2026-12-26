@@ -587,7 +587,11 @@ impl<'a> P<'a> {
             }
             _ if specs.spelling.contains("std::function<") => return Err(CdeclError::new("the result: a std::function is not supported", specs.lo, specs.hi)),
             Base::CppString if itself => (CType::OwnedStr, CTy::Ptr { to: Rc::new(CHAR), konst: false }),
-            Base::CppVector(item) if itself => (CType::Ptr, CTy::Ptr { to: Rc::new(item.clone()), konst: false }),
+            Base::CppVector(item) if itself => {
+                // (An enum's values stay numbers.)
+                let of_enum = self.tables.enums.keys().any(|e| vector_type(&specs.spelling) == format!("std::vector<{e}>"));
+                (CType::Ptr, CTy::Ptr { to: Rc::new(item.clone()), konst: !of_enum })
+            }
             _ => (value_type(&f.ret, true).map_err(|m| CdeclError::new(format!("the result: {}", self.refused_why(&f.ret, m)), specs.lo, specs.hi))?, settle(f.ret.clone())),
         };
         let ret_slice = itself && matches!(specs.base, Base::CppVector(_));

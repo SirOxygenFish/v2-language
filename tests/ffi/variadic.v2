@@ -22,3 +22,6 @@ try {
 } catch e {
     print(e.type, e.message)
 }
+// Bytes go as a pointer to a copy of them.
+snprintf(buf, 6, "%.3s", b"xyz\xff\0")
+print(buf)

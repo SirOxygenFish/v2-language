@@ -8,3 +8,6 @@ ConvertError: argument 1 ('xs', &mut [u8]) of 'flip': expected a list, got bytes
 ConvertError: argument 1 ('xs', &[i8]) of 'signed': expected a list, got bytes
 ConvertError: argument 1 ('xs', []uint16) of 'Wide': expected a list, got bytes
 ConvertError: argument 1 ('xs', []const u8) of 'size': expected a str, got bytes
+b"\xfe\xff\x00" b"h\x00\xff" [1, -1] b""
+b"\x01\x00\x00\x00\xff\x00" b"" [256, 0, 65280] b"\x01\x00\xff\x01\x00\xff" b""
+true

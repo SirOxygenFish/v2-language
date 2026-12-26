@@ -56,7 +56,8 @@ pub struct Sig {
     pub variadic: bool,
     /// The symbol, when a header's `__asm__("name")` gives one other than `name` (16.11).
     pub link: Option<Rc<str>>,
-    /// A Rust `Vec<T>` result (15.3): `ret_c` is a pointer to `T`, given with its length.
+    /// A Rust `Vec<T>` result (15.3): `ret_c` is a pointer to `T`, given with its length. A list, or `bytes` for
+    /// `const` bytes.
     pub ret_slice: bool,
 }
 
@@ -207,6 +208,11 @@ impl CTy {
     /// A `char*` or `const char*`: text when read (16.8).
     pub fn is_text_pointer(&self) -> bool {
         matches!(self, CTy::Ptr { to, .. } if matches!(**to, CTy::Int { plain_char: true, .. }))
+    }
+
+    /// An item of `bytes`: `unsigned char`, Rust's `u8`, Go's `byte`, and `char` as written.
+    pub fn is_byte(&self) -> bool {
+        matches!(self, CTy::Int { size: 1, signed, plain_char } if !signed || *plain_char)
     }
 
     /// A pointer through which C only reads bytes: `const void*`, `const char*`, `const unsigned char*`.
