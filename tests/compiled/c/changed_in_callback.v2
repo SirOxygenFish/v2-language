@@ -109,3 +109,16 @@ func chain(n) {
 }
 print(count(chain(256)))
 try { count(chain(257)) } catch e { print(e.type, e.message) }
+// A value that doesn't fit ends the copying back of the list or dict that it is in, not of those inside that.
+@c inside {
+    #include <stdint.h>
+    struct box { int* xs; uint64_t big; };
+    void in_dict(struct box* b) { b->xs[0] = 9; b->big = UINT64_MAX; }
+    void in_list(uint64_t** b) { b[0][0] = 7; b[1][0] = 8; b[1][1] = UINT64_MAX; b[2][0] = 1; }
+    @export { in_dict, in_list }
+}
+import { in_dict, in_list } from inside
+let box = {xs: [1, 2], big: 0}
+try { in_dict(box) } catch e { print(e.message, box) }
+let rows = [[1, 2], [3, 4], [5, 6]]
+try { in_list(rows) } catch e { print(e.message, rows) }

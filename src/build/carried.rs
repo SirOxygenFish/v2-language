@@ -898,7 +898,7 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
                 // The arguments as the call left them: an extern's or a compiled block's
                 // function gives C's values back in the lists and dicts, also when it raised
                 // (12.2, 16.8).
-                let given: Vec<Value> = pos.iter().map(|v| if matches!(v, Value::List(_) | Value::Dict(_)) { v.clone() } else { Value::Null }).collect();
+                let mut given: Vec<Value> = pos.iter().map(|v| if matches!(v, Value::List(_) | Value::Dict(_)) { v.clone() } else { Value::Null }).collect();
                 let outer = WRITTEN.replace(Some(HashMap::new()));
                 let r = it.call_value(&f, pos, named, at).map_err(|f| it.raise(f, at));
                 let written = WRITTEN.replace(outer).unwrap_or_default();
@@ -910,6 +910,10 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
                     Err(Flow::Error(e)) => (Value::Error(e), true),
                     Err(other) => return Err(other),
                 };
+                // (One that C changed inside a list or dict that kept its old values, as one of the new ones didn't fit.)
+                if raised {
+                    given.extend(written.keys().filter_map(|addr| Some(made.get(addr)?.1.clone())));
+                }
                 WROTE.set(true);
                 SAME.set(Same { sent: made, written });
                 return Ok(Value::list(vec![v, Value::list(given), Value::Bool(raised)]));
