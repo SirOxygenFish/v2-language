@@ -11,7 +11,7 @@ use super::lib::LoadedLib;
 use super::mem::{c_bytes, c_string, int_range, knowable, not_const, Keep};
 use super::types::{CTy, CType, Param, Sig};
 use crate::engines::handles::HandleRef;
-use crate::runtime::error::{fail, Exec, Flow};
+use crate::runtime::error::{fail, flow, whole, Exec, Flow};
 use crate::runtime::value::Value;
 
 /// A native function: an `extern` declaration bound to its symbol (16.1), or a compiled block's
@@ -418,6 +418,12 @@ impl From<Flow> for NativeFail {
     }
 }
 
+/// An argument that C can't get: `argument 1 ('n', int) of 'f': expected an int, got float`.
+fn refused(sig: &Sig, i: usize, v: &Value, why: &str) -> Result<Value, NativeFail> {
+    let hint = whole(v).filter(|_| why.starts_with("expected an int"));
+    Err((flow("ConvertError", format!("{}: {why}", which_arg(sig, i))).hint(hint), None))
+}
+
 fn fail_i(kind: &str, message: impl Into<Rc<str>>) -> Result<Value, NativeFail> {
     Ok(fail(kind, message)?)
 }
@@ -463,7 +469,7 @@ pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, N
     for (i, (p, v)) in sig.params.iter().zip(args).enumerate() {
         match convert(p, v, &mut strings) {
             Ok(s) => slots[i] = s,
-            Err(why) => return fail_i("ConvertError", format!("{}: {why}", which_arg(sig, i))),
+            Err(why) => return refused(sig, i, v, &why),
         }
     }
     match &f.compiled {
@@ -633,7 +639,7 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, NativeFail> {
         };
         match slot {
             Ok(s) => slots.push(s),
-            Err(why) => return fail_i("ConvertError", format!("{}: {why}", which_arg(sig, i))),
+            Err(why) => return refused(sig, i, v, &why),
         }
     }
     let owned;
@@ -723,7 +729,7 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
         };
         match slot {
             Ok(s) => words.push(word(&s)),
-            Err(why) => return fail_i("ConvertError", format!("{}: {why}", which_arg(sig, i))),
+            Err(why) => return refused(sig, i, v, &why),
         }
     }
     // A struct result goes into V2's buffer, a `Vec` result's pointer and length into two words.

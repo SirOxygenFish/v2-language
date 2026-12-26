@@ -1,0 +1,13 @@
+TypeError list index must be an int, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
+TypeError slice bounds must be int, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
+TypeError slice bounds must be int, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
+TypeError slice bounds must be int, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
+TypeError a range needs int bounds, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
+TypeError a range needs int bounds, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
+TypeError range() argument 'end' must be an int, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
+TypeError list.insert() argument 'i' must be an int, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
+TypeError a range needs int bounds, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
+TypeError a range needs int bounds, got null | null
+TypeError slice bounds must be int, got str | null
+TypeError range() argument 'end' must be an int, got str | null
+[1, 2] [0, 1]

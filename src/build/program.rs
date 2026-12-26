@@ -2153,7 +2153,7 @@ impl<'a> Gen<'a> {
                         return self.num(e, infer::INT);
                     }
                     let (r, site) = (self.expr(e), self.site(e.span));
-                    looks.push(format!("if (t[{r}].t != T_INT) {{ v2_fail_at({site}, \"TypeError\", \"a range needs int bounds, got %s\", v2_type_name(t[{r}])); {}; }}", self.fail()));
+                    looks.push(format!("if (t[{r}].t != T_INT) {{ v2_no_bound({site}, t[{r}]); {}; }}", self.fail()));
                     format!("t[{r}].i")
                 });
                 looks.iter().for_each(|l| self.line(l));

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use super::builtins::{bool_arg, str_arg};
 use super::call::ParamSpec;
-use super::error::{fail, type_error, value_error, Exec, Flow};
+use super::error::{fail, flow, type_error, value_error, whole, Exec, Flow};
 use super::interp::Interp;
 use super::ops::{eq, sort_key_cmp};
 use super::value::{copied, extend, Dict, List, Str, Value};
@@ -310,7 +310,7 @@ fn the_dict(v: &Value) -> &Dict {
 pub fn int_arg(v: &Value, func: &str, param: &str) -> Exec<i64> {
     match v {
         Value::Int(n) => Ok(*n),
-        other => type_error(format!("{func}() argument '{param}' must be an int, got {}", other.type_name())),
+        other => Err(flow("TypeError", format!("{func}() argument '{param}' must be an int, got {}", other.type_name())).hint(whole(other))),
     }
 }
 

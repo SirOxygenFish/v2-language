@@ -1,0 +1,17 @@
+// requires: c
+// An int for C from V2's `/`, which always gives a float (DOCS 3.4): the error says what to write.
+@c {
+    int half(int n) { return n / 2; }
+    double mean(const double* xs, int n) { double t = 0; for (int i = 0; i < n; i++) t += xs[i]; return t / n; }
+    @export { half, mean }
+}
+import { half, mean } from @c
+extern "c" as c { int abs(int n); }
+func why(f) {
+    try { print(f()) } catch e { print(e.type, e.message, "|", e.hint) }
+}
+why(() => half(9 / 3))
+why(() => mean([1, 2], 4 / 2))
+why(() => c.abs(9 / 3))
+why(() => half("3"))
+why(() => half(div(9, 3)))

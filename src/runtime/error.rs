@@ -144,6 +144,11 @@ pub fn fail<T>(kind: &str, message: impl Into<Rc<str>>) -> Exec<T> {
     Err(flow(kind, message))
 }
 
+/// The hint where `got` stands for an int: a float there comes from a division, most of the time.
+pub fn whole(got: &Value) -> Option<&'static str> {
+    matches!(got, Value::Float(_)).then_some("V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]")
+}
+
 pub fn type_error<T>(message: impl Into<Rc<str>>) -> Exec<T> {
     fail("TypeError", message)
 }

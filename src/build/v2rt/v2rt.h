@@ -790,6 +790,8 @@ int v2_fail_hint(const char *kind, const char *hint, const char *fmt, ...);
 int v2_raise(int site);                                     /* place v2_err if it has no place; returns 1 */
 int v2_fail_at(int site, const char *kind, const char *fmt, ...);
 void v2_set_hint(const char *hint);                         /* v2_err's hint, unless it has one */
+const char *v2_whole(V got);                                /* the hint where `got` stands for an int */
+int v2_no_bound(int site, V bad);                           /* a range's bound that isn't an int */
 Err *v2_error_new(Str *kind, Str *msg, V data);             /* takes all three */
 int v2_throw(V *v, int site);
 int v2_error_field(Err *e, Str *name, V *out);
@@ -1333,7 +1335,7 @@ static inline int v2_arg_str(V v, const char *f, const char *param, Str **out) {
     return 0;
 }
 static inline int v2_arg_int(V v, const char *f, const char *param, int64_t *out) {
-    if (v.t != T_INT) return v2_fail("TypeError", "%s() argument '%s' must be an int, got %s", f, param, v2_type_name(v));
+    if (v.t != T_INT) return v2_fail_hint("TypeError", v2_whole(v), "%s() argument '%s' must be an int, got %s", f, param, v2_type_name(v));
     *out = v.i;
     return 0;
 }

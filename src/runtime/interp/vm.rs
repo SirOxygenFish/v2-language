@@ -1177,8 +1177,9 @@ macro_rules! op_arms {
                 if a.is_none() || b.is_none() {
                     // `site` is the lower bound's, `site + 1` the upper's.
                     let (bad, span) = if a.is_some() { (hi, $code.sites[site as usize + 1].span) } else { (lo, $code.sites[site as usize].span) };
-                    let ty = $s.reg($base + bad as usize).as_ref().expect("a bound").type_name();
-                    let flow = $s.fail_at::<()>("TypeError", format!("a range needs int bounds, got {ty}"), span).unwrap_err();
+                    let bad = $s.reg($base + bad as usize).clone().expect("a bound");
+                    let flow = $s.no_bound::<()>(&bad, span).unwrap_err();
+                    drop(bad);
                     // The walker drops its two bounds as the error leaves: the second first.
                     drop($s.reg($base + hi as usize).take());
                     drop($s.reg($base + lo as usize).take());

@@ -195,9 +195,7 @@ static int index_of(V k, const char *what, int64_t *i) {
         *i = k.i;
         return 0;
     }
-    if (k.t == T_FLOAT)
-        return v2_fail_hint("TypeError", "V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]", "%s index must be an int, got float", what);
-    return v2_fail("TypeError", "%s index must be an int, got %s", what, v2_type_name(k));
+    return v2_fail_hint("TypeError", v2_whole(k), "%s index must be an int, got %s", what, v2_type_name(k));
 }
 
 static int index_error(const char *what, int64_t i, size_t len) {
@@ -368,7 +366,7 @@ int v2_slice(V *o, V *lo, V *hi, int site, V *out) {
     int r = 0;
     V res = V2_NULLV;
     if (bad) {
-        r = v2_fail("TypeError", "slice bounds must be int, got %s", v2_type_name(*bad));
+        r = v2_fail_hint("TypeError", v2_whole(*bad), "slice bounds must be int, got %s", v2_type_name(*bad));
     } else if (o->t == T_LIST) {
         List *l = (List *)o->o;
         size_t x = bound(lo, 0, l->len), y = bound(hi, l->len, l->len);

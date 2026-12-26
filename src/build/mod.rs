@@ -1922,7 +1922,7 @@ mod tests {
     #[test]
     fn a_refused_export_says_what_to_write() {
         // One fix: the reason's own, or what V2 takes.
-        for why in ["'f' has several definitions: write a wrapper with a name of its own", "'f' can't be exported: parameter 1 has type S: put #[repr(C)] above it", "'f' can't be exported: it returns 2 values; return one (and an error)", "'f' can't be exported: name parameter 1 to export it", "'f' can't be exported: parameter 1: a callback must be callconv(.c)", "'f' can't be exported: struct P is declared without its fields, so it can only be pointed at: declare its fields, as in struct point { int x; int y; };"] {
+        for why in ["'f' has several definitions: write a wrapper with a name of its own", "'f' can't be exported: parameter 1 has type S: put #[repr(C)] above it", "'f' can't be exported: it returns 2 values; return one (and an error)", "'f' can't be exported: name parameter 1 to export it", "'f' can't be exported: unknown type 'mystery' — declare it with a typedef", "'f' can't be exported: parameter 1: a callback must be callconv(.c)", "'f' can't be exported: struct P is declared without its fields, so it can only be pointed at: declare its fields, as in struct point { int x; int y; };"] {
             assert_eq!(with_a_fix(why.into()), why);
         }
         for why in ["cannot read the signature of 'f'", "'f' can't be exported: it is generic", "'f' can't be exported: parameter 1 has unsupported type std::name_of<int>", "'f' can't be exported: parameter 1: a callback's parameter type &str isn't a number, bool or #[repr(C)] struct"] {

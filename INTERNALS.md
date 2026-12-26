@@ -168,7 +168,7 @@ A tree walker over the AST plus 5.12's register code, on the interpreter thread 
 ### 5.3 Operators
 - Ints use `checked_*` (`ValueError: integer overflow in '*'`). `%` floors, also on f64. A zero divisor: `ValueError: division by zero`.
 - Repetition uses `checked_mul` and `try_reserve_exact`; over 1 GiB of text or 100,000,000 items is `ValueError: repetition result too large: …`.
-- A `null` operand's TypeError says where the null came from (`interp.rs` `null_hint`).
+- A `null` operand's TypeError says where the null came from (`interp.rs` `null_hint`); a float where an int belongs (an index, a slice's or a range's bound, an argument, C's `int`) names `div(a, b)` (`error::whole`, v2rt `v2_whole`).
 - `x op= y` evaluates the target's container and key once; `s += t` appends in place (`env::grow`) only while the target still holds the string read. Handles take only `==`/`!=` (11.7).
 ### 5.4 Strings and bytes
 Positions are code points. `Interp` keeps an 8-slot round-robin `CharIndex` cache (a `WeakStr`, byte offsets every 64 chars) matched by `Str::addr`; the `Weak` pins the address and blocks in-place growth. A string `+=` grew (`Grown`) keeps its count of chars as it grows, so `len()` of it, and positions in one that is all ASCII, use no entry, and a loop that tests the length of a growing string stays linear; v2rt's `Str.chars` stays counted through appends the same way, and it keeps such offsets for 8 strings too (`mark` in `value.c`), which growing leaves right. `${x:.Nf}`: an int prints exactly, a float rounds its exact binary value. `decode`/`encode` are strict UTF-8.

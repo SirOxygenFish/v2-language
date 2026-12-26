@@ -104,6 +104,7 @@ fails(() => {
 @js names {
     function escape(s) { return "own " + s; }
     const unescape = (s) => "own " + s;
+    module.exports = { escape: () => "not this one", unescape: () => "not this one" };
     @export { escape, unescape, parseInt }
 }
 import { "print" as show, "error" as raise, f, swap } from words

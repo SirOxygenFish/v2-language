@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::builtins::{Out, BUILTINS, POSITIONAL_ONLY};
 use super::call::{bind, bind_spec, Named, Param};
 use super::env::{self, declare_at, lookup, new_frame, AssignError, Env, WriteError};
-use super::error::{fail, flow, type_error, with_suggestion, ErrorValue, Exec, Flow};
+use super::error::{fail, flow, type_error, whole, with_suggestion, ErrorValue, Exec, Flow};
 use super::methods::{self, index_error, key_error, normalize};
 use super::module::{self, Parsed};
 use super::ops::{self, MAX_VALUE_DEPTH};
@@ -548,6 +548,11 @@ impl Interp {
 
     pub(crate) fn fail_at<T>(&self, kind: &str, message: impl Into<Rc<str>>, span: Span) -> Exec<T> {
         self.at(fail(kind, message), span)
+    }
+
+    /// A range's bound that isn't an int.
+    fn no_bound<T>(&self, bad: &Value, at: Span) -> Exec<T> {
+        self.at(Err(flow("TypeError", format!("a range needs int bounds, got {}", bad.type_name())).hint(whole(bad))), at)
     }
 
     /// `f` run for what is at `need`, as an imported module's top level runs for its `import`:
@@ -1142,7 +1147,7 @@ impl Interp {
                     (Value::Int(x), Value::Int(y)) => (*x, *y),
                     _ => {
                         let (bad, at) = if matches!(lo, Value::Int(_)) { (&hi, b.span) } else { (&lo, a.span) };
-                        return self.fail_at("TypeError", format!("a range needs int bounds, got {}", bad.type_name()), at);
+                        return self.no_bound(bad, at);
                     }
                 };
                 let mut i = lo;
@@ -2269,9 +2274,7 @@ impl Interp {
     fn index_of(&self, k: &Value, what: &str) -> Exec<i64> {
         match k {
             Value::Int(i) => Ok(*i),
-            Value::Float(_) => Err(flow("TypeError", format!("{what} index must be an int, got float"))
-                .hint(Some("V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]"))),
-            other => type_error(format!("{what} index must be an int, got {}", other.type_name())),
+            other => Err(flow("TypeError", format!("{what} index must be an int, got {}", other.type_name())).hint(whole(other))),
         }
     }
 
@@ -2362,7 +2365,7 @@ impl Interp {
             match v {
                 None => Ok(None),
                 Some(Value::Int(i)) => Ok(Some(*i)),
-                Some(other) => type_error(format!("slice bounds must be int, got {}", other.type_name())),
+                Some(other) => Err(flow("TypeError", format!("slice bounds must be int, got {}", other.type_name())).hint(whole(other))),
             }
         };
         let (lo, hi) = (bound(lo)?, bound(hi)?);

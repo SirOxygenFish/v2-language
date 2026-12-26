@@ -60,6 +60,15 @@ int v2_fail_at(int site, const char *kind, const char *fmt, ...) {
     return v2_raise(site);
 }
 
+const char *v2_whole(V got) {
+    return got.t == T_FLOAT ? "V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]" : NULL;
+}
+
+int v2_no_bound(int site, V bad) {
+    v2_fail_hint("TypeError", v2_whole(bad), "a range needs int bounds, got %s", v2_type_name(bad));
+    return v2_raise(site);
+}
+
 void v2_set_hint(const char *hint) {
     if (v2_err && !v2_err->hint && hint) v2_err->hint = v2_str_cstr(hint);
 }
