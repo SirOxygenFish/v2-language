@@ -6,3 +6,5 @@ BuildError @cpp block at program.v2:29 defines functions but no main — write m
 commented
 2
 2 8
+its braces from macros
+a class's own

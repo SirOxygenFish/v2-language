@@ -38,6 +38,18 @@ print(@c {
         return 0;
     END
 })
+// Each part of an #if can open the same brace.
+@c ```
+    #include <stdio.h>
+    #ifdef _WIN32
+    int wmain(void) {
+    #else
+    int main(void) {
+    #endif
+        puts("a main of two heads");
+        return 0;
+    }
+```
 try {
     @c {
         fprintf(stderr, "going wrong\n");

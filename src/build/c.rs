@@ -35,49 +35,50 @@ pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> 
     let toks = cdecl::without_linkage(cdecl::tokenize_in(body, dialect == Dialect::Cpp));
     let mut defs = Vec::new();
     let mut head: Option<usize> = None;
-    let mut paren = 0usize;
-    // Each open `#if`'s, which its other parts start with too.
-    let mut ifs: Vec<usize> = Vec::new();
-    let mut i = 0;
-    while i < toks.len() {
-        match toks[i].kind {
+    // How many parentheses and braces are open.
+    let mut open = (0usize, 0usize);
+    // For each open `#if`: what was open at it, which its other parts start with too, and what is open after it, which
+    // a part that changed that says.
+    let mut ifs: Vec<[(usize, usize); 2]> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match t.kind {
             CT::Preproc => {
-                let line = body[toks[i].lo + 1..toks[i].hi].trim_start();
+                let line = body[t.lo + 1..t.hi].trim_start();
+                let end = line.starts_with("endif");
                 if line.starts_with("if") {
-                    ifs.push(paren);
-                } else if line.starts_with("el") {
-                    paren = ifs.last().copied().unwrap_or(paren);
-                } else if line.starts_with("endif") {
+                    ifs.push([open; 2]);
+                } else if let Some([at, after]) = ifs.last_mut().filter(|_| end || line.starts_with("el")) {
+                    if open != *at {
+                        *after = open;
+                    }
+                    open = if end { *after } else { *at };
+                }
+                if end {
                     ifs.pop();
                 }
                 // (One in a parameter list is the head's own: V2 can't tell which parameters C builds.)
-                if paren == 0 {
+                if open.0 == 0 {
                     head = None;
                 }
             }
-            CT::Punct(';') if paren == 0 => head = None,
-            CT::Punct('{') if paren == 0 => {
-                if let Some(start) = head {
-                    if let Some(def) = definition(body, &toks[start..i], dialect, unlike) {
-                        defs.push(def);
-                    }
-                }
-                // The body, a statement block, or a struct's or namespace's contents: skipped.
-                i = group_after(&toks, i, '{', '}').unwrap_or(toks.len());
-                head = None;
-                continue;
+            // In a body, a statement block, or a struct's or namespace's contents: skipped.
+            CT::Punct('{') if open.1 > 0 => open.1 += 1,
+            CT::Punct('}') if open.1 > 0 => open.1 -= 1,
+            _ if open.1 > 0 => {}
+            CT::Punct(';' | '}') if open.0 == 0 => head = None,
+            CT::Punct('{') if open.0 == 0 => {
+                defs.extend(head.take().and_then(|start| definition(body, &toks[start..i], dialect, unlike)));
+                open.1 = 1;
             }
-            CT::Punct('}') if paren == 0 => head = None,
             kind => {
                 head.get_or_insert(i);
                 match kind {
-                    CT::Punct('(') => paren += 1,
-                    CT::Punct(')') => paren = paren.saturating_sub(1),
+                    CT::Punct('(') => open.0 += 1,
+                    CT::Punct(')') => open.0 = open.0.saturating_sub(1),
                     _ => {}
                 }
             }
         }
-        i += 1;
     }
     defs
 }
@@ -85,14 +86,16 @@ pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> 
 /// Whether a body names a `main` at depth 0 (15.5): one that isn't among the definitions too, an old-style
 /// `int main(argc, argv) int argc; { … }` or one whose `{` comes from a macro.
 pub fn names_main(body: &str, dialect: Dialect) -> bool {
-    let mut depth = 0usize;
+    let (mut depth, mut before) = (0usize, None);
     cdecl::tokenize_in(body, dialect == Dialect::Cpp).windows(2).any(|t| {
         match t[0].kind {
             CT::Punct('(' | '{') => depth += 1,
             CT::Punct(')' | '}') => depth = depth.saturating_sub(1),
             _ => {}
         }
-        depth == 0 && t[0].kind == CT::Ident("main") && t[1].kind == CT::Punct('(')
+        // (`app.main()`, `app->main()` and `App::main()` call another.)
+        let member = matches!(before.replace(t[0].kind), Some(CT::ColonColon | CT::Punct('.' | '>')));
+        depth == 0 && !member && t[0].kind == CT::Ident("main") && t[1].kind == CT::Punct('(')
     })
 }
 
@@ -383,6 +386,15 @@ mod tests {
         // Parentheses that each part opens are open once.
         assert_eq!(names("#if A\nint f(int a,\n#elif B\nint f(long a,\n#else\nint f(\n#endif\n int b) { }\nint g(void) { }"), ["f", "g"]);
         assert_eq!(names("#endif\n#else\nint f(int a) { }"), ["f"]);
+        // Braces the same, in a body too; one that not every part opens is closed where another `#if` closes it.
+        for (body, found) in [
+            ("#if A\nint f(int a) {\n#else\nint g(int a) {\n#endif\n return a; }\nint h(void) { }", &["f", "g", "h"][..]),
+            ("int f(int a) {\n#if A\n if (a) {\n#elif B\n if (!a) {\n#else\n while (a) {\n#endif\n } }\nint g(void) { }", &["f", "g"]),
+            ("int f(int a) {\n#if A\n {\n#else\n a++;\n#endif\n#if A\n }\n#endif\n int inner(void) { }\n}\nint g(void) { }", &["f", "g"]),
+            ("int f(int a) {\n#if A\n a++;\n#else\n {\n#endif\n#if !A\n }\n#endif\n int inner(void) { }\n}\nint g(void) { }", &["f", "g"]),
+        ] {
+            assert_eq!(names(body), found, "{body}");
+        }
     }
 
     #[test]
@@ -418,8 +430,8 @@ mod tests {
         ] {
             assert!(names_main(body, Dialect::C) && names_main(body, Dialect::Cpp), "{body}");
         }
-        for body in ["printf(\"main(\"); // main(", "int main = 3; f(main);", "if (x) { main(); }", "f(main());"] {
-            assert!(!names_main(body, Dialect::C), "{body}");
+        for body in ["printf(\"main(\"); // main(", "int main = 3; f(main);", "if (x) { main(); }", "f(main());", "app.main();", "app->main();", "App::main();"] {
+            assert!(!names_main(body, Dialect::C) && !names_main(body, Dialect::Cpp), "{body}");
         }
     }
 

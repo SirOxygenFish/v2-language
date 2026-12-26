@@ -65,3 +65,16 @@ let kinds = @cpp {
     printf("%d %d", (int)v.size(), (int)buf.size());
 }
 print(kinds)
+// A main is known by its name, also with its braces from macros; one of a class is another function.
+print(@cpp {
+    #include <iostream>
+    #define BEGIN {
+    #define END }
+    int main() BEGIN
+        std::cout << "its braces from macros";
+    END
+})
+@cpp {
+    struct App { void main() { puts("a class's own"); } } app;
+    app.main();
+}

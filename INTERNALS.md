@@ -653,7 +653,7 @@ Functions only: `BuildError: 'f' can't be exported: parameter 1 has unsupported 
 
 ### 15.3 Signature extraction
 
-A depth-0 text scan per language (`build/c.rs`, `rust.rs`, `zig.rs`, `go.rs`). Integers → `Int`, floats → `F32`/`F64`, `bool`; `const char*` → `Str` (`null` allowed); `char*`, `std::string`, `String`, `[]const u8` and Go `string` results → `OwnedStr`; as parameters the last four and `&str` → non-null `Str` (`ConvertError: argument 1 ('s', std::string) of 'reversed': null is not a string`). Rich heads (structs, pointers, slices, callbacks): `cdecl::parse_rich_head` reads C's and C++'s, each file's `classify` the others' types; laid out as 16.8. C and C++ aren't preprocessed: a head with an `#if` in its parameter list can't be read, and the braces of `extern "C" { }` count for nothing.
+A depth-0 text scan per language (`build/c.rs`, `rust.rs`, `zig.rs`, `go.rs`). Integers → `Int`, floats → `F32`/`F64`, `bool`; `const char*` → `Str` (`null` allowed); `char*`, `std::string`, `String`, `[]const u8` and Go `string` results → `OwnedStr`; as parameters the last four and `&str` → non-null `Str` (`ConvertError: argument 1 ('s', std::string) of 'reversed': null is not a string`). Rich heads (structs, pointers, slices, callbacks): `cdecl::parse_rich_head` reads C's and C++'s, each file's `classify` the others' types; laid out as 16.8. C and C++ aren't preprocessed: a head with an `#if` in its parameter list can't be read; each part of an `#if` starts with the braces that are open at it, and what is open after it is what a part that changed them left; the braces of `extern "C" { }` count for nothing.
 
 ### 15.4 Library mode: generated sources and shims
 
@@ -661,7 +661,7 @@ Generated text holds no `.v2` path or line. Shim: `void __v2x_f(const v2_slot* v
 
 ### 15.5 Program mode (no `@export`)
 
-V2 wraps a body without `main` (C's and C++'s is known by its name, however its head is written: `names_main`); one that defines functions, except in Rust, whose `main` may hold them: `BuildError: @c block at main.v2:12 defines functions but no main — write main yourself to use helper functions`. Runs by 17.3.
+V2 wraps a body without `main` (C's and C++'s is known by its name, however its head is written, but not by `x.main(`, `x->main(` or `X::main(`: `names_main`); one that defines functions, except in Rust, whose `main` may hold them: `BuildError: @c block at main.v2:12 defines functions but no main — write main yourself to use helper functions`. Runs by 17.3.
 
 ### 15.6 The build cache
 
