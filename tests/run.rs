@@ -7696,6 +7696,17 @@ fn a_project_module_named_like_one_of_pythons_stays_the_projects() {
     let own = "print('loaded')\nWHOSE = 'mine'\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("main.v2", script), ("token.py", own), ("textwrap.py", own), ("linecache.py", own)], &["main.v2"]);
     assert_eq!((code, &*stdout), (Some(0), "name 'totl' is not defined\nloaded\nloaded\nloaded\nmine mine mine\nname 'totl' is not defined\n"), "{stderr}");
+    // Those that a block imported before the first error stand aside while V2 loads Python's.
+    let said = |import: &str| format!("func said() {{ try {{ @py {{ \"a\".uper() }} }} catch e {{ return e.message }} }}\n@py {{ {import} }}\nlet first = said()\n@py {{ import token, textwrap, traceback; print(token.WHOSE, textwrap.WHOSE, traceback.WHOSE) }}\nprint(first)\nprint(said() == first)\n");
+    let files = [("none.v2", &*said("pass")), ("all.v2", &said("import token, traceback")), ("token.py", own), ("textwrap.py", own), ("traceback.py", own)];
+    let mut told = Vec::new();
+    for script in ["none.v2", "all.v2"] {
+        let (code, stdout, stderr, _home) = run_with_files(&files, &[script]);
+        assert_eq!(code, Some(0), "{stderr}");
+        told.push(stdout);
+    }
+    assert_eq!(told[0], told[1]);
+    assert!(told[0].starts_with("loaded\nloaded\nloaded\nmine mine mine\n'str' object has no attribute 'uper'") && told[0].ends_with("\ntrue\n"), "{}", told[0]);
 }
 
 #[test]

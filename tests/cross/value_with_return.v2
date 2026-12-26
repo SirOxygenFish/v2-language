@@ -1,6 +1,6 @@
 // requires: py js lua
 // exit: 1
-// stderr: value_with_return.v2:63:5: ForeignError: SyntaxError: a Lua block of several statements gives its value with return: return t * 2
+// stderr: value_with_return.v2:72:5: ForeignError: SyntaxError: a Lua block of several statements gives its value with return: return t * 2
 // stderr: t * 2
 // stderr: ^
 // A block's value written with return, or in Lua without it (DOCS 4.5): the message says how it is written, at its line.
@@ -58,6 +58,15 @@ say(() => @lua {
 })
 say(() => @lua { local t = 1; return t })
 say(() => @lua(nums) { #nums })
+// A comment after the value stays out of what to write.
+say(() => @lua {
+    local t = 1
+    t + 1   -- the next one
+})
+say(() => @lua {
+    local ok, v = pcall(type, 1)
+    ok, "a -- b"   -- two -- values
+})
 @lua(nums) {
     local t = #nums
     t * 2

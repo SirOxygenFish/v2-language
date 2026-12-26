@@ -89,18 +89,30 @@ if __name__ == "__main__":
                 sys.path[:] = saved
         return sys.modules[name]
 
+    PYTHONS = {}  # what own_traceback loaded
+
     def own_traceback():
-        """Python's traceback, loaded for an error's text (14.3). Of what that loads, a name that a project file has too
-        (`token.py`) is forgotten again, as a block may import it later."""
-        module = sys.modules.get("traceback")
-        if module is None:
+        """Python's traceback, loaded for an error's text (14.3). The project's modules that have a name of Python's
+        (`token.py`) stand aside meanwhile, and of what is loaded, a name that a project file has too is forgotten again,
+        as a block may import it later."""
+        if "traceback" not in PYTHONS:
+            folders = [os.path.abspath(p) for p in sys.path if p not in ORIGINAL_PATH]
+
+            def projects(name):
+                file = getattr(sys.modules[name], "__file__", None) or ""
+                return os.path.dirname(file) in folders or os.path.dirname(os.path.dirname(file)) in folders
+
+            theirs = {name for name in list(sys.modules) if name in sys.stdlib_module_names and projects(name)}
+            aside = {name: sys.modules.pop(name) for name in list(sys.modules) if name.partition(".")[0] in theirs}
             before = set(sys.modules)
-            module = stdlib("traceback")
-            folders = [p for p in sys.path if p not in ORIGINAL_PATH]
-            for name in set(sys.modules) - before:
-                if any(os.path.exists(os.path.join(p, name + end)) for p in folders for end in (".py", "")):
-                    del sys.modules[name]
-        return module
+            try:
+                PYTHONS["traceback"] = stdlib("traceback")
+            finally:
+                for name in set(sys.modules) - before:
+                    if any(os.path.exists(os.path.join(p, name + end)) for p in folders for end in (".py", "")):
+                        del sys.modules[name]
+                sys.modules.update(aside)
+        return PYTHONS["traceback"]
 
     class BlockNames:
         """A block's module is named for its place in this run (12.1), so a `__v2_` name that isn't

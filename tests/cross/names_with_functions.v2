@@ -1,0 +1,29 @@
+// requires: py js
+// A name of a JavaScript block that hasn't loaded (INTERNALS 12.7): a value whose line has a function in it is no function,
+// and what a class makes stays in its language (DOCS 6.2, 7), so there is nothing to `@import` for it.
+@js stats {
+    const total = [1, 2].reduce((a, b) => a + b, 0);
+    const title = "a first class function";
+    const twice = async (x) => x * 2;
+    let next = n => n + 1;
+    class Box { }
+    @export { total, title, twice, next, Box }
+}
+@py shapes {
+    class Ring: pass
+    @export { Ring }
+}
+@py user {
+    def f(which):
+        if which == 0: return total
+        if which == 1: return title
+        if which == 2: return twice(2)
+        if which == 3: return next_one()
+        if which == 4: return Box()
+        return Ring()
+    @export { f }
+}
+import { f } from user
+for which in [0, 1, 2, 4, 5] {
+    try { f(which) } catch e { print(e.message.split(".")[0], "|", e.hint) }
+}

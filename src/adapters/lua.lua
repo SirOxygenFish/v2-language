@@ -1251,7 +1251,10 @@ local function compile(source, file, line, env)
       -- The value on the last line, as in the other languages: all it lacks is `return`.
       local before, last = source:match("^(.*[\n;])%s*([^%s;][^\n;]-)%s*;?%s*$")
       if last and load(before .. "return " .. last, "=", "t") then
-        if not load("return (" .. last .. ")", "=", "t") then last = "{" .. last .. "}" end   -- several values: V2 takes one
+        if not load("return (" .. last .. "\n)", "=", "t") then   -- several values: V2 takes one
+          while not load("return {" .. last .. "}", "=", "t") do last = (last:match("^(.*)%-%-") or ""):gsub("%s+$", "") end
+          last = "{" .. last .. "}"
+        end
         l, msg = line + select(2, before:gsub("\n", "")), "a Lua block of several statements gives its value with return"
         if #last <= 80 then msg = msg .. ": return " .. last end
       end

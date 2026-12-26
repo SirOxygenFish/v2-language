@@ -13,7 +13,9 @@ why(() => { for i in (n / 2)..n { print(i) } })
 why(() => range(n / 2))
 why(() => xs.insert(n / 2, 9))
 try { for i in 0..(n / 2) { print(i) } } catch e { print(e.type, e.message, "|", e.hint) }
-// Only a float comes from a division.
+// Only a float comes from a division, and one for `div` or a step is something else.
+why(() => div(7.5, 2))
+why(() => range(0, 1, 0.5))
 why(() => { for i in 0..null { print(i) } })
 why(() => xs[0:"2"])
 why(() => range("2"))

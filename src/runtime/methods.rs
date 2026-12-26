@@ -310,7 +310,10 @@ fn the_dict(v: &Value) -> &Dict {
 pub fn int_arg(v: &Value, func: &str, param: &str) -> Exec<i64> {
     match v {
         Value::Int(n) => Ok(*n),
-        other => Err(flow("TypeError", format!("{func}() argument '{param}' must be an int, got {}", other.type_name())).hint(whole(other))),
+        other => {
+            let hint = whole(other).filter(|_| func != "div" && param != "step");
+            Err(flow("TypeError", format!("{func}() argument '{param}' must be an int, got {}", other.type_name())).hint(hint))
+        }
     }
 }
 

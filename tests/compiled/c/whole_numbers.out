@@ -1,5 +1,0 @@
-ConvertError argument 1 ('n', int) of 'half': expected an int, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
-ConvertError argument 2 ('n', int) of 'mean': expected an int, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
-ConvertError argument 1 ('n', int) of 'abs': expected an int, got float | V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]
-ConvertError argument 1 ('n', int) of 'half': expected an int, got str | null
-1

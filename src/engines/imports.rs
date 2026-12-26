@@ -140,8 +140,11 @@ impl FileScope {
             None => format!("@{}", canonical_tag(&b.tag.text)),
         };
         let star = b.directives.exports.as_ref().is_some_and(|x| x.star.is_some() && !name.starts_with('_'));
+        let what = defines(b, name);
         let (add, way) = match user {
-            Some(u) if !compiled_tag(canonical_tag(&b.tag.text)) && defines(b, name) != Some(true) => {
+            // What another language makes of a class can't come here (11.7).
+            Some(u) if what == Some(Top::Class) && worker_of(u) != worker_of(b) => return None,
+            Some(u) if !compiled_tag(canonical_tag(&b.tag.text)) && matches!(what, None | Some(Top::Value)) => {
                 ("", format!("import it in V2 and pass it in, @{}({name}) {{ ... }}", super::units::tag_shown(u)))
             }
             _ => ("add ", format!("{import} {{ {name} }} from {from}{here}")),
@@ -423,9 +426,25 @@ fn not_exported_by_block<'a>(name: &str, text: &str, exported: impl IntoIterator
     }
 }
 
-/// Whether a script block's top level defines `name` (`def`, `class`; in JavaScript also `function` and
-/// `const`/`let`/`var`), read from its lines as written, and if as a function or a class.
-fn defines(b: &EngineBlock, name: &str) -> Option<bool> {
+/// The language whose worker runs a script block.
+fn worker_of(b: &EngineBlock) -> &str {
+    match canonical_tag(&b.tag.text) {
+        "ts" => "js",
+        tag => tag,
+    }
+}
+
+/// What a script block's top level defines a name as.
+#[derive(Clone, Copy, PartialEq)]
+enum Top {
+    Function,
+    Class,
+    Value,
+}
+
+/// What `name` is at a script block's top level, read from its lines as written: `def`, `class`, in JavaScript also
+/// `function` and `const`/`let`/`var`, which is a function when its value begins as one.
+fn defines(b: &EngineBlock, name: &str) -> Option<Top> {
     let forms: &[&str] = match canonical_tag(&b.tag.text) {
         "py" => &["def ", "async def ", "class "],
         tag if compiled_tag(tag) => &[],
@@ -434,10 +453,28 @@ fn defines(b: &EngineBlock, name: &str) -> Option<bool> {
     b.body.lines().find_map(|line| {
         forms.iter().find_map(|f| {
             let after = line.strip_prefix(f)?.trim_start_matches('*').trim_start().strip_prefix(name)?;
-            let variable = matches!(*f, "const " | "let " | "var ");
-            (after.starts_with(['(', ':', ' ', '=', '{', '<']) || after.is_empty()).then(|| !variable || ["=>", "function", "class"].iter().any(|k| after.contains(k)))
+            (after.starts_with(['(', ':', ' ', '=', '{', '<']) || after.is_empty()).then(|| match *f {
+                "class " => Top::Class,
+                "const " | "let " | "var " => value_of(after),
+                _ => Top::Function,
+            })
         })
     })
+}
+
+/// What ` = value` gives a variable: `function`, `x =>`, `(a, b) =>`, with or without `async`, begin a function.
+fn value_of(after: &str) -> Top {
+    let value = after.split_once('=').map_or("", |(_, v)| v.trim_start());
+    let value = value.strip_prefix("async ").unwrap_or(value).trim_start();
+    let word = value.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '$');
+    let rest = value.strip_prefix('(').map_or(word, |params| params.split_once(')').map_or("", |(_, rest)| rest)).trim_start();
+    match &value[..value.len() - word.len()] {
+        "function" => Top::Function,
+        "class" => Top::Class,
+        // (`: type =>` in TypeScript.)
+        _ if rest.starts_with("=>") || value.starts_with('(') && rest.starts_with(':') => Top::Function,
+        _ => Top::Value,
+    }
 }
 
 /// The tag of a block with `@export { * }`.

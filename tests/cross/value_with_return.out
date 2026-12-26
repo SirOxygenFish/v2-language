@@ -11,3 +11,5 @@ SyntaxError 54 22 '(' was never closed
 SyntaxError 57 5 unexpected symbol near '='
 1
 3
+SyntaxError 64 5 a Lua block of several statements gives its value with return: return t + 1   -- the next one
+SyntaxError 68 5 a Lua block of several statements gives its value with return: return {ok, "a -- b"}

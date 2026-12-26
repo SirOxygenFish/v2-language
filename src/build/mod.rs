@@ -727,6 +727,10 @@ impl Interp {
                 f.insert_str(0, "{link}");
             }
         }
+        // What `*` leaves out (15.2) is then used nowhere, which is no fault of the block's.
+        if lang == Lang::Rust && b.directives.exports.as_ref().is_some_and(|x| x.star.is_some()) {
+            flags.splice(0..0, ["-A".to_string(), "dead_code".to_string()]);
+        }
         let tail = if crates.is_empty() { compile_args(lang, library, &dir, &flags) } else { cargo_args(library, &dir, &flags) };
         let headers = if lang.c_family() { cache::local_headers(&b.body, &dir) } else { Vec::new() };
         let crate_keys: Vec<String> = crates.iter().map(|c| c.path.as_ref().map_or_else(|| c.line.clone(), |p| format!("{} # {}", c.line, cache::folder_hash(p)))).collect();

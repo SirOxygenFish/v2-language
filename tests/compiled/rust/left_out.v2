@@ -47,3 +47,15 @@ try { import { one } from c } catch e { why(e) }
 }
 import { nothing, checked, total, words } from d
 print(nothing(), checked(true), total([1, 2]), words(2))
+// What `*` leaves out isn't unused to a block that denies warnings.
+@rust strict {
+    #![deny(warnings)]
+    #[deprecated]
+    fn old(x: i64) -> i64 { x }
+    fn maybe(x: Option<i64>) -> i64 { x.unwrap_or(0) }
+    fn twice(x: i64) -> i64 { x * 2 }
+    @export { * }
+}
+import { twice } from strict
+print(twice(2))
+try { import { old } from strict } catch e { why(e) }

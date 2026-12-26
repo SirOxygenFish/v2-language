@@ -69,6 +69,11 @@ int v2_no_bound(int site, V bad) {
     return v2_raise(site);
 }
 
+int v2_no_int(V v, const char *f, const char *param) {
+    const char *hint = strcmp(f, "div") && strcmp(param, "step") ? v2_whole(v) : NULL;
+    return v2_fail_hint("TypeError", hint, "%s() argument '%s' must be an int, got %s", f, param, v2_type_name(v));
+}
+
 void v2_set_hint(const char *hint) {
     if (v2_err && !v2_err->hint && hint) v2_err->hint = v2_str_cstr(hint);
 }
