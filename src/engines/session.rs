@@ -1214,9 +1214,11 @@ impl Interp {
                 Ok(_) | Err(_) => {}
             }
         }
-        // Those whose output ended may go on for a moment, as in 8.6: the same one for all.
+        // Those whose output ended may go on for a moment, as in 8.6: the same one for all. (One cut off above may not be
+        // gone yet; it has its note.)
         let from = Instant::now();
-        cut.extend(closing.iter().filter(|&&s| self.sessions[s].let_end(GRACE.saturating_sub(from.elapsed()))));
+        let late: Vec<SessionId> = closing.iter().copied().filter(|s| !cut.contains(s) && self.sessions[*s].let_end(GRACE.saturating_sub(from.elapsed()))).collect();
+        cut.extend(late);
         // In the order the engines started.
         cut.sort_unstable();
         let notes = cut.into_iter().map(|s| still_running_note(&self.sessions[s].key, &self.sessions[s].engine.spec.language)).collect();
