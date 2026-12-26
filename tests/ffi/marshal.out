@@ -11,7 +11,7 @@ ConvertError: argument 1 ('dst', char*) of 'strcpy': got str — declare the par
 ConvertError: argument 1 ('dst', CHAR*) of 'strcat': got str — declare the parameter const char* to pass a string
 ConvertError: argument 1 ('dst', LPSTR) of 'strncpy': got str — declare the parameter const char* to pass a string
 ConvertError: argument 1 ('p', void*) of 'free': expected a native pointer or null, got int
-ConvertError: return value 18446744073709551615 of 'strtoull' does not fit in a V2 int: a result declared as a signed 64-bit integer has its bits
+ConvertError: return value 18446744073709551615 of 'strtoull' does not fit in a V2 int — declare the result as a signed 64-bit integer to get it as a negative number
 ConvertError: the string 'strchr' returned is not valid UTF-8 (at byte 0)
 ArityError: abs() takes 1 argument (0 given)
 ArityError: abs() takes 1 argument (2 given)

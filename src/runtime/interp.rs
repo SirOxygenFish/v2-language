@@ -2391,7 +2391,7 @@ impl Interp {
                 let (x, y) = (self.chars.byte_of(s, a), self.chars.byte_of(s, b));
                 Ok(Value::str(&s[x..y]))
             }
-            Value::Handle(h) if h.is_native() => crate::ffi::mem::get_bytes(h, lo, hi).or_else(type_error),
+            Value::Handle(h) if h.is_native() => crate::ffi::mem::get_items(h, lo, hi).or_else(|(kind, message)| fail(kind, message)),
             h @ Value::Handle(_) => type_error(format!("cannot slice a handle{}", ops::handle_hint(h, "h[1:3]", "h.slice(1, 3)", "{table.unpack(h, 2, 3)}"))),
             other => type_error(format!("cannot slice {}", other.type_name())),
         }

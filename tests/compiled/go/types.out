@@ -2,5 +2,5 @@
 hello, friend hello, stranger 7 null <func greet (go)>
 ConvertError: argument 1 ('x', int8) of 'neg8': 200 does not fit in int8 (-128..127)
 ConvertError: argument 1 ('name', string) of 'greet': null is not a string
-ConvertError: return value 18446744073709551615 of 'big' does not fit in a V2 int: a result declared as a signed 64-bit integer has its bits
+ConvertError: return value 18446744073709551615 of 'big' does not fit in a V2 int — declare the result as a signed 64-bit integer to get it as a negative number
 ConvertError: the returned string has a NUL byte at index 1

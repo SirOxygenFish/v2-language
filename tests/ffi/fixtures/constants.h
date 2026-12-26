@@ -14,6 +14,14 @@
 #undef GONE
 #define HUGE_BITS 0xFFFFFFFFFFFFFFFFu
 #define NOWHERE ((void *)0)
+#define LAST_PLACE ((void *)-1)
+typedef void (*destructor)(void *);
+#define TRANSIENT ((destructor)-1)
+#define WIDE TWICE(21)
+#define TEXT(x) #x
+#define JOINED TEXT(a) " " TEXT(b)
+#define OPEN TWICE(
+void *memchr(const void *s, int c, unsigned long n);
 #define PING PONG
 #define PONG PING
 enum color { RED = 1, GREEN, BLUE = GREEN << 2 };

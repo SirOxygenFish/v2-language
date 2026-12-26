@@ -86,8 +86,8 @@ pub fn parse_with_header(header: &str, body: &str) -> Result<(Vec<Sig>, Vec<Loca
     Ok((found, own, constants(b.tables, defines)))
 }
 
-/// The enumerators of `tables`, and those of `defines` (`header::constants` left one a line) that are
-/// numbers or a text, in the order of their names.
+/// The enumerators of `tables`, and those of `defines` (one a line, as `header::preprocess` leaves them) that
+/// are numbers, texts or pointers, in the order of their names.
 fn constants(tables: Tables, defines: &str) -> Constants {
     let mut found: BTreeMap<Rc<str>, Value> = tables.enumerators.iter().filter_map(|(name, n)| Some((name.clone(), Value::Int(i64::try_from(*n).ok()?)))).collect();
     let mut p = P::with_mode("", Mode::Header, tables);
@@ -426,8 +426,8 @@ fn typedef(name: &str) -> Option<Base> {
         "uint16_t" => int(2, false),
         "int32_t" => int(4, true),
         "uint32_t" => int(4, false),
-        "int64_t" | "ssize_t" | "intptr_t" | "ptrdiff_t" => int(8, true),
-        "uint64_t" | "size_t" | "uintptr_t" => int(8, false),
+        "int64_t" | "ssize_t" | "intptr_t" | "ptrdiff_t" | "intmax_t" => int(8, true),
+        "uint64_t" | "size_t" | "uintptr_t" | "uintmax_t" => int(8, false),
         _ => None,
     }
 }
@@ -1089,9 +1089,13 @@ impl<'a> P<'a> {
         }
     }
 
-    /// What the whole text is worth: one or more `"…"`, a number with a point or an exponent, or
-    /// an integer constant expression.
-    fn constant_value(&self) -> Option<Value> {
+    /// What the whole text is worth: one or more `"…"`, a number with a point or an exponent, a number made
+    /// a pointer (`((void*)-1)`), or an integer constant expression.
+    fn constant_value(&mut self) -> Option<Value> {
+        while self.kind_at(0) == Some(CT::Punct('(')) && group_after(&self.toks, 0, '(', ')') == Some(self.toks.len()) {
+            self.toks.pop();
+            self.toks.remove(0);
+        }
         if self.toks.iter().all(|t| t.kind == CT::Literal && self.src[t.lo..t.hi].starts_with('"')) {
             let text: String = self.toks.iter().map(|t| &self.src[t.lo + 1..t.hi - 1]).collect();
             return (!self.toks.is_empty() && !text.contains('\\')).then(|| Value::str(&text));
@@ -1105,8 +1109,26 @@ impl<'a> P<'a> {
                 return Some(Value::Float(x));
             }
         }
-        let n = Expr { p: self, at: 0, end: self.toks.len() }.whole()?;
-        i64::try_from(n).ok().map(Value::Int)
+        self.pos = 0;
+        let to = self.pointer_cast();
+        let n = Expr { p: self, at: if to.is_some() { self.pos } else { 0 }, end: self.toks.len() }.whole()?;
+        match to {
+            Some(_) if n == 0 => Some(Value::Null),
+            Some(ty) => Some(super::mem::native(n as usize, ty.spelling().into(), None)),
+            None => i64::try_from(n).ok().map(Value::Int),
+        }
+    }
+
+    /// The pointer type in parentheses at the cursor, which goes past it: a cast's.
+    fn pointer_cast(&mut self) -> Option<CTy> {
+        self.peek().filter(|k| *k == CT::Punct('('))?;
+        self.pos += 1;
+        let s = self.specs().ok()?;
+        let base = self.base_cty(&s);
+        let ty = self.declarator(base, s.is_const).ok()?.1;
+        self.peek().filter(|k| *k == CT::Punct(')') && matches!(ty, CTy::Ptr { .. }))?;
+        self.pos += 1;
+        Some(ty)
     }
 
     /// `__declspec(…)` / `__attribute__((…))`: skip a balanced parenthesized group.
@@ -2894,16 +2916,18 @@ mod tests {
         assert!(!s.params[1].char_buffer, "a char** points at pointers, not at text a str could fill");
     }
 
-    /// Values and types of C's integer constants (checked against gcc), and what is no constant.
+    /// Values and types of C's integer constants (checked against gcc), pointers, and what is no constant.
     #[test]
     fn constants_of_headers() {
-        let enums = "enum color { RED = 1, GREEN, BLUE = 1u << 31, LAST = BLUE - 1 }; typedef unsigned short word;";
+        let enums = "enum color { RED = 1, GREEN, BLUE = 1u << 31, LAST = BLUE - 1 }; typedef unsigned short word; typedef void (*done)(void*);";
         let of = |text: &str| {
             let (.., found) = parse_with_header(&format!("{enums}\n#define X {text}\n"), "").unwrap();
             found.iter().find(|(n, _)| &**n == "X").map(|(_, v)| match v {
                 Value::Int(n) => n.to_string(),
                 Value::Float(x) => format!("{x:?}"),
                 Value::Str(s) => format!("{:?}", &**s),
+                Value::Null => "null".into(),
+                Value::Handle(h) => format!("{} {:x}", h.type_name, h.id),
                 _ => unreachable!("{v:?}"),
             })
         };
@@ -2916,11 +2940,12 @@ mod tests {
             ("7 / 2 * 2 + 7 % 4", "9"), ("!0 + !5", "1"), ("1 == 1 && 2 > 3 || 4 != 4", "0"), ("-8 >> 1", "-4"), ("6 & 3 ^ 1", "3"),
             // Casts to C's integer types and to the header's.
             ("(int)3000000000U", "-1294967296"), ("(unsigned char)-1", "255"), ("((word)65537)", "1"), ("(uint8_t)300 + 1", "45"), ("(long)-1", "-1"), ("((unsigned int)1 << 31)", "2147483648"),
-            ("3.25", "3.25"), ("(-1.5e3)", "-1500.0"), ("2.5L", "2.5"), ("0.1f", "0.10000000149011612"), ("\"a\" \"b c\"", "\"ab c\""),
+            ("3.25", "3.25"), ("(-1.5e3)", "-1500.0"), ("2.5L", "2.5"), ("0.1f", "0.10000000149011612"), ("\"a\" \"b c\"", "\"ab c\""), ("(\"a\")", "\"a\""),
+            ("(void*)0", "null"), ("((void *)-1)", "void* ffffffffffffffff"), ("((done)-1)", "void (*)(void*) ffffffffffffffff"), ("(((const char*)(RED + 1)))", "const char* 2"),
         ] {
             assert_eq!(of(text).as_deref(), Some(want), "{text}");
         }
-        for text in ["18446744073709551615u", "(void*)0", "1 << 32", "1 / 0", "NONE", "1.0 + 2", "1e999", "RED GREEN", "\"a\\n\"", "sizeof(int)", "(struct s)1", "-"] {
+        for text in ["18446744073709551615u", "1 << 32", "(void*)x", "(void*)", "", "(word)", "(void)0", "(1", "(float)1", "1 / 0", "NONE", "1.0 + 2", "1e999", "RED GREEN", "\"a\\n\"", "sizeof(int)", "(struct s)1", "-"] {
             assert_eq!(of(text), None, "{text}");
         }
         // A body's own enumerators, by name.

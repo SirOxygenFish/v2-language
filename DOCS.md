@@ -2194,7 +2194,8 @@ print(c.div(17, 5))               // {"quot": 3, "rem": 2}
 ```
 
 - A dict passed for a struct must have exactly its fields: a missing or extra key is a
-  `ConvertError` that names it. Field types are the parameter types above, structs included.
+  `ConvertError` that names it. `{}` is a struct of zeros. Field types are the parameter types above,
+  structs included.
 - A `char name[32]` field is a `str` (at most 31 bytes); any other array field, `int xs[4]`, a
   list of exactly that many items.
 - `typedef` works as in C: `typedef struct { int x; int y; } point;`, then `point`. An enum is
@@ -2212,9 +2213,9 @@ pointer is `const`. One item makes an out-parameter, several an array; a dict pa
 to a struct is updated the same way, and so are lists and dicts passed for pointers inside them (a
 list of lists for `int**`). A struct or array held by value inside them (an item of a list for
 `point*`, a struct's field) becomes a new dict or list. A number that C leaves alone stays as it was
-(an `int` given for a `double` is still an `int`). `{}` for a pointer to a struct is a struct of zeros
-for C to fill, and has all its fields after the call. The C copy lives only during the call: a
-pointer into it that C returns or keeps is no good afterwards.
+(an `int` given for a `double` is still an `int`). `{}` for a pointer to a struct that C fills has all
+its fields after the call. The C copy lives only during the call: a pointer into it that C returns or
+keeps is no good afterwards.
 
 ```v2
 extern "c" as c {
@@ -2227,8 +2228,9 @@ print(c.strtol("42 apples", end, 10), end[0])    // 42  apples
 A pointer C gives you to a type V2 knows is a **typed pointer**: read and write a struct's fields
 with `p.field`, and items with `p[i]` (`p[0]` is what it points at). A struct can point at
 itself, so `n = n.next` walks a linked list. Reading a `char*` this way, through a field, an item
-or a callback's argument, gives a `str` (or `null`). `p[a:b]` on a `void*`, `char*` or
-`unsigned char*` gives `bytes`, both places counted from `p`: `p[0:n].decode()` is a text of `n` bytes.
+or a callback's argument, gives a `str` (or `null`). `p[a:b]` is a list of the items from `p[a]` to
+before `p[b]`; on a `void*`, `char*` or `unsigned char*` it is `bytes`: `p[0:n].decode()` is a text of
+`n` bytes.
 
 ```v2
 extern "c" as c {
@@ -2289,7 +2291,8 @@ extern "sqlite3" as sq {
 let db = [null]
 let row = [null]
 sq.sqlite3_open(":memory:", db)
-sq.sqlite3_prepare_v2(db[0], "select 'six times seven', 6 * 7", -1, row, null)
+sq.sqlite3_prepare_v2(db[0], "select ?1, 6 * 7", -1, row, null)
+sq.sqlite3_bind_text(row[0], 1, "six times seven", -1, sq.SQLITE_TRANSIENT)   // SQLite keeps a copy
 while sq.sqlite3_step(row[0]) == sq.SQLITE_ROW {
     print(sq.sqlite3_column_text(row[0], 0), sq.sqlite3_column_int(row[0], 1))   // six times seven 42
 }
@@ -2306,8 +2309,8 @@ sq.sqlite3_close(db[0])
 - Every function the headers declare that the library has is bound; one it doesn't have is left
   out. Structs and typedefs come too. A declaration V2 can't read (a macro that only C can
   expand, a union) is skipped; write it out in the body if you need it, where it wins.
-- Constants are there with the values C gives them: the names in enums, and each `#define` that is a
-  number or a text. One with parameters, or with anything else in it, is not.
+- Constants are there with the values C gives them: the names in enums, and each `#define` without
+  parameters that is a number, a text or a pointer (`((void*)-1)`).
 - Without a C compiler, the `extern` raises `LibraryError`, which says so.
 
 ### Errors

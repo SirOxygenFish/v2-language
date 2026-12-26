@@ -1,5 +1,5 @@
 // Memory in and out (DOCS 12.1, 12.2): bytes and texts for a pointer that C only reads, p[a:b] for
-// what a pointer points at, {} for a struct that C fills, and only what C changed copied back.
+// what a pointer points at, {} for a struct of zeros, and only what C changed copied back.
 extern "c" as c {
     void* malloc(size_t n);
     void free(void* p);
@@ -40,7 +40,12 @@ show(() => p[:])
 show(() => p[-2:1])
 show(() => p[0:-1])
 show(() => p[0.5:1])
-show(() => c.calloc(1, 16)[0:1])
+// Other items: a list of what p[i] gives.
+let two = c.calloc(2, 16)
+two[1] = {x: 1.5, y: 2}
+two.y = 3
+print(two[0:2], two[1:2], two[1:1])
+c.free(two)
 let file = opaque.tmpfile()
 show(() => file[0:1])
 opaque.fclose(file)
@@ -53,9 +58,10 @@ show(() => c.memset(b"bytes", 0, 1))
 show(() => c.strcpy(b"bytes", "x"))
 show(() => c.memcpy(p, 5, 1))
 show(() => c.memcpy(p, "a\0b", 1))
+show(() => c.memcpy(p, [1, 2], 2))
 c.free(p)
 
-// {}: a struct of zeros that C fills. Of a list or a dict C changes only what it writes.
+// {}: a struct of zeros, for C to fill too. Of a list or a dict C changes only what it writes.
 extern "c" as s {
     struct pair { double x; double y; };
     struct inner { int n; const char* name; int* at; };
@@ -79,7 +85,7 @@ print(half)
 let zeros = {}
 s.memset(zeros, 0, 0)
 print(zeros)
-show(() => s.memcmp({}, {}, 16))
+print(s.memcmp({}, {x: 0, y: 0}, 16))
 show(() => s.memcpy({y: 1}, {x: 1, y: 2}, 16))
 let xs = [90, 85, 1.5]
 d.memset(xs, 0, 0)
@@ -89,3 +95,28 @@ print(xs)
 let fs = [0.1, 1, 0.1]
 f.memset(fs, 0, 4)
 print(fs)
+// {} in a list, inside a struct, by value and in memory; bytes that C would keep.
+extern "c" as more {
+    struct div_t { int quot; int rem; };
+    struct pair { struct div_t a; struct div_t b; };
+    void* memcpy(struct div_t* to, const struct pair* from, size_t n);
+    struct pair* realloc(struct pair* p, size_t n);
+    void free(void* p);
+}
+let ds = [{}, {quot: 5, rem: 6}, {}]
+more.memcpy(ds, {a: {}, b: {quot: 1, rem: 2}}, 16)
+print(ds)
+let held = more.realloc(null, 16)
+held[0] = {a: {quot: 7, rem: 8}, b: {}}
+held.a = {}
+print(held[0:1])
+more.free(held)
+extern "c" as keeps {
+    struct texts { const unsigned char* data; const char* name; };
+    struct texts* calloc(size_t n, size_t size);
+    void free(struct texts* p);
+}
+let kept = keeps.calloc(1, 16)
+show(() => { kept.data = b"x" })
+show(() => { kept.name = "x" })
+keeps.free(kept)

@@ -1,16 +1,16 @@
 //! `#include` in an `extern` body (INTERNALS 16.11): the headers read through the C preprocessor
 //! of the `c` engine (15.7), kept in the build cache until a file they read changes.
 
-use std::collections::HashMap;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::cdecl::{tokenize, CT};
 use crate::build::cache;
 
 /// What the preprocessor printed for `lines` (the body's `#include` and `#define` lines), run in
 /// `dir` (the `.v2` file's folder), so `"local.h"` is found there whatever the current folder,
-/// with the user's `flags` for C, then the headers' `constants`; or why it couldn't, and what to do.
+/// with the user's `flags` for C, then a line `#define NAME VALUE` for each constant of the headers, other
+/// macros in it written out; or why it couldn't, and what to do.
 pub(crate) fn preprocess(compiler: &[OsString], flags: &[String], lines: &[std::rc::Rc<str>], dir: &Path) -> Result<String, (String, Option<String>)> {
     let mut argv: Vec<OsString> = compiler.to_vec();
     argv.extend(["-E", "-dD", "-I"].map(OsString::from));
@@ -18,7 +18,7 @@ pub(crate) fn preprocess(compiler: &[OsString], flags: &[String], lines: &[std::
     argv.extend(flags.iter().map(OsString::from));
     // (After the flags: a library among them is no C text, and clang warns that nothing links it.)
     argv.extend(["-w", "-x", "c", "-"].map(OsString::from));
-    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let mut input: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let mut key = Vec::new();
     for a in &argv {
         key.extend_from_slice(a.as_encoded_bytes());
@@ -31,9 +31,13 @@ pub(crate) fn preprocess(compiler: &[OsString], flags: &[String], lines: &[std::
     }
     // Diagnostics in English, whatever the user's locale (15.7).
     let env = [(OsString::from("LC_ALL"), OsString::from("C"))];
-    let done = crate::engines::process::run_captured_as(&argv, None, Some(dir), &env, None, Some(input.into_bytes())).map_err(|e| (e.message, None))?;
-    crate::engines::process::stop_if_interrupted();
-    let out = constants(&String::from_utf8_lossy(&done.stdout));
+    let run = |argv: &[OsString], input: String| {
+        let done = crate::engines::process::run_captured_as(argv, None, Some(dir), &env, None, Some(input.into_bytes())).map_err(|e| (e.message, None));
+        crate::engines::process::stop_if_interrupted();
+        done
+    };
+    let done = run(&argv, input.clone())?;
+    let text = String::from_utf8_lossy(&done.stdout);
     if !done.status.success() {
         let err = String::from_utf8_lossy(&done.stderr);
         // `<stdin>:1:10: fatal error: sqlite3.h: No such file or directory`: its message.
@@ -44,33 +48,34 @@ pub(crate) fn preprocess(compiler: &[OsString], flags: &[String], lines: &[std::
             .then(|| "install the library's development files (on Debian and Ubuntu its -dev package, as in libsqlite3-dev), or write the declarations in the body; for headers in a folder of their own: flags = [\"-I/usr/include/cairo\"] under [lang.c] in v2.toml".to_string());
         return Err((format!("cannot read the headers: {why}"), hint));
     }
+    // Once more, with a line `"NAME" NAME` for each constant, which the preprocessor writes out (`-P`: on that line).
+    let (mut out, names) = constants(&text);
+    names.iter().for_each(|n| input.push_str(&format!("\"{n}\" {n}\n")));
+    argv[compiler.len() + 1] = "-P".into();
+    for line in String::from_utf8_lossy(&run(&argv, input)?.stdout).lines() {
+        if let Some((name, value)) = line.strip_prefix('"').and_then(|l| l.split_once("\" ")).filter(|(n, _)| names.contains(n)) {
+            out.push_str(&format!("#define {name} {value}\n"));
+        }
+    }
     if let Some(entry) = entry {
         store(&entry, &out, dir);
     }
     Ok(out)
 }
 
-/// The preprocessor's output without its `#define` and `#undef` lines, and after it a line `#define NAME
-/// TEXT` for each macro that may be a constant, other macros in it written out: C's own names
-/// (`__…`) and the compiler's go, as do those with parameters and those that need a function.
-fn constants(text: &str) -> String {
+/// The preprocessor's output without its `#define` and `#undef` lines, and the names that the headers give a value
+/// there: not C's own (`__…`) and the compiler's, those with parameters, nor one that would take in the next line (`f(`).
+fn constants(text: &str) -> (String, BTreeSet<&str>) {
     let mut out = String::with_capacity(text.len());
-    let mut macros: HashMap<&str, &str> = HashMap::new();
-    let (mut names, mut own) = (Vec::new(), false);
+    let (mut names, mut own) = (BTreeSet::new(), false);
     for line in text.lines() {
         if let Some(def) = line.strip_prefix("#define ") {
-            let (name, value) = def.split_at(def.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(def.len()));
-            if value.starts_with(' ') {
-                macros.insert(name, value.trim());
-                if own && !name.starts_with("__") {
-                    names.push(name);
-                }
-            } else {
-                macros.remove(name);
+            let (name, value) = def.split_once(' ').unwrap_or((def, ""));
+            let whole = !value.is_empty() && value.matches('(').count() == value.matches(')').count();
+            if own && whole && !name.starts_with("__") && !name.contains('(') {
+                names.insert(name);
             }
-        } else if let Some(name) = line.strip_prefix("#undef ") {
-            macros.remove(name.trim());
-        } else {
+        } else if !line.starts_with("#undef ") {
             if let Some((_, file)) = line.split_once(" \"").filter(|_| line.starts_with("# ")) {
                 own = !file.starts_with('<') || file.starts_with("<stdin>");
             }
@@ -78,43 +83,7 @@ fn constants(text: &str) -> String {
             out.push('\n');
         }
     }
-    names.sort_unstable();
-    names.dedup();
-    for name in names {
-        let mut value = String::new();
-        if macros.get(name).is_some_and(|text| written_out(text, &macros, 0, &mut value).is_some()) {
-            out.push_str(&format!("#define {name} {value}\n"));
-        }
-    }
-    out
-}
-
-/// `text` with the macros in it written out, at the end of `out`; `None` when it can't be a constant.
-fn written_out(text: &str, macros: &HashMap<&str, &str>, depth: u32, out: &mut String) -> Option<()> {
-    if depth == 32 || out.len() > 4096 {
-        return None; // `#define A B` and `#define B A`
-    }
-    let toks = tokenize(text);
-    let mut from = 0;
-    for (i, t) in toks.iter().enumerate() {
-        out.push_str(&text[from..t.lo]);
-        from = t.hi;
-        match t.kind {
-            CT::Ident(w) => match macros.get(w).filter(|m| **m != w) {
-                Some(m) => {
-                    out.push(' ');
-                    written_out(m, macros, depth + 1, out)?;
-                    out.push(' ');
-                }
-                None if toks.get(i + 1).is_some_and(|n| n.kind == CT::Punct('(')) => return None,
-                None => out.push_str(w),
-            },
-            CT::Int | CT::Literal => out.push_str(&text[t.lo..t.hi]),
-            CT::Punct(c) if "()*/%+-<>=!&^|?:~.".contains(c) => out.push(c),
-            _ => return None,
-        }
-    }
-    Some(())
+    (out, names)
 }
 
 /// The files the preprocessor read, from its line markers (`# 1 "/usr/include/sqlite3.h"`; a
@@ -143,11 +112,11 @@ fn stamp(path: &Path) -> Option<String> {
     Some(format!("{} {}", m.len(), t.as_nanos()))
 }
 
-/// A cache entry: `v2-header 1`, then `<size> <mtime> <path>` per file read, `--`, then the text.
+/// A cache entry: `v2-header 2`, then `<size> <mtime> <path>` per file read, `--`, then the text.
 /// `None` when it is missing or a file it read has changed.
 fn cached(entry: &Path, dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(entry).ok()?;
-    let rest = text.strip_prefix("v2-header 1\n")?;
+    let rest = text.strip_prefix("v2-header 2\n")?;
     let (stamps, body) = rest.split_once("--\n")?;
     for line in stamps.lines() {
         let mut parts = line.splitn(3, ' ');
@@ -165,7 +134,7 @@ fn store(entry: &Path, text: &str, dir: &Path) {
     if std::fs::create_dir_all(folder).is_err() {
         return;
     }
-    let mut out = String::from("v2-header 1\n");
+    let mut out = String::from("v2-header 2\n");
     for file in read_files(text, dir) {
         let Some(s) = stamp(Path::new(&file)) else { return };
         out.push_str(&format!("{s} {file}\n"));
@@ -180,16 +149,13 @@ fn store(entry: &Path, text: &str, dir: &Path) {
 
 #[cfg(test)]
 mod tests {
-    /// Macros in a macro are written out as C does, not by their values.
     #[test]
-    fn constants_are_written_out_after_the_text() {
-        let text = "# 0 \"<built-in>\"\n#define linux 1\n#define __INT_MAX__ 0x7f\n# 1 \"/usr/include/a.h\" 1\n#define ONE 1 + 2\n#define SIX ONE * 2\n#define MAX __INT_MAX__\nint f(void);\n\
-            #define GONE 5\n#undef GONE\n#define AGAIN 1\n#undef AGAIN\n#define AGAIN 2\n#define EMPTY\n#define CALL(x) x\n#define USES CALL(1)\n#define __hidden 3\n#define LOOP POOL\n#define POOL LOOP\n\
-            #define SELF SELF\n#define CODE do { } while (0)\n#define TEXT \"a # b\"\n# 1 \"<stdin>\" 2\n#define MINE 7\n";
-        assert_eq!(
-            super::constants(text),
-            "# 0 \"<built-in>\"\n# 1 \"/usr/include/a.h\" 1\nint f(void);\n# 1 \"<stdin>\" 2\n#define AGAIN 2\n#define MAX  0x7f \n#define MINE 7\n#define ONE 1 + 2\n#define SELF SELF\n#define SIX  1 + 2  * 2\n#define TEXT \"a # b\"\n"
-        );
+    fn the_names_that_headers_give_a_value() {
+        let text = "# 0 \"<built-in>\"\n#define linux 1\n# 1 \"<command-line>\"\n#define FLAG 1\n# 1 \"/usr/include/a.h\" 1\n#define ONE 1 + 2\n#define SIX (ONE * 2)\nint f(void);\n#undef ONE\n\
+            #define EMPTY\n#define CALL(x) x\n#define TWO(x, y) x\n#define USES CALL(1)\n#define OPEN CALL(\n#define __hidden 3\n#define _IOFBF 0\n#define ONE 1\n# 1 \"<stdin>\" 2\n#define MINE 7\n";
+        let (rest, names) = super::constants(text);
+        assert_eq!(rest, "# 0 \"<built-in>\"\n# 1 \"<command-line>\"\n# 1 \"/usr/include/a.h\" 1\nint f(void);\n# 1 \"<stdin>\" 2\n");
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["MINE", "ONE", "SIX", "USES", "_IOFBF"]);
     }
 
     #[test]

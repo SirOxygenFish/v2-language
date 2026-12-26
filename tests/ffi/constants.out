@@ -4,14 +4,17 @@
 6 4294967295 2147483648 244 255
 1.2 -0.25 120
 1 2 8 1
+9223372036854775807 4294967295 42 a b
+null <native void* 0xffffffffffffffff> <native void (*)(void*) 0xffffffffffffffff>
+true true true
 TWICE false
 LOOP false
 GONE false
 __GNUC__ false
 linux false
 HUGE_BITS false
-NOWHERE false
 PING false
+OPEN false
 func 65 5
 0 10 11 11
 ["abs", "FAST", "OFF", "SLOW"]

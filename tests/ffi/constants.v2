@@ -1,6 +1,6 @@
 // requires: c
 // DOCS 12.5: under the extern's name stand the headers' constants too: enum names, and the #defines
-// that are numbers or texts, with the values C has for them (64-bit Linux).
+// that are numbers, texts or pointers, with the values C has for them (64-bit Linux).
 extern "c" as c {
     #include <errno.h>
     #include <fcntl.h>
@@ -8,6 +8,7 @@ extern "c" as c {
     #include <math.h>
     #include <stdint.h>
     #include <stdio.h>
+    #include <sys/mman.h>
     #include "fixtures/constants.h"
 }
 print(c.ENOENT, c.O_CREAT, c.SEEK_END, c.EOF)
@@ -17,9 +18,13 @@ print(c.M_PI)
 print(c.SIX, c.ALL_BITS, c.TOP_BIT, c.MASK, c.WRAPPED)
 print(c.VERSION, c.RATIO, c.LETTER)
 print(c.RED, c.GREEN, c.BLUE, c.FIRST_COLOR)
+print(c.INT64_MAX, c.UINT32_MAX, c.WIDE, c.JOINED)
+// Pointers: null, and what C libraries take or give in place of one.
+print(c.NOWHERE, c.LAST_PLACE, c.TRANSIENT)
+print(c.mmap(null, 0, 0, 0, -1, 0) == c.MAP_FAILED, c.LAST_PLACE == c.MAP_FAILED, c.memchr("a", 98, 1) == c.NOWHERE)
 // No constants: a macro with parameters, one that is no value, one taken back, the compiler's own, and
 // what doesn't fit in an int.
-for name in ["TWICE", "LOOP", "GONE", "__GNUC__", "linux", "HUGE_BITS", "NOWHERE", "PING"] { print(name, name in c) }
+for name in ["TWICE", "LOOP", "GONE", "__GNUC__", "linux", "HUGE_BITS", "PING", "OPEN"] { print(name, name in c) }
 // A function wins over a macro of its name; one declared as (name)(…) is read too.
 print(type(c.toupper), c.toupper(97), c.labs(-5))
 

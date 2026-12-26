@@ -339,6 +339,11 @@ pub(crate) fn write(p: *mut u8, ty: &CTy, v: &Value, keep: Option<&mut Keep>) ->
 fn write_struct(p: *mut u8, def: &StructDef, v: &Value, keep: Option<&mut Keep>) -> Result<(), String> {
     let Value::Dict(d) = v else { return Err(format!("expected a dict for {}, got {}", def.name, v.type_name())) };
     let entries: Vec<(Rc<str>, Value)> = d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    if entries.is_empty() {
+        // SAFETY: the struct `p` points at.
+        unsafe { std::ptr::write_bytes(p, 0, def.size) };
+        return Ok(());
+    }
     if let Some(f) = def.fields.iter().find(|f| !entries.iter().any(|(k, _)| *k == f.name)) {
         return Err(format!("the dict has no '{}', a field of {}", f.name, def.name));
     }
@@ -370,7 +375,7 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
         Value::Str(_) | Value::Bytes(_) if ty.is_text_pointer() || ty.reads_bytes() => match (v, keep) {
             (Value::Str(s), Some(k)) => c_string(s, &mut k.strings).map(|p| p as usize),
             (Value::Bytes(b), Some(k)) => Ok(c_bytes(b, &mut k.strings) as usize),
-            _ => Err(format!("V2 can't store a {} through a pointer: its copy would outlive the call; store a native pointer", v.type_name())),
+            _ => Err(format!("V2 can't store {} through a pointer: its copy would outlive the call; store a native pointer", if let Value::Str(_) = v { "a str" } else { "bytes" })),
         },
         Value::List(l) if knowable(to) => {
             let Some(keep) = keep else { return Err("V2 can't store a list through a pointer: its copy would outlive the call".into()) };
@@ -384,9 +389,8 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
         }
         Value::Dict(d) if matches!(to, CTy::Struct(_)) => {
             let Some(keep) = keep else { return Err("V2 can't store a dict through a pointer: its copy would outlive the call".into()) };
-            // `{}`: a struct of zeros, for C to fill.
-            let empty = d.borrow().is_empty() && !konst;
-            keep.copy_in(v, to, 1, !konst && !empty, |p, keep| if empty { Ok(()) } else { write(p, to, v, Some(keep)) })
+            // (`{}` has every field after the call, not only what C changed.)
+            keep.copy_in(v, to, 1, !konst && !d.borrow().is_empty(), |p, keep| write(p, to, v, Some(keep)))
         }
         Value::Str(_) | Value::Bytes(_) if not_const(v, to).is_some() => Err(not_const(v, to).expect("just asked")),
         other => {
@@ -402,13 +406,19 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
                 what.push("a function");
             }
             let last = what.pop().expect("two at least");
-            let unknown = match (to, other) {
-                (CTy::Opaque(_) | CTy::Later(_), Value::Dict(_) | Value::List(_)) => format!(" (V2 can't tell what is in {})", to.spelling()),
-                _ => String::new(),
-            };
-            Err(format!("expected {} or {last}, got {}{unknown}", what.join(", "), other.type_name()))
+            Err(format!("expected {} or {last}, got {}", what.join(", "), given(other, to)))
         }
     }
+}
+
+/// What `v` is, for a pointer to `to` that doesn't take it; for a list or a dict also why not.
+pub(crate) fn given(v: &Value, to: &CTy) -> String {
+    let why = match (to, v) {
+        (CTy::Opaque(_) | CTy::Later(_), Value::Dict(_) | Value::List(_)) => format!(" (V2 can't tell what is in {})", to.spelling()),
+        (CTy::Void, Value::List(_)) => " — declare the parameter as a pointer to what the items are, as in unsigned char*".into(),
+        _ => String::new(),
+    };
+    v.type_name().to_string() + &why
 }
 
 /// After the call (16.8): what C changed, from the copy at `at`, back into its list or dict. `done`: the
@@ -494,13 +504,15 @@ fn item(h: &HandleRef, to: &CTy, k: &Value) -> Result<(usize, i64), (&'static st
     Ok(((h.id as i64).wrapping_add(offset) as usize, i))
 }
 
-/// `p[a:b]` on a pointer to bytes or to `void`: the bytes from `a` to before `b`, unchecked as `p[i]` is.
-pub(crate) fn get_bytes(h: &HandleRef, a: Option<i64>, b: Option<i64>) -> Result<Value, String> {
-    if !matches!(h.pointee.as_deref().map(CTy::get), Some(CTy::Void | CTy::Int { size: 1, .. })) {
-        return Err(format!("cannot slice {}: only a pointer to bytes (void*, char*, unsigned char*)", h.type_name));
-    }
+/// `p[a:b]`: the items from `p[a]` to before `p[b]`, unchecked as `p[i]` is; `bytes` for a pointer to bytes or to `void`,
+/// else a list.
+pub(crate) fn get_items(h: &HandleRef, a: Option<i64>, b: Option<i64>) -> Result<Value, (&'static str, String)> {
+    let Some(to) = h.pointee.as_deref().map(CTy::get) else { return Err(("TypeError", format!("cannot slice {}: V2 can't tell what it points at", h.type_name))) };
     let a = a.unwrap_or(0);
-    let Some(b) = b.filter(|b| a >= 0 && *b >= 0) else { return Err("a pointer has no end to count from: give both places from its start, as in p[0:n]".into()) };
+    let Some(b) = b.filter(|b| a >= 0 && *b >= 0) else { return Err(("TypeError", "a pointer has no end to count from: give both places from its start, as in p[0:n]".into())) };
+    if !matches!(to, CTy::Void | CTy::Int { size: 1, .. }) {
+        return (a..b).map(|i| get_item(h, to, &Value::Int(i))).collect::<Result<_, _>>().map(Value::list);
+    }
     // SAFETY: the script says how much there is (extern is trusted, 16.8).
     let bytes = if b > a { unsafe { std::slice::from_raw_parts((h.id as usize).wrapping_add(a as usize) as *const u8, (b - a) as usize) } } else { &[] };
     Ok(Value::Bytes(bytes.into()))

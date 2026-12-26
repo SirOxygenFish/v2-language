@@ -359,7 +359,7 @@ fn convert(p: &Param, v: &Value, strings: &mut Vec<Vec<u8>>) -> Result<Slot, Str
             Value::Bytes(b) if p.c.reads_bytes() => Ok(Slot::Ptr(c_bytes(b, strings))),
             other => {
                 let to = if let CTy::Ptr { to, .. } = &p.c { to.get() } else { &p.c };
-                Err(not_const(other, to).unwrap_or_else(|| format!("expected a native pointer or null, got {}", other.type_name())))
+                Err(not_const(other, to).unwrap_or_else(|| format!("expected a native pointer or null, got {}", super::mem::given(other, to))))
             }
         },
         CType::Void => unreachable!("cdecl never gives a void parameter"),
@@ -401,7 +401,7 @@ fn variadic_arg(v: &Value, keep: &mut Keep) -> Result<(Slot, Type), String> {
         Value::Str(s) => (Slot::Ptr(c_string(s, &mut keep.strings)?), Type::pointer()),
         Value::Null => (Slot::Ptr(std::ptr::null()), Type::pointer()),
         Value::Handle(h) if h.is_native() => (Slot::Ptr(h.id as usize as *const c_void), Type::pointer()),
-        other => return Err(format!("expected an int, a float, a bool, a str, null or a native pointer, got {} — declare the function in the body with this parameter written out", other.type_name())),
+        other => return Err(format!("expected an int, a float, a bool, a str, null or a native pointer, got {} — declare the function in an extern of its own with this parameter written out", other.type_name())),
     })
 }
 
@@ -826,7 +826,7 @@ fn int_result(raw: u64, size: u8, signed: bool, name: &str) -> Exec<Value> {
         (_, true) => raw as i64,
         (_, false) => match i64::try_from(raw) {
             Ok(n) => n,
-            Err(_) => return fail("ConvertError", format!("return value {raw} of '{name}' does not fit in a V2 int: a result declared as a signed 64-bit integer has its bits")),
+            Err(_) => return fail("ConvertError", format!("return value {raw} of '{name}' does not fit in a V2 int — declare the result as a signed 64-bit integer to get it as a negative number")),
         },
     }))
 }
@@ -873,7 +873,7 @@ mod tests {
         assert!(matches!(int_result(0x1234_8000, 2, true, "f"), Ok(Value::Int(-32768))));
         assert!(matches!(int_result(u64::MAX, 8, true, "f"), Ok(Value::Int(-1))));
         let Err(crate::runtime::error::Flow::Error(e)) = int_result(u64::MAX, 8, false, "f") else { panic!() };
-        assert_eq!(&*e.message, "return value 18446744073709551615 of 'f' does not fit in a V2 int: a result declared as a signed 64-bit integer has its bits");
+        assert_eq!(&*e.message, "return value 18446744073709551615 of 'f' does not fit in a V2 int — declare the result as a signed 64-bit integer to get it as a negative number");
     }
 
     #[test]

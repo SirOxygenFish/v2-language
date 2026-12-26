@@ -705,7 +705,7 @@ Modes: a definition head, an `extern` body, a header. Calling conventions and at
 
 ### 16.6 Return conversion and native pointers
 
-`ConvertError: return value 18446744073709551615 of 'f' does not fit in a V2 int: a result declared as a signed 64-bit integer has its bits`; `ConvertError: the string 'f' returned is not valid UTF-8 (at byte 0)`. `Str` is never freed, `OwnedStr` freed by `__v2_free`, unless it stands in a loaded library (`dladdr`: a literal, a static buffer); NULL → `null`. A native pointer is a handle in `handles::NATIVE`, shown `<native sqlite3* 0x000001d2c3e4f5a0>`, equal by address, never freed; operations raise `TypeError: native pointers support no operations — pass them to extern functions`.
+`ConvertError: return value 18446744073709551615 of 'f' does not fit in a V2 int — declare the result as a signed 64-bit integer to get it as a negative number`; `ConvertError: the string 'f' returned is not valid UTF-8 (at byte 0)`. `Str` is never freed, `OwnedStr` freed by `__v2_free`, unless it stands in a loaded library (`dladdr`: a literal, a static buffer); NULL → `null`. A native pointer is a handle in `handles::NATIVE`, shown `<native sqlite3* 0x000001d2c3e4f5a0>`, equal by address, never freed; operations raise `TypeError: native pointers support no operations — pass them to extern functions`.
 
 ### 16.7 The call path (`ffi/call.rs`)
 
@@ -713,7 +713,7 @@ The `Cif` is built once, a variadic function's at each call; compiled shims skip
 
 ### 16.8 Structs, lists for pointers, typed pointers (`ffi/mem.rs`)
 
-C layouts (`StructDef::new`); `call::call_rich` holds a `mem::Keep`. A struct is a dict with exactly its fields; a pointer takes a list or dict, copied back unless `const`, over the items that a list still has then (a callback may have changed it). A number or `bool` whose bytes C left alone isn't (`Made::untouched`): V2's value stays, or what a callback or another copy of the same list gave it. `{}` for a pointer that isn't `const` is zeros. 10.5's limits hold for them (`Keep::copy_in`). Outside a call: `V2 can't store a str through a pointer: its copy would outlive the call; store a native pointer`. Typed pointers: `p.f` and `p[i]` read and write memory, unchecked; `p[a:b]` copies bytes (`get_bytes`; also of a `void*`): `TypeError: a pointer has no end to count from: give both places from its start, as in p[0:n]`. A returned pointer (`call::pointer_result`): `null`, a typed pointer, the V2 function of a callback (16.9), else a native pointer.
+C layouts (`StructDef::new`); `call::call_rich` holds a `mem::Keep`. A struct is a dict with exactly its fields, or `{}`: zeros (`write_struct`); a pointer takes a list or dict, copied back unless `const`, over the items that a list still has then (a callback may have changed it). A number or `bool` whose bytes C left alone isn't (`Made::untouched`): V2's value stays, or what a callback or another copy of the same list gave it. `{}` gets every field. 10.5's limits hold for them (`Keep::copy_in`). Outside a call: `V2 can't store a str through a pointer: its copy would outlive the call; store a native pointer`. Typed pointers: `p.f` and `p[i]` read and write memory, unchecked; `p[a:b]` is a list of what `p[i]` gives, `bytes` for one-byte items and a `void*` (`get_items`): `TypeError: a pointer has no end to count from: give both places from its start, as in p[0:n]`. A returned pointer (`call::pointer_result`): `null`, a typed pointer, the V2 function of a callback (16.9), else a native pointer.
 
 ### 16.9 Callbacks (`ffi/callback.rs`)
 
@@ -721,11 +721,11 @@ One leaked closure per function and signature (`MADE`). Its signature can't have
 
 ### 16.10 Variadic functions
 
-`ArityError: printf() takes at least 1 argument (0 given)`. Extras convert by V2 type; else `ConvertError: argument 2 (...) of 'printf': expected an int, a float, a bool, a str, null or a native pointer, got list — declare the function in the body with this parameter written out`.
+`ArityError: printf() takes at least 1 argument (0 given)`. Extras convert by V2 type; else `ConvertError: argument 2 (...) of 'printf': expected an int, a float, a bool, a str, null or a native pointer, got list — declare the function in an extern of its own with this parameter written out`.
 
 ### 16.11 Headers (`ffi/header.rs`)
 
-`SyntaxError: an extern with #include needs a name for the header's functions`. `<cc> -E -dD -I <.v2 folder> <flags of [lang.c]> -w -x c -` with `LC_ALL=C`, cached in `~/.v2/cache/build/headers/<k>.i` (`k`: 32 hex of the sha256) while its files are unchanged. A function of the header that the library doesn't have is left out; the body's own declaration of a name wins. No compiler: `LibraryError: cannot read the headers without a C compiler: …`. Constants: `header::constants` keeps one line for each `#define` without parameters that may be one, the macros in it written out; not C's own (`__…`, the compiler's `<built-in>` ones). `cdecl::constants` works them out with C's integer types (`Num`: `~0U`, `1 << 31`, casts), floats and texts without escapes; what isn't a V2 `int`, `float` or `str` then is left out. Enum names come from the parser's tables, an `extern` body's too.
+`SyntaxError: an extern with #include needs a name for the header's functions`. `<cc> -E -dD -I <.v2 folder> <flags of [lang.c]> -w -x c -` with `LC_ALL=C`, cached in `~/.v2/cache/build/headers/<k>.i` (`k`: 32 hex of the sha256) while its files are unchanged. A function of the header that the library doesn't have is left out; the body's own declaration of a name wins. No compiler: `LibraryError: cannot read the headers without a C compiler: …`. Constants: `header::constants` finds the names that a `#define` gives a value (not C's own `__…` nor the compiler's); a second run, with `-P` for `-dD` and a line `"NAME" NAME` for each, writes them out. `cdecl::constants` works them out with C's integer types (`Num`: `~0U`, `1 << 31`, casts), floats, texts without escapes and numbers cast to a pointer (`null` for 0, else a native pointer); others are left out. Enum names come from the parser's tables, an `extern` body's too.
 
 ## 17. Custom engines
 
