@@ -125,10 +125,10 @@ pub struct Session {
 }
 
 impl Session {
-    /// Waits for a worker whose output has ended to end by itself, up to `GRACE`; whether it had to be killed (8.6).
-    fn let_end(&self) -> bool {
-        self.child.as_ref().is_some_and(|c| {
-            let timer = process::push_timer(Some(GRACE), c.kill_handle());
+    /// Waits for a worker whose output has ended to end by itself, up to `limit`; whether it had to be killed (8.6).
+    fn let_end(&self, limit: Duration) -> bool {
+        self.child.as_ref().filter(|c| c.exited().is_none()).is_some_and(|c| {
+            let timer = process::push_timer(Some(limit), c.kill_handle());
             c.wait_exit();
             timer.fired()
         })
@@ -505,7 +505,7 @@ impl Interp {
     /// that killed it, or a crash (8.5, 8.6).
     fn worker_gone(&mut self, s: SessionId, pending: &Pending, at: Span) -> Flow {
         // Its output can end a moment before it does, and only its own exit status says why.
-        self.sessions[s].let_end();
+        self.sessions[s].let_end(GRACE);
         process::stop_if_interrupted();
         let tag = self.tag(s);
         let fired = pending.timer.as_ref().is_some_and(TimerGuard::fired);
@@ -1197,8 +1197,9 @@ impl Interp {
                 Ok(_) | Err(_) => {}
             }
         }
-        // One whose output ended may go on for a moment, as in 8.6.
-        cut.extend(closing.iter().filter(|&&s| self.sessions[s].let_end()));
+        // Those whose output ended may go on for a moment, as in 8.6: the same one for all.
+        let from = Instant::now();
+        cut.extend(closing.iter().filter(|&&s| self.sessions[s].let_end(GRACE.saturating_sub(from.elapsed()))));
         // In the order the engines started.
         cut.sort_unstable();
         let notes = cut.into_iter().map(|s| still_running_note(&self.sessions[s].key, &self.sessions[s].engine.spec.language)).collect();

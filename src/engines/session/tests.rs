@@ -1150,17 +1150,19 @@ fn the_timer_runs_again_after_a_reverse_call() {
     assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
 }
 
-/// 8.7: a worker whose output has ended may go on until its second is over too.
+/// 8.7: workers whose output has ended may go on until their second is over too, the same one for all.
 #[test]
-fn a_worker_whose_output_ended_has_its_second_too() {
+fn workers_whose_output_ended_have_their_second_too() {
     let _serial = crate::engines::process::tests::serial();
-    for (script, least, notes) in [("closes_slowly", 250, 0), ("closes_and_stays", 900, 1)] {
+    for (scripts, least, notes) in [(&["closes_slowly"][..], 250, 0), (&["closes_slowly", "closes_and_stays", "closes_and_stays", "closes_slowly"], 900, 2)] {
         let (mut it, _) = interp();
-        start(&mut it, script, no_timeouts()).expect("started");
+        for script in scripts {
+            start(&mut it, script, no_timeouts()).expect("started");
+        }
         let started = Instant::now();
-        assert_eq!(it.shutdown_sessions().len(), notes, "{script}");
+        assert_eq!(it.shutdown_sessions().len(), notes, "{scripts:?}");
         let took = started.elapsed();
-        assert!(took >= Duration::from_millis(least) && took < Duration::from_secs(5), "{script}: {took:?}");
+        assert!(took >= Duration::from_millis(least) && took < Duration::from_millis(1700), "{scripts:?}: {took:?}");
     }
 }
 
