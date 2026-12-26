@@ -756,12 +756,7 @@ const OF: &str = ".of";
 
 /// The copy at `root` is this program's (`me`), and stays while this process runs: no other start clears it out.
 fn take(root: &Path, me: &Path) {
-    if let Ok(f) = std::fs::File::open(root) {
-        if f.try_lock_shared().is_ok() {
-            std::mem::forget(f);
-        }
-    }
-    super::cache::used(root);
+    super::cache::hold(root);
     let of = root.join(OF);
     if std::fs::read_link(&of).is_ok_and(|p| p != me) {
         let _ = std::fs::remove_file(&of);
@@ -799,7 +794,10 @@ fn keep(cache: &Path, key: &str, list: &[(&str, &[u8])], all: &[Listed], exe: &s
         let _ = std::fs::remove_dir_all(&root);
     }
     take(&tmp, &me);
-    super::cache::commit(cache, &tmp, key, all.first().map_or("", |f| f.path)).map_err(at)
+    let root = super::cache::commit(cache, &tmp, key, &[all.first().map_or("", |f| f.path)]).map_err(at)?;
+    // (Another start's copy, if that was there first.)
+    take(&root, &me);
+    Ok(root)
 }
 
 /// The list's folders, files and links made under `root`.

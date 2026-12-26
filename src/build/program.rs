@@ -349,7 +349,7 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         for (name, _) in &runtime {
             let _ = std::fs::remove_file(tmp.join(name));
         }
-        super::cache::commit(&root, &tmp, &rt_name, "builtins.o").map_err(|e| Failure::Io(format!("cannot keep the runtime's build: {e}")))?;
+        super::cache::commit(&root, &tmp, &rt_name, &objects).map_err(|e| Failure::Io(format!("cannot keep the runtime's build: {e}")))?;
     }
     let mut tmp = super::cache::temp_dir(&root, "prog").map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
     if cfg!(debug_assertions) && std::env::var_os("V2_TEST_BUILD_KEEP").is_some() {

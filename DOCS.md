@@ -2701,8 +2701,8 @@ Ctrl+C (a server); after any other end nothing is built.
 - `packed:` gives the size of the files themselves. In the program they are compressed, to about
   half: on my computer a program with Python is 12 MB, one with Node.js 63 MB.
 - The first start unpacks them to `~/.v2/cache/packed` (without a home folder, every start unpacks
-  them to a temp folder), where each program has a copy of its own. The first start of a newer build
-  removes the older one's.
+  them to a temp folder); programs with the same packed files share a copy. The first start of a newer
+  build removes the older one's, unless that is in use.
   You can delete that folder, as `v2 cache clean` does: the next start makes the copy again.
 - The copy of the project folder is the blocks' folder: `require("./x.js")` and imports find your
   files there, and traces name them there. A block opens a packed data file from its own folder

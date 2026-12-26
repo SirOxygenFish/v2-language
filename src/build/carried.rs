@@ -1340,10 +1340,7 @@ fn cached_program(root: &std::path::Path, bytes: &[u8]) -> Option<PathBuf> {
     let k = super::cache::sha256_hex(bytes);
     let prog = root.join(&k).join("prog");
     match std::fs::metadata(&prog) {
-        Ok(m) if m.len() == bytes.len() as u64 && super::cache::elf_complete(&prog) => {
-            super::cache::used(&root.join(&k));
-            return Some(prog);
-        }
+        Ok(m) if m.len() == bytes.len() as u64 && super::cache::elf_complete(&prog) => return Some(prog),
         // Damaged: written again.
         Ok(_) => {
             let _ = std::fs::remove_dir_all(root.join(&k));
@@ -1352,7 +1349,7 @@ fn cached_program(root: &std::path::Path, bytes: &[u8]) -> Option<PathBuf> {
     }
     let tmp = super::cache::temp_dir(root, &k).ok()?;
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(tmp.join("prog")).and_then(|mut f| f.write_all(bytes)).ok()?;
-    super::cache::commit(root, &tmp, &k, "prog").ok().map(|entry| entry.join("prog"))
+    super::cache::commit(root, &tmp, &k, &["prog"]).ok().map(|entry| entry.join("prog"))
 }
 
 /// The payload's name of the headers `v2 build` read for an `extern` with `#include` (23.6).

@@ -215,6 +215,16 @@ pub fn used(path: &Path) {
     }
 }
 
+/// Entry `path` is used now, and stays while this process runs: `clear` leaves what is locked.
+pub fn hold(path: &Path) {
+    used(path);
+    if let Ok(f) = std::fs::File::open(path) {
+        if f.try_lock_shared().is_ok() {
+            std::mem::forget(f);
+        }
+    }
+}
+
 /// At the start of every build, best effort: temp folders older than a day, left by builds that never finished, and
 /// the entries that nothing used for `UNUSED`, go.
 pub fn sweep(root: &Path) {
@@ -230,12 +240,23 @@ pub fn sweep(root: &Path) {
     }
 }
 
-/// `path` out of a cache, unless a program that runs has it locked (23.7).
+/// `path` out of a cache, unless it is a link that the user made, or in use now: a V2 that runs holds it, or a program in
+/// it goes on after the V2 that started it (the packed Python, 23.7).
 pub fn clear(path: &Path) {
     let Ok(f) = std::fs::File::open(path) else { return };
-    if f.try_lock().is_ok() {
-        let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    if path.is_symlink() {
+        return;
     }
+    if f.try_lock().is_err() || runs_from(path) {
+        return used(path);
+    }
+    let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+}
+
+/// Whether a process runs a program in `dir`.
+fn runs_from(dir: &Path) -> bool {
+    let Ok(dir) = std::fs::canonicalize(dir) else { return false };
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|p| std::fs::read_link(p.path().join("exe")).is_ok_and(|exe| exe.starts_with(&dir)))
 }
 
 /// A build's temp folder, deleted when this goes (`commit` has renamed a finished one away by then).
@@ -270,14 +291,14 @@ pub fn temp_dir(root: &Path, k: &str) -> std::io::Result<Temp> {
 }
 
 /// The finished temp folder becomes entry `k`; if another builder's rename came first, theirs is
-/// kept and ours deleted. An entry without its artifact (only `build.log` left) is no entry: it
+/// kept and ours deleted. An entry without all its `artifacts` (only `build.log` left) is no entry: it
 /// is replaced. The entry's folder.
-pub fn commit(root: &Path, tmp: &Path, k: &str, artifact: &str) -> std::io::Result<PathBuf> {
+pub fn commit(root: &Path, tmp: &Path, k: &str, artifacts: &[impl AsRef<Path>]) -> std::io::Result<PathBuf> {
     let entry = root.join(k);
     for _ in 0..2 {
         match std::fs::rename(tmp, &entry) {
             Ok(()) => return Ok(entry),
-            Err(_) if entry.join(artifact).is_file() => {
+            Err(_) if artifacts.iter().all(|a| entry.join(a).is_file()) => {
                 let _ = std::fs::remove_dir_all(tmp);
                 return Ok(entry);
             }
@@ -413,11 +434,19 @@ mod tests {
     fn what_nothing_used_for_60_days_goes() {
         let root = crate::testing::temp("sweep");
         let ago = |path: &Path, days: u64| std::fs::File::open(path).unwrap().set_modified(SystemTime::now() - DAY * days as u32).unwrap();
-        for (name, days) in [("new", 0), ("59", 59), ("61", 61), ("held", 61), ("locked", 61), (".tmp-left", 2), (".tmp-now", 0), ("headers", 61)] {
+        for (name, days) in [("new", 0), ("59", 59), ("61", 61), ("held", 61), ("locked", 61), ("runs", 61), (".tmp-left", 2), (".tmp-now", 0), ("headers", 61)] {
             std::fs::create_dir(root.join(name)).unwrap();
             std::fs::write(root.join(name).join("prog"), "#!/bin/sh\n").unwrap();
             ago(&root.join(name), days);
         }
+        let start = |program: &str, args: &[&Path]| std::process::Command::new(program).args(args).spawn().unwrap();
+        // A program in it that goes on, and a folder that the user put elsewhere.
+        let sleep = root.join("runs/sleep");
+        assert!(start("cp", &["/bin/sleep".as_ref(), &sleep]).wait().unwrap().success());
+        let mut running = start(sleep.to_str().unwrap(), &["60".as_ref()]);
+        ago(&root.join("runs"), 61);
+        std::os::unix::fs::symlink(root.join("new"), root.join("link")).unwrap();
+        assert!(start("touch", &["-hd".as_ref(), "61 days ago".as_ref(), &root.join("link")]).wait().unwrap().success());
         ago(&root.join("headers/prog"), 59);
         std::fs::write(root.join("headers/old"), "").unwrap();
         ago(&root.join("headers/old"), 61);
@@ -431,10 +460,16 @@ mod tests {
             names.sort();
             names
         };
-        assert_eq!(names(&root), [".tmp-now", "59", "headers", "held", "locked", "new"]);
+        assert_eq!(names(&root), [".tmp-now", "59", "headers", "held", "link", "locked", "new", "runs"]);
         assert_eq!(names(&root.join("headers")), ["prog"]);
+        // Those in use were used just now.
         drop(lock);
+        running.kill().and_then(|()| running.wait()).unwrap();
         sweep(&root);
-        assert!(!root.join("locked").exists());
+        assert_eq!(names(&root).len(), 8);
+        ago(&root.join("locked"), 61);
+        ago(&root.join("runs"), 61);
+        sweep(&root);
+        assert_eq!(names(&root), [".tmp-now", "59", "headers", "held", "link", "new"]);
     }
 }

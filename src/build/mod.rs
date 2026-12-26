@@ -470,9 +470,10 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
     args
 }
 
-/// Rust's own library brings debug information, nine tenths of a block's file: left out, unless FLAGS are about it.
+/// Rust's own library brings debug information, nine tenths of a block's file: left out, unless FLAGS are about it, or
+/// name a linker, which may know no `-Wl,`. (cargo leaves it out itself, unless its settings ask for it.)
 fn without_debug_info(flags: &[String]) -> impl Iterator<Item = String> {
-    let asked = flags.iter().any(|f| f == "-g" || f.contains("debuginfo") || f.contains("strip"));
+    let asked = flags.iter().any(|f| f == "-g" || ["debuginfo", "strip", "linker"].iter().any(|w| f.contains(w)));
     ["-C", "link-arg=-Wl,--strip-debug"].into_iter().filter(move |_| !asked).map(String::from)
 }
 
@@ -520,7 +521,6 @@ fn cargo_args(library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
             args.extend(["-C".into(), format!("link-arg={a}")]);
         }
     }
-    args.extend(without_debug_info(flags));
     args.extend(rust::edition(flags).1);
     args
 }
@@ -558,6 +558,11 @@ fn with_a_fix(why: String) -> String {
         return why;
     }
     format!("{why} — write a wrapper that takes and returns numbers, bool, text, lists of numbers or structs, or JSON text")
+}
+
+/// The folder that the program at `path` is in: its entry in the cache, or the run's.
+fn folder_of(path: &Path) -> PathBuf {
+    path.parent().unwrap_or(path).to_path_buf()
 }
 
 /// Only `name` and `build.log` stay in a finished build folder (15.6).
@@ -645,7 +650,6 @@ impl Interp {
         let imports: Vec<Rc<str>> = routes.iter().map(|(a, _)| a.clone()).collect();
         let art = self.artifact(b, tag, &imports)?;
         if !art.library {
-            cache::used(&art.entry);
             let argv = [art.path.clone().into_os_string()];
             let limit = self.timeouts(tag).call;
             packed::starting(trial::BLOCK, "".as_ref(), &mut Vec::new());
@@ -669,6 +673,7 @@ impl Interp {
         let r = make(self);
         match &r {
             Ok(a) => {
+                cache::hold(&a.entry);
                 self.compiled.memo.insert(id, Ok(a.clone()));
             }
             Err(Flow::Error(e)) => {
@@ -712,9 +717,10 @@ impl Interp {
                 return Err(self.raise(f, at));
             }
             let path = carried::artifact(&carried::unit_entry(b.unit_id), library).map_err(|f| self.raise(f, at))?;
-            let path = if library { carried::beside_libraries(path, &dir) } else { path };
             let exports = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
-            return Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: true, library, exports }));
+            // (A library is in memory: no entry of the cache.)
+            let (path, entry) = if library { (carried::beside_libraries(path, &dir), PathBuf::new()) } else { (path.clone(), folder_of(&path)) };
+            return Ok(Rc::new(Artifact { path, entry, cached: false, fresh: true, library, exports }));
         }
         // A Rust block's crates (15.7): built by cargo.
         let crates = if lang == Lang::Rust {
@@ -1027,7 +1033,7 @@ impl Interp {
         }
         // Only the artifact and build.log stay (15.6): not cargo's copies of path crates either.
         keep_only(&tmp, name);
-        cache::commit(root, &tmp, k, name).map_err(|e| self.raise(io("cannot store it in the build cache", e), at))?;
+        cache::commit(root, &tmp, k, &[name]).map_err(|e| self.raise(io("cannot store it in the build cache", e), at))?;
         Ok(Ok(()))
     }
 
@@ -1130,9 +1136,9 @@ impl Interp {
     pub(crate) fn built_custom(&mut self, b: &EngineBlock, engine: &crate::engines::resolve::ResolvedEngine) -> Exec<PathBuf> {
         let art = self.memoized(b.unit_id, |it| {
             let path = it.build_custom(b, engine)?;
-            Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: false, library: false, exports: Vec::new() }))
+            let entry = folder_of(&path);
+            Ok(Rc::new(Artifact { path, entry, cached: false, fresh: false, library: false, exports: Vec::new() }))
         })?;
-        cache::used(art.path.parent().unwrap_or(&art.path));
         Ok(art.path.clone())
     }
 
@@ -1193,7 +1199,7 @@ impl Interp {
             return Err(self.custom_build_error(b, &source, &output, fixed, &done.status.describe()));
         }
         keep_only(&tmp, &name);
-        let entry = cache::commit(&root, &tmp, &k, &name).map_err(|e| self.raise(io("cannot store it in the build cache", e), at))?;
+        let entry = cache::commit(&root, &tmp, &k, &[&name]).map_err(|e| self.raise(io("cannot store it in the build cache", e), at))?;
         Ok(entry.join(&name))
     }
 
@@ -1499,6 +1505,7 @@ impl Interp {
         while !ready.is_empty() {
             match self.build_go_library(reached, &ready)? {
                 Ok(lib) => {
+                    cache::hold(&lib.entry);
                     for u in &ready {
                         let exports = u.exports.iter().map(|(n, s, _, line)| (n.clone(), s.clone(), *line)).collect();
                         let art = Rc::new(Artifact { path: lib.path.clone(), entry: lib.entry.clone(), cached: lib.cached, fresh: lib.fresh, library: true, exports });
@@ -1968,9 +1975,9 @@ mod tests {
         let zig = compile_args(Lang::Zig, true, Path::new("/p"), &[]).join(" ");
         assert!(zig.contains(" -rpath $ORIGIN/beside:/p "), "{zig}");
         let cargo = cargo_args(true, Path::new("/p"), &[]).join(" ");
-        assert!(cargo.ends_with(" -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/p -C link-arg=-Wl,--strip-debug"), "{cargo}");
-        // Debug information that FLAGS ask for stays.
-        for asked in [&["-g"][..], &["-C", "debuginfo=2"], &["-Cstrip=none"]] {
+        assert!(cargo.ends_with(" -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/p"), "{cargo}");
+        // Debug information that FLAGS ask for stays, and a linker that they name may not know the option.
+        for asked in [&["-g"][..], &["-C", "debuginfo=2"], &["-Cstrip=none"], &["-C", "linker=rust-lld"]] {
             let asked: Vec<String> = asked.iter().map(|f| f.to_string()).collect();
             assert!(!compile_args(Lang::Rust, true, Path::new("/p"), &asked).join(" ").contains("--strip-debug"), "{asked:?}");
         }

@@ -9099,6 +9099,10 @@ fn a_built_program_has_what_it_can_reach_and_the_cache_only_objects() {
     assert!(file_holds(&home.0.join("json"), message) && !file_holds(&home.0.join("hi"), message));
     let kept = files_under(&home.0.join(".v2/cache/build"));
     assert!(kept.len() > 10 && kept.iter().all(|(p, ..)| p.extension().is_some_and(|x| x == "o")), "{kept:?}");
+    // One that lacks an object, as after a crash in the middle of its deletion, is made again.
+    std::fs::remove_file(&kept.iter().find(|(p, ..)| p.ends_with("io.o")).unwrap().0).unwrap();
+    let (code, out, err) = build_in(&home.0, &home.0, &["hi.v2"]);
+    assert_eq!(code, Some(0), "{out}{err}");
 }
 
 #[test]
@@ -9106,18 +9110,11 @@ fn what_is_used_stays_in_the_cache() {
     // INTERNALS 15.6: a use marks an entry, by a later start or by one that has been running for months, and a build
     // clears only what nothing used for 60 days.
     needs!("c");
-    let home = home_with(&[
-        ("six.h", "#define SIX 6\n"),
-        ("a.v2", r#"lang cx { build: "cc {file} -o {out}", ext: "c" }
+    let a = r#"lang cx { build: "cc {file} -o {out}", ext: "c" }
 extern "m" as m {
     #include "six.h"
 }
-@c lib {
-    int twice(int x) { return 2 * x; }
-    @export { twice }
-}
-import { twice } from lib
-func both() {
+func all() {
     @c {
         #include <stdio.h>
         int main(void) { puts("program"); return 0; }
@@ -9126,19 +9123,21 @@ func both() {
         #include <stdio.h>
         int main(void) { puts("custom"); return 0; }
     }
+    @c lib {
+        int twice(int x) { return 2 * x; }
+        @export { twice }
+    }
+    import { twice } from lib
+    print(twice(m.SIX))
 }
-both()
-print(twice(m.SIX))
+all()
 if len(args()) > 0 {
-    exec(["sh", "-c", "touch -d '61 days ago' ~/.v2/cache/build/*"])
-    both()
-    @c { int main(void) { return 0; } }
-    both()
+    exec(["sh", "-c", LATER, args()[0]])
+    all()
 }
-"#),
-        ("b.v2", "@c {\n    int main(void) { return 1 - 1; }\n}\n"),
-        ("c.v2", "@c {\n    int main(void) { return 2 - 2; }\n}\n"),
-    ]);
+"#;
+    let block = |n: u32| format!("@c {{\n    int main(void) {{ return {n} - {n}; }}\n}}\n");
+    let home = home_with(&[("six.h", "#define SIX 6\n"), ("a.v2", &a.replace("LATER", LATER)), ("b.v2", &block(1)), ("c.v2", &block(2)), ("d.v2", &block(3))]);
     let root = home.0.join(".v2/cache/build");
     let names = || names_in(&root).into_iter().chain(names_in(&root.join("headers"))).collect::<Vec<_>>();
     let ago = |days: u64| {
@@ -9148,25 +9147,65 @@ if len(args()) > 0 {
         }
     };
     let run = |args: &[&str], want: &str| assert_eq!(run_in_home(&home.0, args, &[]), (Some(0), want.into(), String::new()));
+    let built = |args: &[&str], want: &str| assert_eq!(run_built(&home, "a", args), (Some(0), want.into(), String::new()));
     let said = "program\ncustom\n12\n";
     run(&["a.v2"], said);
     let mut used = names();
     let (code, out, err) = build_in(&home.0, &home.0, &["a.v2"]);
     assert_eq!(code, Some(0), "{out}{err}");
     // A built program writes its blocks' programs there.
-    let built = names();
-    assert_eq!(run_built(&home, "a", &[]), (Some(0), said.into(), String::new()));
-    used.extend(names().into_iter().filter(|n| !built.contains(n)));
+    let before = names();
+    built(&[], said);
+    used.extend(names().into_iter().filter(|n| !before.contains(n)));
+    let there = |mine: &[String]| {
+        let left = names();
+        assert!(mine.iter().all(|n| left.contains(n)), "{mine:?} {left:?}");
+    };
+    // Used by a later start.
     ago(61);
     run(&["a.v2"], said);
-    assert_eq!(run_built(&home, "a", &[]), (Some(0), said.into(), String::new()));
+    built(&[], said);
     run(&["b.v2"], "");
-    let left = names();
-    assert!(used.len() == 7 && used.iter().all(|n| left.contains(n)) && left.len() == 8, "{used:?} {left:?}");
-    ago(61);
+    there(&used);
+    assert_eq!((used.len(), names().len()), (7, 8));
+    // By one that runs on while another V2 builds: its own stay, and their times say when it last used them.
+    let v2 = env!("CARGO_BIN_EXE_v2");
+    run(&["a.v2", v2], &said.repeat(2));
+    run(&["b.v2"], "");
+    there(&used[..5]);
+    built(&[v2], &said.repeat(2));
     run(&["c.v2"], "");
+    there(&used[5..]);
+    ago(61);
+    run(&["d.v2"], "");
     assert_eq!(names().len(), 2, "the new one and `headers`: {:?}", names());
-    run(&["a.v2", "again"], &format!("{said}program\ncustom\nprogram\ncustom\n"));
+}
+
+/// Two months later, in a shell: another V2 (`$0`) builds something new.
+const LATER: &str = r#""touch -d '61 days ago' ~/.v2/cache/build/*; echo \"@c { int main(void) { return 0 * $$; } }\" > new.v2; $0 new.v2""#;
+
+#[test]
+fn a_go_library_in_use_stays_in_the_cache() {
+    // INTERNALS 15.6, as above.
+    needs!("go", "c");
+    let a = r#"func twice_two() {
+    @go lib {
+        func twice(x int) int { return 2 * x }
+        @export { twice }
+    }
+    import { twice } from lib
+    return twice(2)
+}
+print(twice_two())
+exec(["sh", "-c", LATER, args()[0]])
+print(twice_two())
+"#;
+    let home = home_with(&[("a.v2", &a.replace("LATER", LATER)), ("b.v2", "@c {\n    int main(void) { return 1 - 1; }\n}\n")]);
+    let run = |args: &[&str], want: &str| assert_eq!(run_in_home(&home.0, args, &[]), (Some(0), want.into(), String::new()));
+    run(&["a.v2", env!("CARGO_BIN_EXE_v2")], "4\n4\n");
+    run(&["b.v2"], "");
+    let left = files_under(&home.0.join(".v2/cache/build"));
+    assert!(left.iter().any(|(p, ..)| p.extension().is_some_and(|x| x == "so")), "{left:?}");
 }
 
 #[test]
@@ -9188,22 +9227,35 @@ fn a_copy_of_a_packed_program_goes_with_the_program() {
     run("app", "one\n");
     run("b", "two\n");
     assert_eq!(copies(), 2);
-    // A new version, started while the old one runs, and after it.
+    // A new version, started while the old one runs, of which several started at once: each has the copy locked that stayed.
     build("app", "three", "input()\nprint(\"down\")\n");
-    let mut cmd = program_command(&home.0.join("app"), &other.0);
-    cmd.env("PATH", "/nowhere").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut old = cmd.spawn().unwrap();
-    let mut out = BufReader::new(old.stdout.take().unwrap());
-    let mut line = String::new();
-    out.read_line(&mut line).unwrap();
-    assert_eq!((line.as_str(), copies()), ("three\n", 2));
+    let mut old: Vec<_> = (0..4).map(|_| {
+        let mut cmd = program_command(&home.0.join("app"), &other.0);
+        cmd.env("PATH", "/nowhere").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        (BufReader::new(child.stdout.take().unwrap()), child)
+    }).collect();
+    let said = |out: &mut BufReader<std::process::ChildStdout>| {
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        line
+    };
+    let mut held = Vec::new();
+    for (out, child) in &mut old {
+        assert_eq!(said(out), "three\n");
+        let open = std::fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap().flatten().filter_map(|f| std::fs::read_link(f.path()).ok());
+        let folder = std::fs::canonicalize(other.0.join(".v2/cache/packed")).unwrap();
+        held.push(open.filter(|p| p.parent() == Some(&folder) && p.exists()).last());
+    }
+    assert!(held[0].is_some() && held.iter().all(|h| *h == held[0]), "{held:?}");
+    assert_eq!(copies(), 2);
     build("app", "four", "");
     run("app", "four\n");
     assert_eq!(copies(), 3);
-    old.stdin.take().unwrap().write_all(b"\n").unwrap();
-    line.clear();
-    out.read_line(&mut line).unwrap();
-    assert_eq!((line.as_str(), old.wait().unwrap().code()), ("down\n", Some(0)));
+    for (out, child) in &mut old {
+        child.stdin.take().unwrap().write_all(b"\n").unwrap();
+        assert_eq!((said(out).as_str(), child.wait().unwrap().code()), ("down\n", Some(0)));
+    }
     std::fs::remove_file(home.0.join("b")).unwrap();
     build("app", "five", "");
     run("app", "five\n");
