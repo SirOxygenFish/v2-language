@@ -7716,6 +7716,9 @@ fn a_rust_edition_in_the_flags_is_the_only_one() {
     if ok("rustc", &["--edition=2024", "--print=sysroot"]) {
         assert_eq!(run("\"--edition=2024\"", "fn _wait<F: Future>(_: F) {}"), "[2] [-294967296]\n");
     }
+    // cargo's reason stands below its error.
+    let none = run("\"--edition=2020\"", "");
+    assert!(none.starts_with("BuildError ") && (!with_crates || none.contains("Cargo.toml`: ") && none.contains("2020")), "{none}");
 }
 
 #[test]

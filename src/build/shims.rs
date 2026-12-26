@@ -290,7 +290,7 @@ pub fn result(whole: &str, value: &str, kind: Result<Option<Kind>, String>, unsu
 }
 
 /// Why a rich type can't be taken, for `parameter 1` or `the result`: `parameter 1 has type
-/// Span, which needs #[repr(C)]`.
+/// Span: put #[repr(C)] above it`.
 fn rich_why(what: &str, spelling: &str, why: &str) -> String {
     if why.is_empty() {
         format!("{what} has unsupported type {spelling}")
@@ -635,22 +635,26 @@ impl Generated {
         errors.map(|(generated, n, ..)| self.check(n).filter(|_| generated)).collect::<Option<_>>().unwrap_or_default()
     }
 
+    /// The export whose wrapper has the line.
+    pub fn shim_at(&self, n: u32) -> Option<usize> {
+        self.shim_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n)).map(|&(.., i)| i)
+    }
+
     /// The exports whose wrappers don't compile, each with the compiler's reason: an error on a line of one, or in a
     /// header that one led to, which gcc says before that error (`__v2_gen:82:19:   required from here`) and clang after it.
-    pub fn refused<'o>(&self, output: &'o str) -> Vec<(usize, &'o str)> {
+    pub fn refused(&self, output: &str) -> Vec<(usize, String)> {
         let (mut found, mut led, mut error) = (Vec::new(), None, None);
         for line in output.lines() {
-            let wrapper = line.strip_prefix("__v2_gen:").and_then(|l| l.split(':').next()?.parse().ok()).and_then(|n: u32| {
-                self.shim_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n) && self.check(n).is_none()).map(|&(.., i)| i)
-            });
+            let n = line.strip_prefix("__v2_gen:").and_then(|l| l.split(':').next()?.parse().ok());
+            let wrapper = n.filter(|&n| self.check(n).is_none()).and_then(|n| self.shim_at(n));
             match (wrapper, line.split_once("error: ")) {
-                (Some(i), Some((_, why))) => found.push((i, why)),
+                (Some(i), Some((_, why))) => found.push((i, why.to_string())),
                 (None, Some((at, why))) if !at.starts_with("__v2_") => match led.take() {
-                    Some(i) => found.push((i, why)),
+                    Some(i) => found.push((i, why.to_string())),
                     None => error = Some(why),
                 },
                 (Some(i), None) => match error.take() {
-                    Some(why) => found.push((i, why)),
+                    Some(why) => found.push((i, why.to_string())),
                     None => led = Some(i),
                 },
                 _ => {}
@@ -868,12 +872,12 @@ mod tests {
         assert_eq!(g.unlike("ld: cannot find -lnosuch\n"), []);
         // And whose wrappers it refused, with the reason: on a line of theirs, or in a header, where gcc says before the
         // error what led there and clang after it.
-        assert_eq!(g.refused(&(said(word, "error") + &said(wrap, "warning") + &said(wrap, "error"))), [(0, "size of array is negative")]);
+        assert_eq!(g.refused(&(said(word, "error") + &said(wrap, "warning") + &said(wrap, "error"))), [(0, "size of array is negative".to_string())]);
         let (g_, plain) = (line("__v2x_g"), line("__v2x_plain"));
         let gcc = format!("/usr/a.h: In instantiation of 'x':\n__v2_gen:{g_}:19:   required from here\n   72 | y\n/usr/a.h:5:7: error: use of deleted function\n");
         let clang = format!("/usr/a.h:5:7: error: call to deleted constructor\n__v2_gen:{plain}:9: note: in instantiation of 'x' requested here\n");
-        assert_eq!(g.refused(&(gcc.clone() + &clang)), [(1, "use of deleted function"), (2, "call to deleted constructor")]);
-        assert_eq!(g.refused(&(clang + &gcc)), [(2, "call to deleted constructor"), (1, "use of deleted function")]);
+        assert_eq!(g.refused(&(gcc.clone() + &clang)), [(1, "use of deleted function".to_string()), (2, "call to deleted constructor".to_string())]);
+        assert_eq!(g.refused(&(clang + &gcc)), [(2, "call to deleted constructor".to_string()), (1, "use of deleted function".to_string())]);
         assert_eq!(g.refused("__v2_body:1:1: error: expected ';'\n/usr/a.h:5:7: error: no\n"), []);
         // C++ asks a callback for its types (`__v2_part`), only where there is one.
         let cpp = |head: &str| {

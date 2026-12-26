@@ -1,0 +1,46 @@
+// requires: rust
+// DOCS 6.1: `*` exports every function that V2 can convert the signature of. What only rustc can refuse is left out, and
+// an import says why.
+@rust a {
+    #[test]
+    fn adds_one() -> Result<(), String> { Ok(()) }
+    #[cfg(windows)]
+    fn home(s: &str) -> &str { s }
+    fn ok(x: i64) -> i64 { x + 1 }
+    @export { * }
+}
+import { ok } from a
+print(ok(1))
+func why(e) { print(e.message.split(" wrapper")[0]) }
+try { import { adds_one } from a } catch e { why(e) }
+try { import { home } from a } catch e { why(e) }
+// A Result of the block's own, by a path too; one in a module is only that module's.
+@rust b {
+    type Result<T> = Option<T>;
+    fn one(x: i64) -> Result<i64> { Some(x) }
+    fn two(x: i64) -> i64 { x * 2 }
+    @export { * }
+}
+@rust c {
+    mod parse { pub enum Result<T> { Done(T) } }
+    fn one(x: i64) -> parse::Result<i64> { parse::Result::Done(x) }
+    fn two(x: i64) -> Result<i64, String> { if x > 0 { Ok(x * 2) } else { Err("no".into()) } }
+    @export { * }
+}
+import { two } from b
+import { two as other } from c
+print(two(2), other(3))
+try { import { one } from b } catch e { why(e) }
+try { import { one } from c } catch e { why(e) }
+// Lints that a block denies, and comments in its types, are no matter to V2's own lines.
+@rust d {
+    #![deny(warnings, unused_results)]
+    #![allow(unknown_lints)]
+    #![deny(unit_bindings)]
+    fn nothing() {}
+    fn total(xs: &[i64 /* 0 <= x, x < 9 */]) -> i64 { xs.iter().sum() }
+    fn words(n: usize) -> Result<Vec</* a, b */ String>, String> { Ok(vec!["w".to_string(); n]) }
+    @export { nothing, total, words }
+}
+import { nothing, total, words } from d
+print(nothing(), total([1, 2]), words(2))

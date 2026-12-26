@@ -181,8 +181,8 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect, unlike: &[String])
     if head.iter().any(|t| t.kind == CT::Preproc) {
         return Some(def);
     }
-    if let Some(why) = unlike.iter().find_map(|u| u.strip_prefix(name)?.strip_prefix("()")) {
-        def.unsupported = Some(if why.is_empty() { format!("one of its types: {}", cdecl::UNLIKE) } else { why.to_string() });
+    if unlike.iter().any(|u| u.strip_suffix("()") == Some(name)) {
+        def.unsupported = Some(format!("one of its types: {}", cdecl::UNLIKE));
         return Some(def);
     }
     // 15.3's table first, so a plain head keeps its plain shim; otherwise 16.8's types, with the

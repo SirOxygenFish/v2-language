@@ -1,0 +1,26 @@
+// requires: rust
+// DOCS 11.2: a function that borrows a list drops nothing of it, one that takes it by value all of it, and a refused call
+// nothing.
+@rust a {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static DROPS: AtomicI64 = AtomicI64::new(0);
+    #[repr(C)]
+    pub struct File { pub n: i64 }
+    impl Drop for File {
+        fn drop(&mut self) { DROPS.fetch_add(self.n, Ordering::SeqCst); }
+    }
+    fn borrowed(xs: &Vec<File>) -> i64 { xs.iter().map(|x| x.n).sum() }
+    fn slice(xs: &[File]) -> i64 { xs.iter().map(|x| x.n).sum() }
+    fn fails(xs: &Vec<File>) -> i64 { xs[xs.len()].n }
+    fn owned(xs: Vec<File>) -> usize { xs.len() }
+    fn finish(x: File, names: &[String]) -> i64 { x.n + names.len() as i64 }
+    fn drops() -> i64 { DROPS.load(Ordering::SeqCst) }
+    @export { borrowed, slice, fails, owned, finish, drops }
+}
+import { borrowed, slice, fails, owned, finish, drops } from a
+let xs = [{n: 1}, {n: 2}, {n: 4}]
+print(borrowed(xs), borrowed(xs), borrowed([]), slice(xs), drops())
+try { fails(xs) } catch e { print(e.type, drops()) }
+print(owned(xs), drops())
+try { finish(xs[0], ["a", null]) } catch e { print(e.type, drops()) }
+print(finish(xs[0], ["a", "b"]), drops())

@@ -1,7 +1,7 @@
 // requires: rust
 // The review of 2.5: a rustc error with no place in the body says what it is, never rustc's raw
 // JSON; an error at a wrapped program's closing brace is placed at the body's last line; a
-// linker's reason is kept; an error in a wrapper of `*` names its function.
+// linker's reason is kept; an error in a wrapper names its function.
 try {
     @rust {
         let v = vec![1, 2;
@@ -27,7 +27,7 @@ try {
         fn g(s: String) -> i32 {
             s.0
         }
-        @export { * }
+        @export { g }
     }
 } catch e {
     print(e.type, e.message.starts_with("block 'star' failed to compile: in generated wrapper for 'g': "))

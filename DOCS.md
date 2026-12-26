@@ -1938,9 +1938,10 @@ print(points)                               // [{"x": 11.0, "y": 1.0}, {"x": 12.
   as a list (of bytes, as `bytes`), a C pointer to a type V2 knows as a typed pointer
   ([12.2](#122-pointers-out-parameters-and-arrays)), a callback V2 made as its V2 function, any
   other as a native pointer.
-- A Rust function may return a `Result<T, E>` or an alias of it (`io::Result<T>`): an `Err` comes
-  back as a `ForeignError` whose `foreign_type` is the error's type (`String`, `io::Error`,
-  `Box<dyn Error>`) and whose message is its text (its `Display`, else its `Debug`).
+- A Rust function may return a `Result<T, E>`, or an alias of it that is written `Result<T>` too
+  (`io::Result<T>`): an `Err` comes back as a `ForeignError` whose `foreign_type` is the error's type
+  (`String`, `io::Error`, `Box<dyn Error>`) and whose message is its text (its `Display`, else its
+  `Debug`).
 - A Zig function may return an error union (`!T`, `E!T`): an error comes back as a `ForeignError`
   whose `foreign_type` is `"error"` and whose message is the error's name (`DivisionByZero`).
 - A Go function may return an `error` last (`(T, error)` or `error`): a non-nil one comes back as a
@@ -3176,7 +3177,7 @@ What crossing between languages costs, on the same machine:
 | | |
 | --- | --- |
 | a call into Python, JavaScript or Lua, or back | 4 to 12 µs |
-| a call into a compiled block or an `extern` function | 0.1 µs, in a built program 0.6 |
+| a call into a compiled block or an `extern` function | 0.1 µs; with a list or dict in a built program 1 µs |
 | a run of a `@py` or `@lua` block without `@export` | 20 µs |
 | a run of a `@js` block without `@export`, which makes a new JavaScript realm | 0.3 ms |
 | a line a block prints | 5 µs |

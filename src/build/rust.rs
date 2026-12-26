@@ -459,12 +459,20 @@ fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>,
 }
 
 /// A result type `Result<T, E>`, or an alias of it with `T` alone (`io::Result<T>`): `T`'s tokens, and `E` as written,
-/// or the alias's path (`io::`, nothing for `Result<T>`), as only rustc knows its `E`. An enum or a struct `Result` of
-/// the block's own isn't one.
+/// or the alias's path (`io::`, nothing for `Result<T>`), as only rustc knows its `E`. An enum or a struct `Result` at
+/// the block's top level isn't one.
 fn fallible(body: &str, toks: &[T<'_>], ret: &[usize]) -> Option<(Vec<usize>, String)> {
     let at = ret.windows(2).position(|w| toks[w[0]].kind == K::Ident("Result") && toks[w[1]].kind == K::Punct('<'))?;
     let path = &ret[..at];
-    let own = path.is_empty() && toks.windows(2).any(|w| matches!(w[0].kind, K::Ident("enum" | "struct")) && w[1].kind == K::Ident("Result"));
+    let mut depth = 0i32;
+    let own = path.is_empty() && toks.windows(2).any(|w| {
+        match w[0].kind {
+            K::Punct('{') => depth += 1,
+            K::Punct('}') => depth -= 1,
+            _ => {}
+        }
+        depth == 0 && matches!(w[0].kind, K::Ident("enum" | "struct")) && w[1].kind == K::Ident("Result")
+    });
     if own || !path.iter().all(|&x| matches!(toks[x].kind, K::Ident(_) | K::Punct(':'))) || matching(toks, ret, at + 1, BRACKETS) != Some(ret.len() - 1) {
         return None;
     }
@@ -585,10 +593,19 @@ fn without_lifetimes(s: &str) -> String {
     out
 }
 
-/// The source text of some tokens, its whitespace collapsed: `&'a mut str`.
+/// The source text of some tokens, without comments and its whitespace collapsed: `&'a mut str`.
 fn text(body: &str, toks: &[T<'_>], ids: &[usize]) -> String {
     let (Some(&a), Some(&b)) = (ids.first(), ids.last()) else { return String::new() };
-    body[toks[a].lo..toks[b].hi].split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::new();
+    for i in a..=b {
+        let gap = if i > a { &body[toks[i - 1].hi..toks[i].lo] } else { "" };
+        let word = |i: usize| !matches!(toks[i].kind, K::Punct(_));
+        if !gap.is_empty() && (gap.trim().is_empty() || word(i - 1) && word(i)) {
+            out.push(' ');
+        }
+        out.push_str(&body[toks[i].lo..toks[i].hi]);
+    }
+    out
 }
 
 /// `mod v2` (15.4): the host API, the error slot and the panic hook's state. Absolute paths
@@ -628,11 +645,11 @@ mod v2 {
         let texts: ::std::result::Result<::std::vec::Vec<_>, _> = list.iter().map(|s| ::std::ffi::CString::new(s.as_ref())).collect();
         let texts = texts.map_err(|_| ("V2:ConvertError", ::std::string::String::from("a returned string has a NUL byte")))?;
         let given = texts.iter().map(|s| s.as_ptr()).collect();
-        TEXTS.with(|t| t.replace(texts));
+        TEXTS.with(|t| *t.borrow_mut() = texts);
         ::std::result::Result::Ok(given)
     }
     pub fn free_texts() {
-        TEXTS.with(|t| t.replace(::std::vec::Vec::new()));
+        TEXTS.with(|t| *t.borrow_mut() = ::std::vec::Vec::new());
     }
     pub fn call(name: &str, args_json: &str) -> ::std::result::Result<::std::string::String, ::std::string::String> {
         let api = API.load(::std::sync::atomic::Ordering::SeqCst);
@@ -793,7 +810,7 @@ fn shim(name: &str, sig: &Sig) -> String {
         ),
         // A struct into V2's buffer.
         CType::Struct => format!("        let __v2_v = {call};\n        unsafe {{ ::std::ptr::write_unaligned((*__v2_ret).p as *mut {ret_type}, __v2_v); }}\n        ::std::result::Result::Ok(())\n"),
-        CType::Void => format!("        let _ = {call};\n        ::std::result::Result::Ok(())\n"),
+        CType::Void => format!("        {call};\n        ::std::result::Result::Ok(())\n"),
         CType::OwnedStr => format!(
             "        match ::std::ffi::CString::new({call}) {{ ::std::result::Result::Ok(__v2_c) => {{ unsafe {{ (*__v2_ret).p = __v2_c.into_raw() as *const ::std::ffi::c_void; }} ::std::result::Result::Ok(()) }} ::std::result::Result::Err(__v2_e) => ::std::result::Result::Err((\"V2:ConvertError\", ::std::format!(\"the returned string has a NUL byte at index {{}}\", __v2_e.nul_position()))) }}\n"
         ),
@@ -872,12 +889,14 @@ fn rich_arg(p: &Param, k: usize, n: usize) -> Option<String> {
         format!("        let __v2_a{n}: ::std::vec::Vec<{item}> = v2::texts(unsafe {{ {slot} }});\n        let __v2_a{n} = {by_ref}__v2_a{n};\n")
     } else if p.slice {
         // `Vec<T>` or `&Vec<T>`, else a slice.
-        let vec = s.contains('<');
+        let vec = s.ends_with('>');
         let item = if vec { inside(s, '<', '>') } else { inside(s, '[', ']') };
         let head = format!("        let __v2_h{n} = unsafe {{ {slot} }} as *const usize;\n");
-        let body = if vec {
-            let by_ref = if s.starts_with('&') { format!(" let __v2_a{n} = &__v2_a{n};") } else { String::new() };
-            format!("let __v2_a{n}: ::std::vec::Vec<{item}> = unsafe {{ let __v2_d = *__v2_h{n} as *const {item}; (0..*__v2_h{n}.add(1)).map(|__v2_i| ::std::ptr::read(__v2_d.add(__v2_i))).collect() }};{by_ref}")
+        let body = if vec && s.starts_with('&') {
+            // Over V2's own items: the function only borrows them, so nothing may be dropped or freed.
+            format!("let __v2_a{n} = ::std::mem::ManuallyDrop::new(unsafe {{ ::std::vec::Vec::from_raw_parts(*__v2_h{n} as *mut {item}, *__v2_h{n}.add(1), *__v2_h{n}.add(1)) }}); let __v2_a{n}: &::std::vec::Vec<{item}> = &__v2_a{n};")
+        } else if vec {
+            format!("let __v2_a{n}: ::std::vec::Vec<{item}> = unsafe {{ let __v2_d = *__v2_h{n} as *const {item}; (0..*__v2_h{n}.add(1)).map(|__v2_i| ::std::ptr::read(__v2_d.add(__v2_i))).collect() }};")
         } else if matches!(p.c, CTy::Ptr { konst: false, .. }) {
             format!("let __v2_a{n} = unsafe {{ ::std::slice::from_raw_parts_mut(*__v2_h{n} as *mut {item}, *__v2_h{n}.add(1)) }};")
         } else {
@@ -927,7 +946,7 @@ pub fn edition(flags: &[String]) -> (String, Vec<String>) {
 }
 
 /// Library mode (15.4): `lib.rs` = the body on lines 1..N, then `mod v2`, the shims and the tail.
-pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], edition: &str) -> Generated {
+pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], edition: &str, unlike: &[String]) -> Generated {
     let body_lines = body.lines().count() as u32;
     let nl = if body.ends_with('\n') || body.is_empty() { "" } else { "\n" };
     let mut gen = String::from(MOD_V2);
@@ -938,6 +957,10 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], edition: 
     gen.push_str(TAIL);
     if exports.iter().any(|(_, s)| s.ret_slice) {
         gen.push_str(FREE_BYTES);
+    }
+    if !unlike.is_empty() {
+        let list = format!("{}\0", unlike.join("\n"));
+        gen.push_str(&format!("#[no_mangle]\npub static __v2_unlike: [u8; {}] = {:?};\n", list.len(), list.as_bytes()));
     }
     // The edition 2024 wants it so; Rust 1.56 can't read it.
     if edition >= "2024" {
@@ -1048,7 +1071,7 @@ mod tests {
         // A `Result` of the block's own isn't Rust's, which has its path then.
         let own = definitions("enum Result<T> { Win(T), Loss }\nfn f() -> Result<i64> { Result::Loss }\nfn g() -> std::result::Result<i64, String> { Ok(1) }");
         assert_eq!((own[0].unsupported.as_deref(), own[1].unsupported.as_deref()), (Some("the result has unsupported type Result<i64>"), None));
-        let lib = library("", &[("f", &one("io::Result<i64>").head.unwrap())], &[], "2021").source;
+        let lib = library("", &[("f", &one("io::Result<i64>").head.unwrap())], &[], "2021", &[]).source;
         assert!(lib.contains("let __v2_k: i64 = match crate::f() {") && lib.contains("v2::name_of(&__v2_e, \"io::\")"), "{lib}");
     }
 
@@ -1079,11 +1102,11 @@ mod tests {
         let big = definitions("#[repr(C)] pub struct Big { data: [u64; 2305843009213693952] }\npub fn first(b: &Big) -> u64 { b.data[0] }\n");
         assert_eq!(big[0].unsupported.as_deref(), Some("parameter 1 has type Big, which is too large to lay out"));
         // The shim reads each from its slot; a Vec result goes out as its two words.
-        let lib = library(body, &[("f", f)], &[], "2021");
+        let lib = library(body, &[("f", f)], &[], "2021", &[]);
         for want in ["::std::slice::from_raw_parts(*__v2_h1 as *const f64, *__v2_h1.add(1))", "::std::slice::from_raw_parts_mut(*__v2_h2 as *mut Pt", "let __v2_a3: ::std::vec::Vec<u8>", "::std::ptr::read_unaligned((*__v2_a.add(3)).p as *const Pt)", "&*((*__v2_a.add(4)).p as *const Pt)", "&mut *((*__v2_a.add(5)).p as *mut Pt)", "::std::mem::transmute::<*const ::std::ffi::c_void, extern \"C\" fn(i64, Pt) -> i64>", "let __v2_v: ::std::boxed::Box<[Pt]>", "pub extern \"C\" fn __v2_free_bytes"] {
             assert!(lib.source.contains(want), "{want}\n{}", lib.source);
         }
-        assert!(!library("fn a() {}", &[], &[], "2021").source.contains("__v2_free_bytes"), "only for a Vec result");
+        assert!(!library("fn a() {}", &[], &[], "2021", &[]).source.contains("__v2_free_bytes"), "only for a Vec result");
     }
 
     #[test]

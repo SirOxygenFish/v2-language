@@ -129,15 +129,20 @@ impl Lang {
         }
     }
 
-    /// The functions that a block's text defines (15.3); `unlike`: `c::definitions`'.
+    /// The functions that a block's text defines (15.3); `unlike`: `c::definitions`', and `f()WHY` for one that `*` leaves out.
     fn definitions(self, body: &str, unlike: &[String]) -> Vec<c::Def> {
-        match self {
+        let mut defs = match self {
             Lang::C => c::definitions(body, crate::ffi::cdecl::Dialect::C, unlike),
             Lang::Cpp => c::definitions(body, crate::ffi::cdecl::Dialect::Cpp, unlike),
             Lang::Rust => rust::definitions(body),
             Lang::Zig => zig::definitions(body),
             Lang::Go => go::definitions(body),
+        };
+        for d in &mut defs {
+            let why = unlike.iter().find_map(|u| u.strip_prefix(&*d.name)?.strip_prefix("()")).filter(|why| !why.is_empty());
+            d.unsupported = why.map(String::from).or(d.unsupported.take());
         }
+        defs
     }
 
     /// C and C++, which share the scan (15.3), `#line` and gcc/clang (15.7).
@@ -524,8 +529,10 @@ fn cargo_output(stdout: &str, stderr: &str) -> String {
             }
         }
     }
+    // (Under a line `Caused by:`, the last one the reason.)
+    let cause = stderr.rsplit_once("\nCaused by:\n").and_then(|(_, c)| c.lines().next()).map(|c| format!(": {}", c.trim())).unwrap_or_default();
     for line in stderr.lines() {
-        if let Some(message) = line.strip_prefix("error: ").filter(|m| !m.starts_with("could not compile")) {
+        if let Some(message) = line.strip_prefix("error: ").filter(|m| !m.starts_with("could not compile")).map(|m| format!("{m}{cause}")) {
             out.push_str(&serde_json::json!({"$message_type": "diagnostic", "level": "error", "message": message, "spans": []}).to_string());
             out.push('\n');
         }
@@ -537,7 +544,7 @@ fn cargo_output(stdout: &str, stderr: &str) -> String {
 /// Why a function can't be exported (15.2), with what to write instead, unless it says that itself (`…: take &str`).
 fn with_a_fix(why: String) -> String {
     const FIXES: [&str; 11] = ["declare", "define", "give", "make", "name", "pass", "put", "return", "take", "use", "write"];
-    let own = |fix: &&str| why.contains(&format!(": {fix} ")) || why.contains(&format!("; {fix} "));
+    let own = |fix: &&str| [": ", "; ", " — "].iter().any(|before| why.contains(&format!("{before}{fix} ")));
     if why.contains(" must be ") || FIXES.iter().any(own) {
         return why;
     }
@@ -783,7 +790,14 @@ impl Interp {
             }
             // `*` leaves out the functions whose wrappers don't compile (15.2).
             if let Some(star) = b.directives.exports.as_ref().and_then(|e| e.star).filter(|_| more.is_empty()) {
-                more = gen.refused(&output).into_iter().filter(|&(i, _)| exports[i].2 == star).map(|(i, why)| format!("{}()in its generated wrapper: {why}", exports[i].0)).collect();
+                let refused = match lang {
+                    Lang::Rust => rustc_diagnostics(&output, &gen, b.loc.line_count).into_iter().filter_map(|(place, severity, why)| match place {
+                        Place::Gen(n) if severity == "error" => gen.shim_at(n).map(|i| (i, why)),
+                        _ => None,
+                    }).collect(),
+                    _ => gen.refused(&output),
+                };
+                more = refused.into_iter().filter(|&(i, _)| exports[i].2 == star).map(|(i, why)| format!("{}()in its generated wrapper: {}", exports[i].0, why.replace('\n', " "))).collect();
                 more.dedup_by(|b, a| b.split_once("()").map(|x| x.0) == a.split_once("()").map(|x| x.0));
             }
             if more.is_empty() {
@@ -808,7 +822,7 @@ impl Interp {
             let imports: Vec<&str> = imports.iter().map(|i| &**i).collect();
             let gen = match lang {
                 Lang::C | Lang::Cpp => shims::library(&b.body, &named, &imports, lang == Lang::Cpp, unlike),
-                Lang::Rust => rust::library(&b.body, &named, &imports, &rust::edition(&self.flags_and_command("rust").0).0),
+                Lang::Rust => rust::library(&b.body, &named, &imports, &rust::edition(&self.flags_and_command("rust").0).0, unlike),
                 Lang::Zig => zig::library(&b.body, &named, &imports),
                 Lang::Go => unreachable!("15.4: a Go block with @export is built into the run's Go library"),
             };
@@ -1021,7 +1035,7 @@ impl Interp {
                 Place::Gen(n) => {
                     // A shim's line: the export it is for, at the `@export` item (or `*`) that
                     // made it (15.7).
-                    let item = gen.shim_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n)).map(|&(_, _, i)| i);
+                    let item = gen.shim_at(n);
                     let mut name = item.and_then(|i| exports.get(i)).map(|(n, _)| n.to_string());
                     let mut span = item.and_then(|i| exports.get(i)).map(|(_, s)| *s);
                     // A per-import function: at the `@import` item that made it.
