@@ -1305,10 +1305,13 @@ function blockRequire(file) {
   return Object.assign(require, req);
 }
 
+const NO_RETURN = () => "return works only inside a function — a block's value is its last expression: write it on the last line, without return";
 const EXPLAIN = [
   ['Cannot use import statement outside a module', (lang) => `import statements are not allowed in @${lang} blocks — use require(...), await import(...) inside an async function, or @import { x } from js.<package>`],
   ["Unexpected token 'export'", (lang) => `export statements are not allowed in @${lang} blocks — use @export { name }`],
   ['await is only valid in async functions', (lang) => `top-level await is not allowed in @${lang} blocks — end the block with a Promise (it is awaited) or export an async function`],
+  ['Illegal return statement', NO_RETURN],
+  ['Return statement is not allowed here', NO_RETURN], // TypeScript's stripper
 ];
 
 function compileOrExplain(src, m) {
@@ -1382,7 +1385,8 @@ function stripTypes(src, m) {
     const snippet = snippetPosition(full);
     const what = /^\s*[x\u00d7] (.+)$/m.exec(full);
     const message = snippet && what ? what[1].trim() : full;
-    const err = new SyntaxError(e && e.code ? `${message} (${e.code})` : message);
+    const hit = EXPLAIN.find(([needle]) => message.includes(needle));
+    const err = new SyntaxError(hit ? hit[1](m.lang) : e && e.code ? `${message} (${e.code})` : message);
     // The body position: the snippet's caret (Node 22), a `[line:col]` marker, or (Node 24) the
     // stack's first line `:line`, then source lines (the one before too) and a caret under the
     // column.

@@ -1741,6 +1741,8 @@ if __name__ == "__main__":
             text = _lines.get(path, {}).get(e.lineno)
             if text is not None and isinstance(e.offset, int) and e.offset > 0:
                 e.offset = len(text.encode("utf-8")[:e.offset - 1].decode("utf-8", "ignore")) + 1
+            if e.msg == "'return' outside function":
+                e.msg = "return works only inside a function — a block's value is its last expression: write it on the last line, without return"
             raise e.with_traceback(None)
         sys.modules[name] = mod
         keep = False

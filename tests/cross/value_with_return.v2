@@ -1,0 +1,39 @@
+// requires: py js lua
+// exit: 1
+// stderr: value_with_return.v2:38:5: ForeignError: SyntaxError: a Lua block of several statements gives its value with return: return t * 2
+// stderr: t * 2
+// stderr: ^
+// A block's value written with return, or in Lua without it (DOCS 4.5): the message says how it is written, at its line.
+func say(f) {
+    try { print(f()) } catch e { print(e.foreign_type, e.line, e.col, e.message) }
+}
+let nums = [1, 2, 3]
+say(() => @py(nums) {
+    t = sum(nums)
+    return t
+})
+say(() => @js(nums) {
+    let t = nums.length;
+    return t;
+})
+say(() => @ts(nums) {
+    let t: number = nums.length;
+    return t;
+})
+say(() => @lua(nums) {
+    local t = #nums
+    t == 3 and "three"
+})
+say(() => @lua(nums) { local t = #nums; t })
+// Each language's other syntax errors say what they said, and Lua's return takes its value.
+say(() => @py { print( })
+say(() => @lua {
+    local t = 1
+    t = = 2
+})
+say(() => @lua { local t = 1; return t })
+say(() => @lua(nums) { #nums })
+@lua(nums) {
+    local t = #nums
+    t * 2
+}

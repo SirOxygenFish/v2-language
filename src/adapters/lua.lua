@@ -1229,6 +1229,11 @@ local function compile(source, file, line, env)
     fn, err = load(prefix .. source, chunkname, "t", env)
     if not fn then
       local l, msg = tostring(err):match("^.-:(%d+): (.*)$")
+      -- The value on the last line, as in the other languages: all it lacks is `return`.
+      local before, last = source:match("^(.*[\n;])%s*([^%s;][^\n;]-)%s*;?%s*$")
+      if last and load(before .. "return " .. last, "=", "t") then
+        l, msg = line + select(2, before:gsub("\n", "")), "a Lua block of several statements gives its value with return: return " .. last
+      end
       error(setmetatable({message = msg or tostring(err), file = file, line = tonumber(l) or line}, SYNTAX_MT), 0)
     end
   end
