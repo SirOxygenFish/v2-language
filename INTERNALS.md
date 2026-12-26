@@ -339,7 +339,7 @@ A worker gets the host's cwd and env plus `spec.env`, piped stdin and stdout (or
 
 ### 8.4 Handshake
 
-One deadline, `startup_timeout` (default 30 s; 0 = none), set once the worker is spawned, covers `hello` and the `init` reply. A `hello` version below 7.2's minimum: `LangNotFoundError: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `LangCrashError: language 'py' failed to start: <message>`. Early EOF: `LangCrashError: language 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `startup_variables`, `limit_fix`). Deadline: `TimeoutError: language 'py' did not start within 30 s (<path>); raise [lang.py] startup_timeout if it is only slow`.
+One deadline, `startup_timeout` (default 30 s; 0 = none), set once the worker is spawned, covers `hello` and the `init` reply. A `hello` version below 7.2's minimum: `LangNotFoundError: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `LangCrashError: language 'py' failed to start: <message>`. Early EOF: `LangCrashError: language 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `startup_variables`, `limit_fix`). Deadline: `TimeoutError: language 'py' did not start within 30 s (<path>); raise [lang.py] startup_timeout if it is only slow`, plus `limit_fix`'s clause.
 
 ### 8.5 Requests and call_timeout
 

@@ -4524,6 +4524,13 @@ fn doctor_starts_node_under_a_memory_limit() {
     );
     assert!(stdout.contains(&notes), "{stdout}");
     assert!(stdout.contains("\n  ts: @ts blocks run on the js language: see js above\n"), "{stdout}");
+    // Node.js can also stand still there: the run's time-out names the limit too.
+    std::fs::write(&node, "#!/bin/sh\n[ \"$1\" = --version ] && { echo v22.13.0; exit 0; }\nexec /bin/sleep 60\n").unwrap();
+    write_files(&home.0, &[("v2.toml", "[lang.js]\nstartup_timeout = 0.3\n"), ("j.v2", "print(@js { 1 })\n")]);
+    let (code, _, stderr) = finish(with_limit(v2_command(&home.0).arg("j.v2").current_dir(&home.0).env("PATH", &bin), libc::RLIMIT_AS, 400 << 20));
+    assert_eq!(code, Some(1), "{stderr}");
+    let says = format!("TimeoutError: language 'js' did not start within 0.3 s ({}); raise [lang.js] startup_timeout if it is only slow; a memory limit (ulimit -v) of 400 MB is set", node.display());
+    assert!(stderr.contains(&says), "{stderr}");
 }
 
 #[test]

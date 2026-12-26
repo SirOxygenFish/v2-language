@@ -141,9 +141,10 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
             }
         }
         (tail, total > STDERR_TAIL)
-    })
-    .expect("start a reader thread");
-    let out = child.take_stdout().map(|pipe| process::drain(Some(pipe), child.kill_handle()));
+    });
+    let no_thread = |e| process::spawn_error(&argv[0], &e);
+    let tee = tee.map_err(no_thread)?;
+    let out = child.take_stdout().map(|pipe| process::drain(Some(pipe), child.kill_handle())).transpose().map_err(no_thread)?;
     let timer = limit.map(|l| process::push_timer(Some(l), child.kill_handle()));
     child.wait_exit();
     // Background processes the block started stop with it (DOCS 13.1).

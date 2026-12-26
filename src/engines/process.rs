@@ -1145,7 +1145,7 @@ impl Read for UntilExit {
 
 /// A pipe read to its end on a thread of its own, keeping `read_cap()` bytes at most: past that
 /// it stops `kill`'s tree, so the wait for its exit ends, and gives `None` (5.10).
-pub fn drain<R: Read + Send + 'static>(stream: Option<R>, kill: KillHandle) -> JoinHandle<Option<Vec<u8>>> {
+pub fn drain<R: Read + Send + 'static>(stream: Option<R>, kill: KillHandle) -> std::io::Result<JoinHandle<Option<Vec<u8>>>> {
     spawn_helper(std::thread::Builder::new(), move || {
         let mut out = Vec::new();
         // The pipe stays open until the tree is stopped: closed first, it would be a broken pipe to the program.
@@ -1157,7 +1157,6 @@ pub fn drain<R: Read + Send + 'static>(stream: Option<R>, kill: KillHandle) -> J
         }
         Some(out)
     })
-    .expect("start a reader thread")
 }
 
 /// Run `argv` to its end with stdout and stderr captured, and at most `limit`. Stdin is the null
@@ -1191,10 +1190,12 @@ pub fn run_captured_as(
         spawn_helper(std::thread::Builder::new(), move || {
             let _ = std::io::Write::write_all(&mut pipe, &bytes);
         })
-        .expect("start a writer thread")
     });
-    let out = drain(child.take_stdout(), child.kill_handle());
-    let err = drain(child.take_stderr(), child.kill_handle());
+    // Where no thread can start (`ulimit -u`), the program ends with `child`: as if it hadn't started.
+    let no_thread = |e| spawn_error(&argv[0], &e);
+    let feed = feed.transpose().map_err(no_thread)?;
+    let out = drain(child.take_stdout(), child.kill_handle()).map_err(no_thread)?;
+    let err = drain(child.take_stderr(), child.kill_handle()).map_err(no_thread)?;
     let timer = limit.map(|l| push_timer(Some(l), child.kill_handle()));
     child.wait_exit();
     child.kill_tree();

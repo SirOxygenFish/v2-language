@@ -515,9 +515,11 @@ impl Interp {
             if pending.startup {
                 let path = self.sessions[s].engine.argv[0].to_string_lossy().into_owned();
                 self.kill_session(s, DeadReason::StartupTimeout(limit));
+                // (Node.js can stand still as it starts under one.)
+                let memory = super::spec::limit_fix(&tag).map(|f| format!("; {f}")).unwrap_or_default();
                 return flow(
                     "TimeoutError",
-                    format!("language '{tag}' did not start within {} ({path}); raise [lang.{tag}] startup_timeout if it is only slow", secs(limit)),
+                    format!("language '{tag}' did not start within {} ({path}); raise [lang.{tag}] startup_timeout if it is only slow{memory}", secs(limit)),
                 );
             }
             self.kill_session(s, DeadReason::CallTimeout(limit));

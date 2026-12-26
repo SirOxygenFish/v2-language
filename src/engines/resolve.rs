@@ -1260,8 +1260,8 @@ pub fn probe_fix(id: &str, skipped: &[(PathBuf, String)], set: &[(&'static str, 
 /// Doctor (19.2): with a startup variable or an address-space limit set, whether the program
 /// really starts (Python importing what V2's worker imports, `node -e 0`), since `--version`
 /// answers before Python reads `PYTHONHOME` or Node runs a preload (8.4). `None` when it starts,
-/// or when the check can't tell (it timed out, or couldn't start at all); else what failed and
-/// how it ended, `-e 0 failed (exit code 1): `, and the first line that names an error.
+/// or when the check can't tell (it couldn't start at all); else what failed and how it ended,
+/// `-e 0 failed (exit code 1): `, and the first line that names an error.
 pub fn start_failure(prober: &dyn Prober, spec: &EngineSpec, argv: &[OsString]) -> Option<String> {
     let args = crate::engines::spec::start_args(&spec.id);
     if args.is_empty() {
@@ -1270,7 +1270,9 @@ pub fn start_failure(prober: &dyn Prober, spec: &EngineSpec, argv: &[OsString]) 
     let mut full = argv.to_vec();
     full.extend(args.iter().map(OsString::from));
     let (code, signal, output) = match prober.probe(&full, &Resolver::env(spec), Some(PROBE_LIMIT)) {
-        ProbeOutcome::Exited { code: Some(0), .. } | ProbeOutcome::TimedOut | ProbeOutcome::SpawnFailed(_) => return None,
+        ProbeOutcome::Exited { code: Some(0), .. } | ProbeOutcome::SpawnFailed(_) => return None,
+        // (Node.js can stand still under a memory limit.)
+        ProbeOutcome::TimedOut => return Some(format!("{} (it hadn't started after {} s)", crate::engines::spec::start_check_failed(&spec.id), PROBE_LIMIT.as_secs())),
         ProbeOutcome::Killed(sig) => (None, Some(sig), String::new()),
         ProbeOutcome::Exited { code, output } => (code, None, output),
     };
@@ -1813,10 +1815,12 @@ mod tests {
         let p = fake(move |_| ProbeOutcome::Exited { code: Some(1), output: preload.into() });
         assert_eq!(start_failure(&p, &spec("js"), &[node.into_os_string()]).as_deref(), Some("-e 0 failed (exit code 1): Error: Cannot find module '/x/missing.js'"));
         // It starts, or the check can't tell: nothing to report.
-        for outcome in [says(""), ProbeOutcome::TimedOut, ProbeOutcome::SpawnFailed("boom".into())] {
+        for outcome in [says(""), ProbeOutcome::SpawnFailed("boom".into())] {
             let p = fake(move |_| outcome.clone());
             assert_eq!(start_failure(&p, &spec("py"), &[python.clone().into_os_string()]), None);
         }
+        let p = fake(|_| ProbeOutcome::TimedOut);
+        assert_eq!(start_failure(&p, &spec("js"), &["node".into()]).as_deref(), Some("-e 0 failed (it hadn't started after 10 s)"));
     }
 
     #[test]
