@@ -315,7 +315,8 @@ print(summary([1, 2, 3]))
   arguments for Python (`h.m(1, key: 2)`), calls `h(3)`, indexing `h[k]`, `len(h)`, `for x in h`,
   `print`/`str(h)` (the foreign text form). No operators on handles (`TypeError`); `==` means the
   same object. `to_data(h)` makes plain data (sets become lists, objects use `to_dict()` or
-  `tolist()`), or raises `ConvertError` with a hint naming a block that can.
+  `tolist()`), or raises `ConvertError` with a hint naming a block that can. A list or dict read
+  through a handle is a copy: not `c.plugins.push(x)` but `c.plugins = c.plugins + [x]`.
 - A handle works only in its own language (passing it to another is a `ConvertError`), except a
   callable handle, which the other language gets as a function.
 
@@ -378,7 +379,8 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
   a table's keys (`for k, v`: pairs), an iterator function's values (`string.gmatch`), a coroutine's
   yields.
 - `import { f } from lua.mod` is `require("mod")` (the `.v2` file's folder and the project root
-  first); `import lua.mod as m` gives the module as a handle. No named arguments into Lua.
+  first); `import lua.mod as m` gives the module as a handle. No named arguments into Lua; a call
+  gives the first result only (return a table for more).
 - `error("x")` is a `ForeignError` with `foreign_type` `"error"`; `error({type = "Bad", message =
   "x"})` names the type. `os.exit()` raises; `os.execute` output goes to stderr.
 

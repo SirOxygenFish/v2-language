@@ -1182,7 +1182,8 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
   `h[i + 1]`), a table's keys in `pairs`' order, which Lua doesn't fix (`for k, v in h`: its pairs;
   a table with a `__pairs` metamethod always goes through it), a function's values until it returns
   `nil` (`string.gmatch`), and what a coroutine yields.
-- Lua functions take no named arguments: calling one with them is an `ArityError`.
+- Lua functions take no named arguments: calling one with them is an `ArityError`. A call, or a block's
+  `return`, gives the first result only: for more, such as `nil` and an error's text, return a table.
 - A coroutine can't yield while a V2 function it called is still running: that `coroutine.yield`
   raises an error (`attempt to yield across a call into V2`), as Lua's own yields across a C
   call do. Yield before the call or after it returns.
@@ -1667,6 +1668,9 @@ What you can do with a handle:
 | iterate                | `for x in h { }`, `for i, x in h { }` |
 | print / `str(h)`       | the foreign text form      |
 | convert to data        | `to_data(h)`               |
+
+A list or dict read through a handle is a copy: `c.plugins.push(x)` changes the copy, not the
+object's list. Set it whole, `c.plugins = c.plugins + [x]`, or call a method of the object.
 
 Iterating a Python mapping, a JS `Map` or a Lua table that isn't a list works like a dict:
 `for k in h` gives keys, `for k, v in h` keys and values. With two variables, so does a Python
