@@ -4,8 +4,9 @@
 'call' was left out of @export { * } in block 'a': in its generated
 'all' was left out of @export { * } in block 'a': in its generated
 'adder' was left out of @export { * } in block 'a': the result: a std::function is not supported
-BuildError ["block 'b' failed to compile", "in generated wrapper for 'given'"]
+true
 3
 ConvertError argument 1 ('v', const std::vector<std::string>&) of 'letters': item 1: expected a str, got null
 ConvertError argument 1 ('v', const std::vector<std::string>&) of 'letters': item 0: expected a str, got bytes
 ConvertError a returned string has a NUL byte
+2

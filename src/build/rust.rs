@@ -617,22 +617,11 @@ mod v2 {
         pub static PANIC_LINE: ::std::cell::Cell<u32> = ::std::cell::Cell::new(0);
         static TEXTS: ::std::cell::RefCell<::std::vec::Vec<::std::ffi::CString>> = ::std::cell::RefCell::new(::std::vec::Vec::new());
     }
-    /// The texts of a list from V2, as its two words `{data, length}`; `which` names the argument.
-    pub fn texts<'a, T: ::std::convert::From<&'a str>>(list: *const ::std::ffi::c_void, which: &str) -> ::std::result::Result<::std::vec::Vec<T>, (&'static str, ::std::string::String)> {
+    /// The texts of a list from V2 (strs, so UTF-8), as its two words `{data, length}`.
+    pub fn texts<'a, T: ::std::convert::From<&'a str>>(list: *const ::std::ffi::c_void) -> ::std::vec::Vec<T> {
         let list = list as *const usize;
         let (data, length) = unsafe { (*list as *const *const ::std::os::raw::c_char, *list.add(1)) };
-        let text = |i: usize| {
-            let p = unsafe { *data.add(i) };
-            let why = if p.is_null() {
-                "null is not a string"
-            } else if let ::std::result::Result::Ok(s) = unsafe { ::std::ffi::CStr::from_ptr(p) }.to_str() {
-                return ::std::result::Result::Ok(T::from(s));
-            } else {
-                "it is not valid UTF-8"
-            };
-            ::std::result::Result::Err(("V2:ConvertError", ::std::format!("{}: item {}: {}", which, i, why)))
-        };
-        (0..length).map(text).collect()
+        (0..length).map(|i| T::from(unsafe { ::std::ffi::CStr::from_ptr(*data.add(i)) }.to_str().unwrap())).collect()
     }
     /// A list of texts for V2, as C strings; they live until V2 has read them (`free_texts`).
     pub fn give_texts<T: ::std::convert::AsRef<str>>(list: ::std::vec::Vec<T>) -> ::std::result::Result<::std::vec::Vec<*const ::std::os::raw::c_char>, (&'static str, ::std::string::String)> {
@@ -754,7 +743,7 @@ fn shim(name: &str, sig: &Sig) -> String {
         let n = k + 1;
         let read = |field: &str| format!("unsafe {{ (*__v2_a.add({k})).{field} }}");
         // 15.4's rich parameters, spelled from the type as written.
-        if let Some(setup_line) = rich_arg(p, k, n, &crate::ffi::call::which_arg(sig, k)) {
+        if let Some(setup_line) = rich_arg(p, k, n) {
             setup.push_str(&setup_line);
             args.push(format!("__v2_a{n}"));
             continue;
@@ -873,14 +862,14 @@ fn inside(spelling: &str, open: char, close: char) -> &str {
 
 /// A rich parameter's line in the shim (15.4), or `None` for one of 15.3's table: a slice from
 /// V2's two words `{data, len}`, a struct read from V2's copy, a reference to it, a callback's
-/// pointer transmuted. `which` names the argument in an error of the shim's own.
-fn rich_arg(p: &Param, k: usize, n: usize, which: &str) -> Option<String> {
+/// pointer transmuted.
+fn rich_arg(p: &Param, k: usize, n: usize) -> Option<String> {
     let slot = format!("(*__v2_a.add({k})).p");
     let s = &*p.spelling;
     Some(if p.slice && of_texts(&p.c) {
         let item = if s.contains("String") { "::std::string::String" } else { "&str" };
         let by_ref = if s.starts_with('&') { "&" } else { "" };
-        format!("        let __v2_a{n}: ::std::vec::Vec<{item}> = v2::texts(unsafe {{ {slot} }}, {which:?})?;\n        let __v2_a{n} = {by_ref}__v2_a{n};\n")
+        format!("        let __v2_a{n}: ::std::vec::Vec<{item}> = v2::texts(unsafe {{ {slot} }});\n        let __v2_a{n} = {by_ref}__v2_a{n};\n")
     } else if p.slice {
         // `Vec<T>` or `&Vec<T>`, else a slice.
         let vec = s.contains('<');

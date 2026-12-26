@@ -5,3 +5,4 @@ ImportError 26 block 'member' exports 'get', but does not define it as a functio
 ImportError 'f' was left out of @export { * } in block 'star': it has several definitions
 'twice' was left out of @export { * } in block 'star': its signature cannot be read
 'hidden' was left out of @export { * } in block 'star': it is static
+BuildError ["block 'refused' failed to compile", "in generated wrapper for 'given'"]

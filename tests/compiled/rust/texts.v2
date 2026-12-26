@@ -52,15 +52,8 @@ said(() => concat([5]))
 said(() => last(["a", "b\0c"]))
 said(() => letters(null))
 said(() => letters("abc"))
-extern "c" {
-    void* calloc(size_t n, size_t size);
-    void* memset(void* p, int c, size_t n);
-    void free(void* p);
-}
-let odd = calloc(3, 1)
-memset(odd, 255, 2)
-said(() => join(["a", odd], ""))
-free(odd)
+said(() => join(["a", b"b"], ""))
+said(() => join([[97, 98]], ""))
 @rust no {
     fn sort(xs: &mut [String]) { xs.sort(); }
     fn keep(xs: &[&'static str]) -> usize { xs.len() }

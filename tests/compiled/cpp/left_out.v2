@@ -26,6 +26,7 @@
     struct Kept { int v; Kept(const Kept&) = delete; };
     int all(const std::vector<Kept>& ks) { return ks.size(); }
     std::function<int(int)> adder(int x) { return [x](int y) { return x + y; }; }
+    __attribute__((noinline, error("use \"take\" or C:\\new"))) int old(int x) { static int n; return n += x; }
     @export { * }
 }
 import { config, take, bump, other, names, hand, sum } from a
@@ -38,25 +39,20 @@ try { import { given } from a } catch e { why(e) }
 try { import { call } from a } catch e { why(e) }
 try { import { all } from a } catch e { why(e) }
 try { import { adder } from a } catch e { why(e) }
-// One that is named is an error.
-try {
-    @cpp b {
-        struct Handed { int v; Handed() = default; explicit Handed(const Handed&) = default; };
-        int twice(int x) { return 2 * x; }
-        int given(Handed h) { return h.v; }
-        @export { twice, given }
-    }
-} catch e { print(e.type, e.message.split(": ")[0:2]) }
+try { import { old } from a } catch e { print("use \"take\" or C:\\new" in e.message) }
 // Its items are strs, and never null.
 @cpp texts {
     #include <string>
     #include <vector>
     size_t letters(const std::vector<std::string>& v) { size_t n = 0; for (auto& s : v) n += s.size(); return n; }
     std::vector<std::string> cut(int n) { return std::vector<std::string>(n, std::string("a\0b", 3)); }
-    @export { letters, cut }
+    size_t given(const std::vector<const char*>& v) { size_t n = 0; for (auto p : v) n += p != nullptr; return n; }
+    @export { letters, cut, given }
 }
-import { letters, cut } from texts
+import { letters, cut, given } from texts
 for xs in [["ab", "c"], ["ab", null], [b"ab"]] {
     try { print(letters(xs)) } catch e { print(e.type, e.message) }
 }
 try { cut(2) } catch e { print(e.type, e.message) }
+// A pointer may be.
+print(given(["a", null, "b"]))

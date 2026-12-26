@@ -54,3 +54,12 @@ try {
 } catch e {
     print(e.message)
 }
+// What `*` leaves out as the compiler refuses its wrapper is an error when it is named.
+try {
+    @cpp refused {
+        struct Handed { int v; Handed() = default; explicit Handed(const Handed&) = default; };
+        int twice(int x) { return 2 * x; }
+        int given(Handed h) { return h.v; }
+        @export { twice, given }
+    }
+} catch e { print(e.type, e.message.split(": ")[0:2]) }

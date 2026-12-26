@@ -1838,8 +1838,8 @@ print(shout("hi"))              // HI!
 
 You don't write `extern "C"`, `#[no_mangle]`, Zig's `export` or any other export boilerplate: V2
 generates a small C-compatible wrapper for each exported function. The wrapper also catches C++
-exceptions, Zig errors and Rust's and Go's errors and panics and turns them into a `ForeignError`
-instead of crashing your program.
+exceptions, Zig errors, and the errors and panics of Rust and Go, and turns them into a
+`ForeignError` instead of crashing your program.
 
 **Files next to the script.** The `.v2` file's folder is an include directory for C and C++, so
 `#include "helpers.h"` finds a header there, and native libraries that a C, C++, Rust or Zig block with
@@ -1858,7 +1858,7 @@ V2 reads each exported function's signature from the source. Supported types:
 | bool      | `bool`                                                    | `bool`                    | `bool`                    | `bool`                    | `bool`   |
 | text in   | `const char*`, `std::string`, `std::string_view`          | `&str`, `String`, `&String` | `[]const u8`              | `string`                  | `str`    |
 | text out  | `const char*`, `char*`, `std::string`                     | `String`, `&str`          | `[]const u8`              | `string`                  | `str`    |
-| bytes in  | `const void*`, `const unsigned char*`, `const std::vector<unsigned char>&` (or `char`) | `&[u8]`, `Vec<u8>` | —    | `[]byte` (a copy)         | `bytes`  |
+| bytes in  | `const void*`, `const unsigned char*`, `const std::vector<unsigned char>&` (or `char`) | `&[u8]`, `Vec<u8>`, `&Vec<u8>` | — | `[]byte` (a copy)         | `bytes`  |
 | bytes out | `std::vector<unsigned char>` (or `char`)                  | `Vec<u8>`                 | —                         | `[]byte`                  | `bytes`  |
 | nothing   | `void`                                                    | `()` / no return type     | `void`                    | no result                 | `null`   |
 | lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`); `std::vector<T>` | `&[T]`, `&mut [T]`, `Vec<T>`, `&Vec<T>` | `[]const T`, `[]T`  | `[]T`                     | `list` |
@@ -2012,10 +2012,9 @@ overloads), export a small wrapper function with a plain signature that calls it
 **Who frees returned strings:** a returned `const char*` must point to memory that stays valid (a
 literal or a static buffer); V2 copies it. A returned `char*` must be a literal, a static buffer, or
 from `malloc`; V2 copies it, and frees one from `malloc`: return a text that a library keeps for
-itself (`strerror`'s) as `const char*`. A Rust `String` or `&str`, a C++ `std::string` and Go's strings and
-slices are handled for you. A Zig slice (text or a list) is copied
-and never freed: return a literal,
-static data or memory you keep.
+itself (`strerror`'s) as `const char*`. A Rust `String` or `&str`, a C++ `std::string` and Go's
+strings and slices are handled for you. A Zig slice (text or a list) is copied and never freed:
+return a literal, static data or memory you keep.
 
 **`null` and named arguments:** a `const char*` parameter accepts `null` (passed as `NULL`), and so
 does a C pointer; `std::string`, `std::vector`, `&str`, `String`, Rust slices, `Vec` and references

@@ -772,8 +772,8 @@ fn slice_arg(p: &Param, v: &Value, keep: &mut Keep) -> Result<Slot, String> {
     let bytes = to.is_byte() && (*konst || matches!(&*p.spelling, "[]byte" | "[]uint8"));
     let (data, n) = match v {
         Value::List(l) => {
-            // (A `std::string` is never null.)
-            if super::cdecl::vector_type(&p.spelling).ends_with("string>") {
+            // A list of texts (`&[&str]`, `std::vector<std::string>`): never null, nor a pointer or a list of a text's bytes.
+            if to.is_text_pointer() && !super::cdecl::vector_type(&p.spelling).ends_with("*>") {
                 if let Some((i, item)) = l.borrow().iter().enumerate().find(|(_, item)| !matches!(item, Value::Str(_))) {
                     return Err(format!("item {i}: expected a str, got {}", item.type_name()));
                 }

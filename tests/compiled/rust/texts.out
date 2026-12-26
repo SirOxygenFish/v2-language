@@ -4,12 +4,13 @@ true true none 0
 ForeignError: No such file or directory (os error 2)
 ConvertError: a returned string has a NUL byte
 ForeignError: index out of bounds: the len is 0 but the index is 0
-ConvertError: argument 1 ('xs', &[String]) of 'join': item 1: null is not a string
-ConvertError: argument 1 ('xs', &[&str]) of 'concat': item 0: expected a native pointer, null or a str, got int
+ConvertError: argument 1 ('xs', &[String]) of 'join': item 1: expected a str, got null
+ConvertError: argument 1 ('xs', &[&str]) of 'concat': item 0: expected a str, got int
 ConvertError: argument 1 ('xs', Vec<String>) of 'last': item 1: string contains a NUL byte at index 1
 ConvertError: argument 1 ('xs', &Vec<String>) of 'letters': expected a list, got null
 ConvertError: argument 1 ('xs', &Vec<String>) of 'letters': expected a list, got str
-ConvertError: argument 1 ('xs', &[String]) of 'join': item 1: it is not valid UTF-8
+ConvertError: argument 1 ('xs', &[String]) of 'join': item 1: expected a str, got bytes
+ConvertError: argument 1 ('xs', &[String]) of 'join': item 0: expected a str, got list
 ImportError: 'sort' was left out of @export { * } in block 'no': parameter 1 has unsupported type &mut [String]
 ImportError: 'keep' was left out of @export { * } in block 'no': parameter 1 has type &[&'static str], but V2's list lives only during the call: take &[&str]
 ImportError: 'each' was left out of @export { * } in block 'no': parameter 1: a callback's parameter type &str isn't a number, bool or #[repr(C)] struct
