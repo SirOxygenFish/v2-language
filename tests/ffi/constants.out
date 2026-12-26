@@ -16,5 +16,13 @@ HUGE_BITS false
 PING false
 OPEN false
 func 65 5
+2.220446049250313e-16 2.200000047683716 b"\r\n" b"AB\t\"\\?" 27 -1
+0 13 27 39 40 97 98 true
+NEEDS_SIZE false
+KEY_SIZE false
+KEY_NEXT false
 0 10 11 11
 ["abs", "FAST", "OFF", "SLOW"]
+Linux x86_64 65 25 false
+{"path": "", "xs": [0, 0, 0, 0, 0, 0, 0, 0]} 4096 8
+LibraryError an array's size must be a number

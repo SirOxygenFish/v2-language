@@ -10,22 +10,22 @@ TypeError: a pointer has no end to count from: give both places from its start, 
 TypeError: slice bounds must be int, got float
 [{"x": 0.0, "y": 3.0}, {"x": 1.5, "y": 2.0}] [{"x": 1.5, "y": 2.0}] []
 TypeError: cannot slice struct FILE*: V2 can't tell what it points at
-ConvertError: argument 1 ('p', void*) of 'free': got str — declare the parameter const void* to pass a string
-ConvertError: argument 1 ('p', void*) of 'free': got bytes — declare the parameter const void* to pass bytes
-ConvertError: argument 1 ('p', unsigned char*) of 'memset': got str — declare the parameter const char* to pass a string
-ConvertError: argument 1 ('p', unsigned char*) of 'memset': got bytes — declare the parameter const unsigned char* to pass bytes
-ConvertError: argument 1 ('to', char*) of 'strcpy': got bytes — declare the parameter const unsigned char* to pass bytes
+ConvertError: argument 1 ('p', void*) of 'free': got str — declare it const void* if the function only reads it; one that writes to it or frees it takes a native pointer
+ConvertError: argument 1 ('p', void*) of 'free': got bytes — declare it const void* if the function only reads it; one that writes to it or frees it takes a native pointer
+ConvertError: argument 1 ('p', unsigned char*) of 'memset': got str — declare it const char* if the function only reads it; one that writes to it takes a list
+ConvertError: argument 1 ('p', unsigned char*) of 'memset': got bytes — declare it const unsigned char* if the function only reads it; one that writes to it takes a list
+ConvertError: argument 1 ('to', char*) of 'strcpy': got bytes — declare it const unsigned char* if the function only reads it; one that writes to it or frees it takes a native pointer
 ConvertError: argument 2 ('from', const void*) of 'memcpy': expected a native pointer or null, got int
 ConvertError: argument 2 ('from', const void*) of 'memcpy': string contains a NUL byte at index 1
 ConvertError: argument 2 ('from', const void*) of 'memcpy': expected a native pointer or null, got list — declare the parameter as a pointer to what the items are, as in unsigned char*
 {"x": 1.0, "y": 2.5}
-{"y": 7, "x": 1.0}
+{"y": 7.0, "x": 1.0}
 {"c": 0, "in": {"n": 0, "name": null, "at": null}, "xs": [0, 0]}
 0
 ConvertError: argument 1 ('to', struct pair*) of 'memcpy': the dict has no 'x', a field of struct pair
-[90, 85, 1.5]
-[0.0, 85, 1.5]
-[0.0, 1, 0.1]
+[90.0, 85.0, 1.5]
+[0.0, 85.0, 1.5]
+[0.0, 1.0, 0.1]
 [{"quot": 0, "rem": 0}, {"quot": 1, "rem": 2}, {"quot": 0, "rem": 0}]
 [{"a": {"quot": 0, "rem": 0}, "b": {"quot": 0, "rem": 0}}]
 ConvertError: struct texts*.data: V2 can't store bytes through a pointer: its copy would outlive the call; store a native pointer

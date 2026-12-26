@@ -1,7 +1,7 @@
 256 -1 1 3 294
 256 256 0 3 3 256 0
 [248, 248, 252]
-ConvertError: argument 1 ('p', unsigned char*) of 'fill': got bytes — declare the parameter const unsigned char* to pass bytes
+ConvertError: argument 1 ('p', unsigned char*) of 'fill': got bytes — declare it const unsigned char* if the function only reads it; one that writes to it takes a list
 ConvertError: argument 1 ('s', const std::string&) of 'len': expected a str, got bytes
 ConvertError: argument 1 ('xs', &[u8]) of 'total': expected a list or bytes, got str
 ConvertError: argument 1 ('xs', &mut [u8]) of 'flip': expected a list, got bytes

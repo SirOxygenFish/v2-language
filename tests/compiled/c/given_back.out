@@ -1,0 +1,18 @@
+97 98 255 99 [{"src": "abcd", "size": 4, "pos": 3}, {"src": b"\x00\xff\x01", "size": 3, "pos": 2}]
+[{"src": b"\x00\xff\x01", "size": 3, "pos": 3}, {"src": "abcd", "size": 4, "pos": 3}] 1
+116 {"data": "text", "len": 4, "sent": 4}
+97 {"data": b"a\x00b", "len": 3, "sent": 3}
+-1 {"data": b"\xff\xd8\xff", "len": 3, "sent": 3}
+{"s": "Xbc", "n": 0} ["Xef", "Xhi"] [b"X\x00b", b"\xff\xfe"]
+{"name": "new", "tag": "v", "count": 9}
+{"name": "mine", "tag": "w", "count": 10}
+["A", "B"]
+["changed", "B"]
+[1, 2, 0]
+[1, 2, 3]
+[[9], [9]]
+[1.5] [0.0] [1, 2]
+[0.0] [0.0] [-1, 1]
+{"x": 1.0, "y": 0.1} [{"x": 0.1, "y": 2.0}, {"x": 0.5, "y": 0.1}]
+-1 [-1, -2, 3]
+{"x": 3.5, "y": 2.0}

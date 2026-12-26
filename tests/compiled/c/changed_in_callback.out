@@ -9,7 +9,7 @@ const pair {"a": 1, "b": 5}
 by value {"a": 1, "b": 5}
 const inside {"in": {"a": 1, "b": 5}, "n": 2} {"a": 1, "b": 5}
 inside {"in": {"a": 2, "b": 5}, "n": 2} {"a": 2, "b": 5}
-replaced {"in": {"a": 3, "b": 9}, "n": 2} {"a": 3, "b": 9}
+replaced {"in": {"a": 7, "b": 8}, "n": 2} {"a": 3, "b": 9}
 nested [2, 3, 4] [10]
 argument 1 ('xs', uint64_t*) of 'over': after the call, item 1: 18446744073709551615 does not fit in a V2 int [100, 2, 33]
 argument 1 ('w', struct wide*) of 'over_dict': after the call, field 'big': 18446744073709551615 does not fit in a V2 int {"n": 77, "big": 2}

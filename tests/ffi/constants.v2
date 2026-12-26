@@ -28,6 +28,12 @@ for name in ["TWICE", "LOOP", "GONE", "__GNUC__", "linux", "HUGE_BITS", "PING", 
 // A function wins over a macro of its name; one declared as (name)(…) is read too.
 print(type(c.toupper), c.toupper(97), c.labs(-5))
 
+// Floats in a cast, as gcc has DBL_MAX; escapes in texts, characters and enums, an enum's names after a value with sizeof
+// from the next value on, and a function that takes such an enum.
+print(c.EPSILON, c.GAMMA, c.LINE_END.encode(), c.ESCAPED.encode(), c.ESCAPE, c.MINUS)
+print(c.KEY_NONE, c.KEY_RETURN, c.KEY_ESCAPE, c.KEY_QUOTE, c.KEY_AFTER, c.KEY_A, c.KEY_B, c.isalpha(c.KEY_A) != 0)
+for name in ["NEEDS_SIZE", "KEY_SIZE", "KEY_NEXT"] { print(name, name in c) }
+
 // An enum of the body, with `as`.
 extern "c" as own {
     enum mode { OFF, SLOW = 10, FAST };
@@ -35,3 +41,41 @@ extern "c" as own {
 }
 print(own.OFF, own.SLOW, own.FAST, own.abs(-own.FAST))
 print(own.keys())
+
+// The body's own #define lines, which the preprocessor reads with their #if: values, and the sizes of arrays.
+extern "c" as sizes {
+    #include <limits.h>
+    #ifdef __linux__
+    #define LEN 65
+    #elif defined __APPLE__
+    #define LEN 256
+    #define MAC 1
+    #else
+    #define LEN 9
+    #endif
+    #define ROOM (4 * 2)
+    #define STEP 10
+    #undef STEP
+    #define STEP 20 + 5
+    struct utsname { char sysname[LEN]; char nodename[LEN]; char release[LEN]; char version[LEN]; char machine[LEN]; char domainname[LEN]; };
+    int uname(struct utsname* name);
+    struct wide { char path[PATH_MAX]; int xs[ROOM]; };
+    void* memset(struct wide* w, int c, size_t n);
+}
+let u = {}
+sizes.uname(u)
+print(u.sysname, u.machine, sizes.LEN, sizes.STEP, "MAC" in sizes)
+let w = {}
+sizes.memset(w, 0, 0)
+print(w, sizes.PATH_MAX, sizes.ROOM)
+// A size that the body gives two values.
+try {
+    extern "c" as twice {
+        #define N 4
+        struct a { char x[N]; };
+        #undef N
+        #define N 8
+        struct b { char x[N]; };
+        void* memset(struct a* a, int c, size_t n);
+    }
+} catch e { print(e.type, e.message) }

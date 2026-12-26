@@ -953,10 +953,11 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
                     Err(Flow::Error(e)) => (Value::Error(e), true),
                     Err(other) => return Err(other),
                 };
-                // (One that C changed inside a list or dict that kept its old values, as one of the new ones didn't fit.)
-                if raised {
-                    given.extend(written.keys().filter_map(|addr| Some(made.get(addr)?.1.clone())));
-                }
+                // And those inside them: what they are in may not go back itself, as it is `const` or as one of its new values
+                // didn't fit.
+                let an_argument = |addr: usize| given.iter().any(|v| matches!(v, Value::List(l) if l.addr() == addr) || matches!(v, Value::Dict(d) if d.addr() == addr));
+                let inner: Vec<Value> = written.keys().filter(|addr| !an_argument(**addr)).filter_map(|addr| Some(made.get(addr)?.1.clone())).collect();
+                given.extend(inner);
                 WROTE.set(true);
                 SAME.set(Same { sent: made, written });
                 return Ok(Value::list(vec![v, Value::list(given), Value::Bool(raised)]));

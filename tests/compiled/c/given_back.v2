@@ -1,0 +1,91 @@
+// requires: c
+// DOCS 12.2: after a call a list or a dict has what C changed, wherever C reached it, and is as it was where C changed
+// nothing: a text or bytes behind a pointer too, whose copy went with the call.
+@c lib {
+    #include <stddef.h>
+    #include <stdint.h>
+    #include <string.h>
+    struct in { const void* src; size_t size; size_t pos; };
+    int next(struct in* ins, int n) { struct in* i = &ins[n]; return i->pos < i->size ? ((const unsigned char*)i->src)[i->pos++] : -1; }
+    void swap(struct in* ins) { struct in x = ins[0]; ins[0] = ins[1]; ins[1] = x; }
+
+    struct packet { const char* data; int len, sent; };
+    int send(struct packet* p) { p->sent = p->len; return p->data[0]; }
+
+    struct text { char* s; int n; };
+    void mark(struct text* t) { t->s[0] = 'X'; }
+    void mark_all(char** ts, int n) { for (int i = 0; i < n; i++) ts[i][0] = 'X'; }
+
+    struct rec { char name[8]; const char* tag; int count; };
+    void both(struct rec* a, struct rec* b) { strcpy(a->name, "new"); b->count = 9; }
+    void texts(const char** a, const char** b) { a[0] = "A"; b[1] = "B"; }
+    void during(struct rec* a, void (*f)(void)) { f(); a->count++; }
+    void names_during(const char** names, void (*f)(void)) { f(); }
+
+    struct span { int* data; int n; };
+    void by_value(struct span s) { for (int i = 0; i < s.n; i++) s.data[i] = i + 1; }
+    void by_const(const struct span* s) { for (int i = 0; i < s->n; i++) s->data[i] = i + 1; }
+    void rows(int* const* m, int n) { for (int i = 0; i < n; i++) m[i][0] = 9; }
+
+    void mean(const double* xs, int n, double* out, float* rest) { double s = 0; for (int i = 0; i < n; i++) s += xs[i]; *out = s / n; (void)rest; }
+    struct point { double x; float y; };
+    void idle(struct point* p, struct point* ps) { (void)p; (void)ps; }
+    int8_t* samples(void) { static int8_t x[3] = {-1, -2, 3}; return x; }
+    @export { next, swap, send, mark, mark_all, both, texts, during, names_during, by_value, by_const, rows, mean, idle, samples }
+}
+import { next, swap, send, mark, mark_all, both, texts, during, names_during, by_value, by_const, rows, mean, idle, samples } from lib
+
+// C moves its place forward and leaves the pointer.
+let ins = [{src: "abcd", size: 4, pos: 0}, {src: b"\x00\xff\x01", size: 3, pos: 1}]
+print(next(ins, 0), next(ins, 0), next(ins, 1), next(ins, 0), ins)
+swap(ins)
+print(ins, next(ins, 0))
+for data in ["text", b"a\0b", b"\xff\xd8\xff"] {
+    let p = {data: data, len: len(data), sent: 0}
+    print(send(p), p)
+}
+// Where the pointer isn't to const, C may write into the text itself.
+let t = {s: "abc", n: 0}
+mark(t)
+let ts = ["def", "ghi"]
+mark_all(ts, 2)
+let bs = [b"a\0b", b"\xff\xfe"]
+mark_all(bs, 1)
+print(t, ts, bs)
+// The same list or dict twice, and one that a callback changes meanwhile.
+let r = {name: "old", tag: "v", count: 1}
+both(r, r)
+print(r)
+during(r, () => { r.name = "mine"; r.tag = "w" })
+print(r)
+let two = ["x", "y"]
+texts(two, two)
+print(two)
+names_during(two, () => { two[0] = "changed" })
+print(two)
+// A pointer inside what goes by value or to const.
+let xs = [0, 0, 0]
+by_value({data: xs, n: 2})
+print(xs)
+by_const({data: xs, n: 3})
+print(xs)
+let m = [[1], [2]]
+rows(m, 2)
+print(m)
+// A C float is a float after the call, also one that C made 0.0.
+for list in [[1, 2], [-1, 1]] {
+    let out = [0]
+    let rest = [0]
+    mean(list, 2, out, rest)
+    print(out, rest, list)
+}
+let p = {x: 1, y: 0.1}
+let ps = [{x: 0.1, y: 2}, {x: 0.5, y: 0.1}]
+idle(p, ps)
+print(p, ps)
+print(samples()[0], samples()[0:3])
+// A struct in a list is a new dict only when C changed it.
+let first = ps[0]
+idle(p, ps)
+first.x = 3.5
+print(ps[0])

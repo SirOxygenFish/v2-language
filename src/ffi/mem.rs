@@ -20,11 +20,13 @@ use crate::runtime::value::{DictMap, Value};
 pub(crate) struct Keep {
     pub strings: Vec<Vec<u8>>,
     buffers: Vec<Vec<u64>>,
-    /// The copies to copy back, by their address in `made`, each with its argument's index, for messages
-    /// (`which_arg`).
+    /// The copies to copy back, those that a pointer not to `const` leads to, by their address in `made`, outermost
+    /// first, each with the index of its argument, for messages (`which_arg`).
     pub writeback: Vec<(usize, usize)>,
-    /// The lists and dicts copied in, by the address of their copy: what a pointer C leaves at
-    /// one reads back as (16.8).
+    /// The argument being converted.
+    pub arg: usize,
+    /// The lists and dicts copied in, and inside them the bytes and the texts that a pointer wouldn't give back, by the
+    /// address of their copy: what a pointer to one reads back as (16.8).
     made: HashMap<usize, Made>,
     /// The lists and dicts that are being copied in, by their address, outermost first.
     open: Vec<usize>,
@@ -42,29 +44,13 @@ thread_local! {
     pub(crate) static WRITTEN: RefCell<Option<IndexMap<usize, Given>>> = const { RefCell::new(None) };
 }
 
-/// A list (`count` items of `elem`) or a dict (`count` 1, `elem` its struct) copied in.
+/// A list (`count` items of `elem`), a dict (`count` 1, `elem` its struct), or a str or bytes (no items) copied in.
 struct Made {
     value: Value,
     elem: CTy,
     count: usize,
     /// The copy's bytes before the call, where only what C changed goes back.
     before: Vec<u8>,
-}
-
-impl Made {
-    /// Whether C left the number or bool of type `ty` alone that is `at` bytes into the copy at `p`. It isn't copied back:
-    /// 90 given for a `double` is still 90, 0.1 for a `float` 0.1, and what another copy of the list has for it stays.
-    fn untouched(&self, p: *const u8, at: usize, ty: &CTy) -> bool {
-        let size = match ty.get() {
-            CTy::Bool => 1,
-            CTy::Int { size, .. } => usize::from(*size),
-            CTy::F32 => 4,
-            CTy::F64 => 8,
-            _ => return false,
-        };
-        // SAFETY: inside the copy, which is as long as `before`.
-        self.before.get(at..at + size).is_some_and(|b| b == unsafe { std::slice::from_raw_parts(p.add(at), size) })
-    }
 }
 
 impl Keep {
@@ -78,11 +64,12 @@ impl Keep {
     }
 
     /// A copy of `value` in memory of its own, for a pointer (16.8): `count` items of `elem`, each written by `write`.
-    /// `changes`: after the call only what C changed goes back, so its bytes are kept. 10.5's limits hold here too.
-    fn copy_in(&mut self, value: &Value, elem: &CTy, count: usize, changes: bool, write: impl FnOnce(*mut u8, &mut Keep) -> Result<(), String>) -> Result<usize, String> {
-        let (addr, kind) = match value {
-            Value::List(l) => (l.addr(), "list"),
-            Value::Dict(d) => (d.addr(), "dict"),
+    /// Unless it is to `const`, what C changed goes back after the call. 10.5's limits hold here too.
+    fn copy_in(&mut self, value: &Value, elem: &CTy, count: usize, konst: bool, write: impl FnOnce(*mut u8, &mut Keep) -> Result<(), String>) -> Result<usize, String> {
+        let (addr, kind, empty) = match value {
+            Value::List(l) => (l.addr(), "list", false),
+            // (`{}` has every field after the call, not only what C changed.)
+            Value::Dict(d) => (d.addr(), "dict", d.borrow().is_empty()),
             _ => unreachable!("only these are copied in"),
         };
         if self.open.contains(&addr) {
@@ -93,13 +80,31 @@ impl Keep {
         }
         let size = elem.size_align().map_or(0, |(size, _)| size) * count;
         let p = self.alloc(size);
+        if !konst {
+            self.writeback.push((p as usize, self.arg));
+        }
         self.open.push(addr);
         write(p, self)?;
         self.open.pop();
         // SAFETY: the memory just made and written.
-        let before = if changes { unsafe { std::slice::from_raw_parts(p, size) }.to_vec() } else { Vec::new() };
+        let before = if konst || empty { Vec::new() } else { unsafe { std::slice::from_raw_parts(p, size) }.to_vec() };
         self.made.insert(p as usize, Made { value: value.clone(), elem: elem.clone(), count, before });
         Ok(p as usize)
+    }
+}
+
+impl Keep {
+    /// V2's own value for a pointer to `at`, where this call made a copy of it. Unless the pointer is to `const`, a list or
+    /// dict is copied back first, and a str or bytes is what C made of it in place.
+    fn own(&self, at: usize, konst: bool, done: &mut HashSet<usize>) -> Option<Result<Value, String>> {
+        let m = self.made.get(&at)?;
+        Some(match &m.value {
+            Value::List(_) | Value::Dict(_) if !konst && !done.contains(&at) => copy_back(at, self, done).map(|()| m.value.clone()),
+            Value::Str(_) if !konst && m.rewritten(at) => text_at(at as *const u8),
+            // SAFETY: the copy, which is one byte longer.
+            Value::Bytes(b) if !konst && m.rewritten(at) => Ok(Value::Bytes(unsafe { std::slice::from_raw_parts(at as *const u8, b.len()) }.into())),
+            v => Ok(v.clone()),
+        })
     }
 }
 
@@ -128,16 +133,14 @@ pub(crate) fn c_bytes(bytes: &[u8], strings: &mut Vec<Vec<u8>>) -> *const c_void
 
 /// Why `v`, a str or bytes, can't go to a pointer to `to` through which C may write.
 pub(crate) fn not_const(v: &Value, to: &CTy) -> Option<String> {
-    let as_const = match to {
-        CTy::Void => "const void*",
-        CTy::Int { size: 1, .. } => "const char*",
+    let (got, constant) = match (v, to) {
+        (Value::Str(_) | Value::Bytes(_), CTy::Void) => (v.type_name(), "const void*"),
+        (Value::Str(_), CTy::Int { size: 1, .. }) => ("str", "const char*"),
+        (Value::Bytes(_), CTy::Int { size: 1, .. }) => ("bytes", "const unsigned char*"),
         _ => return None,
     };
-    match v {
-        Value::Str(_) => Some(format!("got str — declare the parameter {as_const} to pass a string")),
-        Value::Bytes(_) => Some(format!("got bytes — declare the parameter {} to pass bytes", if as_const == "const char*" { "const unsigned char*" } else { as_const })),
-        _ => None,
-    }
+    let other = if matches!(to, CTy::Int { plain_char: false, .. }) { "takes a list" } else { "or frees it takes a native pointer" };
+    Some(format!("got {got} — declare it {constant} if the function only reads it; one that writes to it {other}"))
 }
 
 /// A type whose values V2 reads and writes: what a typed pointer points at and a list's items
@@ -214,13 +217,8 @@ fn read_in(p: *const u8, ty: &CTy, call: &mut Option<(&Keep, &mut HashSet<usize>
             CTy::F64 => Value::Float(p.cast::<f64>().read_unaligned()),
             CTy::Ptr { konst, .. } => {
                 let addr = p.cast::<usize>().read_unaligned();
-                match call.as_mut().and_then(|(keep, done)| Some((*keep, keep.made.get(&addr)?, done))) {
-                    Some((keep, m, done)) => {
-                        if !*konst && !done.contains(&addr) {
-                            copy_back(addr, keep, done)?;
-                        }
-                        m.value.clone()
-                    }
+                match call.as_mut().and_then(|(keep, done)| keep.own(addr, *konst, done)) {
+                    Some(own) => own?,
                     None => pointer_value(addr, ty)?,
                 }
             }
@@ -372,25 +370,31 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
             let CTy::Func(f) = to else { unreachable!("matched above") };
             super::callback::make(v, f).map(|p| p as usize)
         }
-        Value::Str(_) | Value::Bytes(_) if ty.is_text_pointer() || ty.reads_bytes() => match (v, keep) {
-            (Value::Str(s), Some(k)) => c_string(s, &mut k.strings).map(|p| p as usize),
-            (Value::Bytes(b), Some(k)) => Ok(c_bytes(b, &mut k.strings) as usize),
-            _ => Err(format!("V2 can't store {} through a pointer: its copy would outlive the call; store a native pointer", if let Value::Str(_) = v { "a str" } else { "bytes" })),
-        },
+        Value::Str(_) | Value::Bytes(_) if ty.is_text_pointer() || ty.reads_bytes() => {
+            let (p, k) = match (v, keep) {
+                (Value::Str(s), Some(k)) => (c_string(s, &mut k.strings)?, k),
+                (Value::Bytes(b), Some(k)) => (c_bytes(b, &mut k.strings), k),
+                _ => return Err(format!("V2 can't store {} through a pointer: its copy would outlive the call; store a native pointer", if let Value::Str(_) = v { "a str" } else { "bytes" })),
+            };
+            // (Read back as text, a str behind a `const char*` is the same one.)
+            if !k.open.is_empty() && !(konst && ty.is_text_pointer() && matches!(v, Value::Str(_))) {
+                k.made.insert(p as usize, Made { value: v.clone(), elem: CTy::Void, count: 0, before: Vec::new() });
+            }
+            Ok(p as usize)
+        }
         Value::List(l) if knowable(to) => {
             let Some(keep) = keep else { return Err("V2 can't store a list through a pointer: its copy would outlive the call".into()) };
             let items: Vec<Value> = l.borrow().clone();
             let size = to.size_align().map_or(0, |(s, _)| s);
-            keep.copy_in(v, to, items.len(), !konst, |p, keep| {
+            keep.copy_in(v, to, items.len(), konst, |p, keep| {
                 // SAFETY: inside the array just allocated.
                 let mut each = items.iter().enumerate();
                 each.try_for_each(|(i, item)| write(unsafe { p.add(i * size) }, to, item, Some(&mut *keep)).map_err(|why| within(format_args!("item {i}"), why)))
             })
         }
-        Value::Dict(d) if matches!(to, CTy::Struct(_)) => {
+        Value::Dict(_) if matches!(to, CTy::Struct(_)) => {
             let Some(keep) = keep else { return Err("V2 can't store a dict through a pointer: its copy would outlive the call".into()) };
-            // (`{}` has every field after the call, not only what C changed.)
-            keep.copy_in(v, to, 1, !konst && !d.borrow().is_empty(), |p, keep| write(p, to, v, Some(keep)))
+            keep.copy_in(v, to, 1, konst, |p, keep| write(p, to, v, Some(keep)))
         }
         Value::Str(_) | Value::Bytes(_) if not_const(v, to).is_some() => Err(not_const(v, to).expect("just asked")),
         other => {
@@ -425,21 +429,16 @@ pub(crate) fn given(v: &Value, to: &CTy) -> String {
 /// copies already copied back during this call's write-back.
 pub(crate) fn copy_back(at: usize, keep: &Keep, done: &mut HashSet<usize>) -> Result<(), String> {
     let m = &keep.made[&at];
-    let p = at as *const u8;
     done.insert(at);
     let noted = WRITTEN.with_borrow(|w| w.is_some());
     let note = |addr: usize, given: Given| WRITTEN.with_borrow_mut(|w| drop(w.as_mut().map(|w| w.insert(addr, given))));
-    match &m.value {
-        Value::List(l) => {
+    match (&m.value, m.elem.get()) {
+        (Value::List(l), _) => {
             let size = m.elem.size_align().map_or(0, |(s, _)| s);
             let mut given = Vec::new();
             let r = (0..m.count).try_for_each(|i| {
-                let v = if m.untouched(p, i * size, &m.elem) {
-                    None
-                } else {
-                    // SAFETY: inside the array the call was given.
-                    Some(read_in(unsafe { p.add(i * size) }, &m.elem, &mut Some((keep, &mut *done))).map_err(|why| format!("item {i}: {why}"))?)
-                };
+                let old = l.borrow().get(i).cloned();
+                let v = m.changed(at, i * size, &m.elem, old.as_ref(), keep, done).map_err(|why| format!("item {i}: {why}"))?;
                 if noted {
                     given.push(v.clone());
                 }
@@ -451,19 +450,90 @@ pub(crate) fn copy_back(at: usize, keep: &Keep, done: &mut HashSet<usize>) -> Re
             note(l.addr(), Given::Items(given));
             r
         }
-        Value::Dict(d) => {
-            let fresh = read_in(p, &m.elem, &mut Some((keep, done)))?;
-            let (Value::Dict(fields), CTy::Struct(def)) = (&fresh, m.elem.get()) else { return Ok(()) };
-            let mut fields = fields.borrow_mut();
-            for f in def.fields.iter().filter(|f| m.untouched(p, f.offset, &f.ty)) {
-                fields.remove(&f.name);
-            }
+        (Value::Dict(d), CTy::Struct(def)) => {
+            let fields = m.changed_fields(at, 0, def, d, keep, done)?;
             let mut map = d.borrow_mut();
             fields.iter().for_each(|(k, v)| drop(map.insert(k.clone(), v.clone())));
-            note(d.addr(), Given::Fields(std::mem::take(&mut *fields)));
+            note(d.addr(), Given::Fields(fields));
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+impl Made {
+    /// Whether C changed this str or bytes, whose copy is at `at`, in place.
+    fn rewritten(&self, at: usize) -> bool {
+        let bytes: &[u8] = match &self.value {
+            Value::Str(s) => s.as_bytes(),
+            Value::Bytes(b) => b,
+            _ => return false,
+        };
+        // SAFETY: the copy, which is one byte longer.
+        bytes != unsafe { std::slice::from_raw_parts(at as *const u8, bytes.len()) }
+    }
+
+    /// What goes back from the `ty` that is `offset` bytes into this copy, at `at`, in place of `old`, which V2 has there
+    /// by now: `None` where C left it alone, so 0.1 given for a `float` is still 0.1, and what a callback or another copy
+    /// of the same list put there stays. An int in the place of a C float is one after the call, whatever C did: `[0]`
+    /// for a `double*` never comes back as an int. What a pointer leads to goes back on its own.
+    fn changed(&self, at: usize, offset: usize, ty: &CTy, old: Option<&Value>, keep: &Keep, done: &mut HashSet<usize>) -> Result<Option<Value>, String> {
+        let ty = ty.get();
+        let p = (at + offset) as *const u8;
+        let size = ty.size_align().map_or(0, |(size, _)| size);
+        // SAFETY: inside the copy, which is as long as `before` (or that is empty: all of it goes back).
+        let same = self.before.get(offset..offset + size).is_some_and(|b| b == unsafe { std::slice::from_raw_parts(p, size) });
+        // (`{}` has every field after the call.)
+        let empty = matches!(old, Some(Value::Dict(d)) if d.borrow().is_empty());
+        match (ty, old) {
+            (CTy::Struct(def), Some(Value::Dict(d))) if !self.before.is_empty() && !empty => {
+                let fields = self.changed_fields(at, offset, def, d, keep, done)?;
+                if fields.is_empty() {
+                    return Ok(None);
+                }
+                let mut map = d.borrow().clone();
+                fields.iter().for_each(|(k, v)| drop(map.insert(k.clone(), v.clone())));
+                return Ok(Some(Value::dict(map)));
+            }
+            (CTy::Array(t, n), Some(Value::List(l))) if !self.before.is_empty() => {
+                let size = t.size_align().map_or(0, |(s, _)| s);
+                let mut items: Option<Vec<Value>> = None;
+                for i in 0..*n {
+                    let old = l.borrow().get(i).cloned();
+                    if let Some(v) = self.changed(at, offset + i * size, t, old.as_ref(), keep, done)? {
+                        let items = items.get_or_insert_with(|| l.borrow().clone());
+                        items.resize(items.len().max(i + 1), Value::Null);
+                        items[i] = v;
+                    }
+                }
+                return Ok(items.map(Value::list));
+            }
+            (CTy::F32 | CTy::F64, Some(Value::Int(n))) if same => return Ok(Some(Value::Float(*n as f64))),
+            (CTy::Ptr { konst: false, .. }, _) if same => {
+                // SAFETY: a pointer inside the copy.
+                let to = unsafe { p.cast::<usize>().read_unaligned() };
+                let rewritten = keep.made.get(&to).is_some_and(|m| m.rewritten(to));
+                let own = keep.own(to, false, done).transpose()?;
+                return Ok(own.filter(|_| rewritten));
+            }
+            _ => {}
+        }
+        if same && !empty {
+            return Ok(None);
+        }
+        read_in(p, ty, &mut Some((keep, done))).map(Some)
+    }
+
+    /// `changed` for each field of the struct `def` that is `offset` bytes into this copy, V2's dict for it `d`.
+    fn changed_fields(&self, at: usize, offset: usize, def: &StructDef, d: &crate::runtime::value::Dict, keep: &Keep, done: &mut HashSet<usize>) -> Result<DictMap, String> {
+        let mut fields = DictMap::new();
+        for f in &def.fields {
+            let old = d.borrow().get(&f.name).cloned();
+            if let Some(v) = self.changed(at, offset + f.offset, &f.ty, old.as_ref(), keep, done).map_err(|why| format!("field '{}': {why}", f.name))? {
+                fields.insert(f.name.clone(), v);
+            }
+        }
+        Ok(fields)
     }
 }
 
@@ -504,13 +574,13 @@ fn item(h: &HandleRef, to: &CTy, k: &Value) -> Result<(usize, i64), (&'static st
     Ok(((h.id as i64).wrapping_add(offset) as usize, i))
 }
 
-/// `p[a:b]`: the items from `p[a]` to before `p[b]`, unchecked as `p[i]` is; `bytes` for a pointer to bytes or to `void`,
-/// else a list.
+/// `p[a:b]`: the items from `p[a]` to before `p[b]`, unchecked as `p[i]` is; `bytes` for a pointer to bytes (`is_byte`) or
+/// to `void`, else a list.
 pub(crate) fn get_items(h: &HandleRef, a: Option<i64>, b: Option<i64>) -> Result<Value, (&'static str, String)> {
     let Some(to) = h.pointee.as_deref().map(CTy::get) else { return Err(("TypeError", format!("cannot slice {}: V2 can't tell what it points at", h.type_name))) };
     let a = a.unwrap_or(0);
     let Some(b) = b.filter(|b| a >= 0 && *b >= 0) else { return Err(("TypeError", "a pointer has no end to count from: give both places from its start, as in p[0:n]".into())) };
-    if !matches!(to, CTy::Void | CTy::Int { size: 1, .. }) {
+    if *to != CTy::Void && !to.is_byte() {
         return (a..b).map(|i| get_item(h, to, &Value::Int(i))).collect::<Result<_, _>>().map(Value::list);
     }
     // SAFETY: the script says how much there is (extern is trusted, 16.8).

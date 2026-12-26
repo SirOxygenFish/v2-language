@@ -67,7 +67,7 @@ pub fn parse_extern(text: &str) -> Result<ExternBody, CdeclError> {
         return Ok(ExternBody { preproc, ..ExternBody::default() });
     }
     let mut p = P::with_mode(text, Mode::Extern, Tables::default());
-    Ok(ExternBody { sigs: p.extern_items()?, preproc, constants: constants(p.tables, "") })
+    Ok(ExternBody { sigs: p.extern_items()?, preproc, constants: constants(p.tables, BTreeMap::new()) })
 }
 
 /// A body with `#include` lines, read once the headers are (16.11): the headers' functions (what
@@ -77,26 +77,25 @@ pub fn parse_with_header(header: &str, body: &str) -> Result<(Vec<Sig>, Vec<Loca
     let (header, defines) = header.split_at(header.find("#define ").unwrap_or(header.len()));
     let mut h = P::with_mode(header, Mode::Header, Tables::default());
     let found = h.header_items();
+    // The numbers first: an array's size may be one.
+    let mut values = BTreeMap::new();
+    let rest = h.values(defines.lines().collect(), &mut values);
+    h.tables.enumerators.extend(values.iter().filter_map(|(name, v)| if let Value::Int(n) = v { Some((name.clone(), i128::from(*n))) } else { None }));
     let mut b = P::with_mode(body, Mode::Extern, std::mem::take(&mut h.tables));
     let mut own = b.extern_items()?;
     // A function the header gave a symbol (`__asm__`) keeps it when the body declares it again.
     for (sig, ..) in own.iter_mut().filter(|(s, ..)| s.link.is_none()) {
         sig.link = found.iter().find(|h| h.name == sig.name).and_then(|h| h.link.clone());
     }
-    Ok((found, own, constants(b.tables, defines)))
+    // (What is left may need the body's enumerators.)
+    b.values(rest, &mut values);
+    Ok((found, own, constants(b.tables, values)))
 }
 
-/// The enumerators of `tables`, and those of `defines` (one a line, as `header::preprocess` leaves them) that
-/// are numbers, texts or pointers, in the order of their names.
-fn constants(tables: Tables, defines: &str) -> Constants {
+/// The enumerators of `tables`, and `values`, which hide them, in the order of their names.
+fn constants(tables: Tables, values: BTreeMap<Rc<str>, Value>) -> Constants {
     let mut found: BTreeMap<Rc<str>, Value> = tables.enumerators.iter().filter_map(|(name, n)| Some((name.clone(), Value::Int(i64::try_from(*n).ok()?)))).collect();
-    let mut p = P::with_mode("", Mode::Header, tables);
-    for (name, text) in defines.lines().filter_map(|l| l.strip_prefix("#define ")?.split_once(' ')) {
-        (p.src, p.toks) = (text, tokenize(text));
-        if let Some(v) = p.constant_value() {
-            found.entry(name.into()).or_insert(v);
-        }
-    }
+    found.extend(values);
     found.into_iter().collect()
 }
 
@@ -529,7 +528,11 @@ impl<'a> P<'a> {
             if word.starts_with("include") {
                 cuts.push(here);
             }
-            if let Some((name, n)) = number_macro(word) {
+            // (An `extern`'s come from the preprocessor, which follows `#if`: but one that the body gives another value
+            // has none for an array's size.)
+            if mode == Mode::Extern {
+                word.strip_prefix("undef").map(|name| tables.enumerators.remove(name.split_whitespace().next().unwrap_or("")));
+            } else if let Some((name, n)) = number_macro(word) {
                 tables.enumerators.insert(name.into(), n);
             }
             // Each part of an `#if` that has something of the text in it, from where to where.
@@ -1093,6 +1096,17 @@ impl<'a> P<'a> {
         }
     }
 
+    /// The values of `defines` (`#define NAME TEXT`, as `header::preprocess` leaves them) that are numbers, texts or
+    /// pointers, into `found`; gives the others.
+    fn values(&mut self, mut defines: Vec<&'a str>, found: &mut BTreeMap<Rc<str>, Value>) -> Vec<&'a str> {
+        defines.retain(|line| {
+            let Some((name, text)) = line.strip_prefix("#define ").and_then(|l| l.split_once(' ')) else { return false };
+            (self.src, self.toks) = (text, tokenize(text));
+            self.constant_value().map(|v| found.insert(name.into(), v)).is_none()
+        });
+        defines
+    }
+
     /// What the whole text is worth: one or more `"…"`, a number with a point or an exponent, a number made
     /// a pointer (`((void*)-1)`), or an integer constant expression.
     fn constant_value(&mut self) -> Option<Value> {
@@ -1101,12 +1115,17 @@ impl<'a> P<'a> {
             self.toks.remove(0);
         }
         if self.toks.iter().all(|t| t.kind == CT::Literal && self.src[t.lo..t.hi].starts_with('"')) {
-            let text: String = self.toks.iter().map(|t| &self.src[t.lo + 1..t.hi - 1]).collect();
-            return (!self.toks.is_empty() && !text.contains('\\')).then(|| Value::str(&text));
+            let text = self.toks.iter().map(|t| unescaped(&self.src[t.lo + 1..t.hi - 1])).collect::<Option<Vec<_>>>()?.concat();
+            return String::from_utf8(text).ok().filter(|s| !self.toks.is_empty() && !s.contains('\0')).map(|s| Value::str(&s));
         }
-        let bare = self.src.trim_matches(['(', ')', ' ']);
-        if bare.contains(['.', 'e', 'E']) && !bare.contains(['x', 'X']) {
-            let float = bare.ends_with(['f', 'F']);
+        // (gcc's DBL_MAX is `((double)1.79e+308L)`.)
+        let cast = match (self.kind_at(0), self.kind_at(1), self.kind_at(2)) {
+            (Some(CT::Punct('(')), Some(CT::Ident(to @ ("double" | "float"))), Some(CT::Punct(')'))) => Some(to),
+            _ => None,
+        };
+        let bare = self.toks.get(cast.map_or(0, |_| 3)..).filter(|t| !t.is_empty()).map_or("", |t| &self.src[t[0].lo..t[t.len() - 1].hi]);
+        if cast.is_some() || bare.contains(['.', 'e', 'E']) && !bare.contains(['x', 'X']) {
+            let float = cast == Some("float") || bare.ends_with(['f', 'F']);
             let x = bare.trim_end_matches(['f', 'F', 'l', 'L']);
             let x = if float { x.parse::<f32>().ok().map(f64::from) } else { x.parse().ok() };
             if let Some(x) = x.filter(|x| x.is_finite() && bare.contains(|c: char| c.is_ascii_digit())) {
@@ -1694,7 +1713,9 @@ impl<'a> P<'a> {
     fn enumerators(&mut self, fixed: Option<CTy>) -> Result<CTy, CdeclError> {
         let open = self.pos;
         self.pos += 1;
-        let (mut next, mut lo, mut hi) = (0i128, 0i128, 0i128);
+        let (mut next, mut lo, mut hi) = (Some(0i128), 0i128, 0i128);
+        // The first value V2 can't work out: the names after it have none until one is given, and the type stays unknown.
+        let mut unknown = None;
         loop {
             match self.peek() {
                 Some(CT::Punct('}')) => {
@@ -1720,21 +1741,21 @@ impl<'a> P<'a> {
                             }
                             self.pos += 1;
                         }
-                        let mut e = Expr { p: self, at: start, end: self.pos };
-                        match e.whole() {
-                            Some(v) => v,
-                            None => {
-                                let lo = self.toks.get(start).map_or(self.src.len(), |t| t.lo);
-                                let hi = if self.pos > start { self.toks[self.pos - 1].hi } else { lo };
-                                return Err(CdeclError::new(format!("V2 can't work out the value of '{name}': write it as a number"), lo, hi));
-                            }
+                        let v = Expr { p: self, at: start, end: self.pos }.whole();
+                        if v.is_none() {
+                            let lo = self.toks.get(start).map_or(self.src.len(), |t| t.lo);
+                            let hi = if self.pos > start { self.toks[self.pos - 1].hi } else { lo };
+                            unknown.get_or_insert(CdeclError::new(format!("V2 can't work out the value of '{name}': write it as a number"), lo, hi));
                         }
+                        v
                     } else {
                         next
                     };
-                    self.tables.enumerators.insert(name.into(), value);
-                    next = value + 1;
-                    (lo, hi) = (lo.min(value), hi.max(value));
+                    if let Some(value) = value {
+                        self.tables.enumerators.insert(name.into(), value);
+                        (lo, hi) = (lo.min(value), hi.max(value));
+                    }
+                    next = value.map(|v| v + 1);
                     match self.peek() {
                         Some(CT::Punct(',')) => self.pos += 1,
                         Some(CT::Punct('}')) => {}
@@ -1744,6 +1765,9 @@ impl<'a> P<'a> {
                 None => return Err(self.err_tok(open, "this `{` is never closed")),
                 Some(_) => return Err(self.err_here("cannot read this enum")),
             }
+        }
+        if let Some(e) = unknown {
+            return Err(e);
         }
         if let Some(t) = fixed {
             return Ok(t);
@@ -2322,11 +2346,8 @@ impl Expr<'_, '_> {
             }
             CT::Int => Num::literal(&self.p.src[t.lo..t.hi]),
             CT::Literal => {
-                let text = &self.p.src[t.lo..t.hi];
-                let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
-                let mut chars = inner.chars();
-                match (chars.next()?, chars.next()) {
-                    (c, None) if c.is_ascii() => Some(Num::new(c as i128)),
+                match unescaped(self.p.src[t.lo..t.hi].strip_prefix('\'')?.strip_suffix('\'')?)?[..] {
+                    [c] => Some(Num::new(i128::from(c as i8))),
                     _ => None,
                 }
             }
@@ -2334,6 +2355,40 @@ impl Expr<'_, '_> {
             _ => None,
         }
     }
+}
+
+/// The bytes of a C string or character constant, from between its quotes; `None` where an escape isn't one byte (`\u20ac`).
+fn unescaped(text: &str) -> Option<Vec<u8>> {
+    let (mut out, mut rest) = (Vec::with_capacity(text.len()), text.as_bytes());
+    while let Some((&c, after)) = rest.split_first() {
+        rest = after;
+        if c != b'\\' {
+            out.push(c);
+            continue;
+        }
+        let (&e, after) = rest.split_first()?;
+        let (radix, digits, most) = match e {
+            b'0'..=b'7' => (8, rest, 3),
+            b'x' => (16, after, usize::MAX),
+            _ => (0, after, 0),
+        };
+        let n = digits.iter().take(most).take_while(|d| char::from(**d).is_digit(radix.max(2))).count();
+        out.push(match e {
+            b'0'..=b'7' | b'x' => u8::from_str_radix(std::str::from_utf8(&digits[..n]).ok()?, radix).ok()?,
+            b'n' => b'\n',
+            b't' => b'\t',
+            b'r' => b'\r',
+            b'a' => 7,
+            b'b' => 8,
+            b'v' => 11,
+            b'f' => 12,
+            b'e' => 27,
+            b'\\' | b'\'' | b'"' | b'?' => e,
+            _ => return None,
+        });
+        rest = &digits[n..];
+    }
+    Some(out)
 }
 
 /// The type as written: the specifiers and a `*` per pointer over them (`const char*`), or C's
@@ -2945,11 +3000,14 @@ mod tests {
             // Casts to C's integer types and to the header's.
             ("(int)3000000000U", "-1294967296"), ("(unsigned char)-1", "255"), ("((word)65537)", "1"), ("(uint8_t)300 + 1", "45"), ("(long)-1", "-1"), ("((unsigned int)1 << 31)", "2147483648"),
             ("3.25", "3.25"), ("(-1.5e3)", "-1500.0"), ("2.5L", "2.5"), ("0.1f", "0.10000000149011612"), ("\"a\" \"b c\"", "\"ab c\""), ("(\"a\")", "\"a\""),
+            ("((double)1.5e+3L)", "1500.0"), ("(float)0.1", "0.10000000149011612"), ("(float)1", "1.0"), ("(double)-2.5", "-2.5"),
+            // C's escapes, in a character as a signed `char`.
+            ("'\\n'", "10"), ("'\\0'", "0"), ("'\\x1B'", "27"), ("'\\377'", "-1"), ("'\\''", "39"), ("'\\\\' + 1", "93"), ("\"a\\n\"", "\"a\\n\""), ("\"\\x41\\1012\\?\"", "\"AA2?\""),
             ("(void*)0", "null"), ("((void *)-1)", "void* ffffffffffffffff"), ("((done)-1)", "void (*)(void*) ffffffffffffffff"), ("(((const char*)(RED + 1)))", "const char* 2"),
         ] {
             assert_eq!(of(text).as_deref(), Some(want), "{text}");
         }
-        for text in ["18446744073709551615u", "1 << 32", "(void*)x", "(void*)", "", "(word)", "(void)0", "(1", "(float)1", "1 / 0", "NONE", "1.0 + 2", "1e999", "RED GREEN", "\"a\\n\"", "sizeof(int)", "(struct s)1", "-"] {
+        for text in ["18446744073709551615u", "1 << 32", "(void*)x", "(void*)", "", "(word)", "(void)0", "(1", "1 / 0", "NONE", "1.0 + 2", "1e999", "RED GREEN", "sizeof(int)", "'ab'", "'\\400'", "'\\x'", "'\\u20ac'", "\"a\\0b\"", "\"\\xff\"", "(float)", "(double)x", "(struct s)1", "-"] {
             assert_eq!(of(text), None, "{text}");
         }
         // A body's own enumerators, by name.

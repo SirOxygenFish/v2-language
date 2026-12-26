@@ -370,7 +370,7 @@ fn convert(p: &Param, v: &Value, strings: &mut Vec<Vec<u8>>) -> Result<Slot, Str
 /// V2 → C for a parameter `rich_param` names (16.8, 16.9): a struct copied into the call's
 /// memory, a list or a dict copied in for a pointer (and back after the call unless it points at
 /// `const`), a V2 function as a callback, or what 16.5 takes for a pointer.
-fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, i: usize) -> Result<Slot, String> {
+fn convert_rich(p: &Param, v: &Value, keep: &mut Keep) -> Result<Slot, String> {
     match &p.c {
         CTy::Struct(def) => {
             let buf = keep.alloc(def.size);
@@ -379,13 +379,7 @@ fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, i: usize) -> Result<Slot,
         }
         // A buffer the function may write isn't a str's copy (16.5).
         CTy::Ptr { .. } if p.char_buffer && (matches!(v, Value::Str(_) | Value::Bytes(_)) || p.c.is_text_pointer() && !matches!(v, Value::List(_))) => convert(p, v, &mut keep.strings),
-        CTy::Ptr { to, konst } => {
-            let addr = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
-            if !*konst && matches!(v, Value::List(_) | Value::Dict(_)) {
-                keep.writeback.push((addr, i));
-            }
-            Ok(Slot::Ptr(addr as *const c_void))
-        }
+        CTy::Ptr { to, .. } => super::mem::pointer_arg(&p.c, to, v, Some(keep)).map(|addr| Slot::Ptr(addr as *const c_void)),
         _ => convert(p, v, &mut keep.strings),
     }
 }
@@ -610,8 +604,9 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, NativeFail> {
     let mut slots = Vec::with_capacity(args.len());
     let mut extra = Vec::new();
     for (i, v) in args.iter().enumerate() {
+        keep.arg = i;
         let slot = match sig.params.get(i) {
-            Some(p) if rich_param(p) => convert_rich(p, v, &mut keep, i),
+            Some(p) if rich_param(p) => convert_rich(p, v, &mut keep),
             Some(p) => convert(p, v, &mut keep.strings),
             None => variadic_arg(v, &mut keep).map(|(slot, t)| {
                 extra.push(t);
@@ -658,6 +653,9 @@ fn finish(sig: &Sig, keep: Keep, result: Result<Value, String>) -> Result<Value,
     };
     let mut done = std::collections::HashSet::new();
     for &(at, i) in &keep.writeback {
+        if done.contains(&at) {
+            continue;
+        }
         if let Err(why) = super::mem::copy_back(at, &keep, &mut done) {
             return fail_i("ConvertError", format!("{}: after the call, {why}", which_arg(sig, i)));
         }
@@ -685,22 +683,23 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
     let mut keep = Keep::default();
     let mut words = Vec::with_capacity(args.len());
     for (i, (p, v)) in sig.params.iter().zip(args).enumerate() {
+        keep.arg = i;
         let slot = if p.slice {
-            slice_arg(p, v, &mut keep, i)
+            slice_arg(p, v, &mut keep)
         } else if let (true, CType::Ptr, CTy::Ptr { to, .. }) = (p.non_null, p.ty, &p.c) {
             // A Rust reference takes one dict, a callback a function, a C++ reference what a pointer takes; never null (15.3).
             match (to.get(), v) {
-                (CTy::Struct(_), Value::Dict(_)) => convert_rich(p, v, &mut keep, i),
+                (CTy::Struct(_), Value::Dict(_)) => convert_rich(p, v, &mut keep),
                 (CTy::Struct(def), _) if p.decl.is_none() || matches!(v, Value::Null) => Err(format!("expected a dict for {}, got {}", def.name, v.type_name())),
                 (CTy::Func(_), Value::Null) => Err("expected a function, got null".into()),
                 (_, Value::Null) => Err("a reference can't be null".into()),
-                _ => convert_rich(p, v, &mut keep, i).map_err(|why| match why.strip_prefix("expected a native pointer") {
+                _ => convert_rich(p, v, &mut keep).map_err(|why| match why.strip_prefix("expected a native pointer") {
                     Some(rest) => format!("expected a native pointer{}", rest.replacen(", null", "", 1).replacen(" or null", "", 1)),
                     None => why,
                 }),
             }
         } else if matches!(p.ty, CType::Ptr | CType::Struct) {
-            convert_rich(p, v, &mut keep, i)
+            convert_rich(p, v, &mut keep)
         } else {
             convert(p, v, &mut keep.strings)
         };
@@ -752,18 +751,19 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
 
 /// A Rust slice or `Vec` (15.4): a list copied into the call's memory (and back after it for
 /// `&mut`), passed as two words `{data, len}`.
-fn slice_arg(p: &Param, v: &Value, keep: &mut Keep, i: usize) -> Result<Slot, String> {
+fn slice_arg(p: &Param, v: &Value, keep: &mut Keep) -> Result<Slot, String> {
     let CTy::Ptr { to, konst } = &p.c else { unreachable!("a slice is a pointer to its items (15.3)") };
     // Go's `[]byte` too, which has no way to say that a function only reads it.
     let bytes = to.is_byte() && (*konst || matches!(&*p.spelling, "[]byte" | "[]uint8"));
     let (data, n) = match v {
         Value::List(l) => {
-            let n = l.borrow().len();
-            let data = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
-            if !konst {
-                keep.writeback.push((data, i));
+            // (A `std::string` is never null.)
+            if super::cdecl::vector_type(&p.spelling).ends_with("string>") {
+                if let Some((i, item)) = l.borrow().iter().enumerate().find(|(_, item)| !matches!(item, Value::Str(_))) {
+                    return Err(format!("item {i}: expected a str, got {}", item.type_name()));
+                }
             }
-            (data, n)
+            (super::mem::pointer_arg(&p.c, to, v, Some(keep))?, l.borrow().len())
         }
         Value::Bytes(b) if bytes => (c_bytes(b, &mut keep.strings) as usize, b.len()),
         other => return Err(format!("expected a list{}, got {}", if bytes { " or bytes" } else { "" }, other.type_name())),

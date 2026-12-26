@@ -29,3 +29,14 @@ enum color { RED = 1, GREEN, BLUE = GREEN << 2 };
 long int (labs)(long int n);
 int toupper(int c);
 #define toupper 5
+#define EPSILON ((double)2.22044604925031308084726333618164062e-16L)
+#define GAMMA ((float)2.2)
+#define LINE_END "\r\n"
+#define ESCAPED "\x41\102\t\"\\\?"
+#define ESCAPE '\033'
+#define MINUS '\xff'
+#define NEEDS_SIZE sizeof(int)
+/* As SDL has its keys; and one V2 can't work out. */
+enum key { KEY_NONE, KEY_RETURN = '\r', KEY_ESCAPE = '\x1B', KEY_QUOTE = '\'', KEY_AFTER, KEY_SIZE = sizeof(long), KEY_NEXT, KEY_A = 'a', KEY_B };
+typedef enum { ROW_END = '\n' } row_end;
+int isalpha(row_end c);

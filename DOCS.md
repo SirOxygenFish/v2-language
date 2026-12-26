@@ -2172,7 +2172,8 @@ print(c.abs(-3))       // 3
     the call) or `null`; a returned `const char*` is copied into a `str`. A returned `char*` is a
     pointer, not text: declare the function `const char*` to get a `str` (V2 doesn't free it).
   - `const void*`, `const unsigned char*` and `const char*` also take `bytes`, copied for the call in
-    the same way, and the first two a `str`: `c.write(1, data, len(data))`.
+    the same way: `c.write(1, data, len(data))`. The first two take a `str` too, whose length in
+    bytes is `len(s.encode())`.
   - A pointer you get from one function and pass to another (`void*`, `FILE*`, `sqlite3*`) is a
     **native pointer**: V2 keeps it as it is. `null` is the NULL pointer. A pointer to a type V2
     knows does more ([12.2](#122-pointers-out-parameters-and-arrays)).
@@ -2221,10 +2222,10 @@ its items into a C array for the call, and what C changed back into the list aft
 pointer is `const`. One item makes an out-parameter, several an array; a dict passed for a pointer
 to a struct is updated the same way, and so are lists and dicts passed for pointers inside them (a
 list of lists for `int**`). A struct or array held by value inside them (an item of a list for
-`point*`, a struct's field) becomes a new dict or list. A number that C leaves alone stays as it was
-(an `int` given for a `double` is still an `int`). `{}` for a pointer to a struct that C fills has all
-its fields after the call. The C copy lives only during the call: a pointer into it that C returns or
-keeps is no good afterwards.
+`point*`, a struct's field) becomes a new dict or list when C changes it. What C leaves alone stays
+as it was (0.1 for a `float` is still 0.1), but an `int` given for a `double` is a `float` after the
+call. `{}` for a pointer to a struct that C fills has all its fields after the call. The C copy lives
+only during the call: a pointer into it that C returns or keeps is no good afterwards.
 
 ```v2
 extern "c" as c {
@@ -2320,7 +2321,8 @@ sq.sqlite3_close(db[0])
   out. Structs and typedefs come too. A declaration V2 can't read (a macro that only C can
   expand, a union) is skipped; write it out in the body if you need it, where it wins.
 - Constants are there with the values C gives them: the names in enums, and each `#define` without
-  parameters that is a number, a text or a pointer (`((void*)-1)`).
+  parameters that is a number, a text or a pointer (`((void*)-1)`). An array's size in the body may be
+  one. A number too large for V2's `int` (`SIZE_MAX`) or made with `sizeof` isn't there.
 - Without a C compiler, the `extern` raises `LibraryError`, which says so.
 
 ### Errors

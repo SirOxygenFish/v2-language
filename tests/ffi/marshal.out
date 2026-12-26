@@ -7,9 +7,9 @@ ConvertError: argument 1 ('s', const char*) of 'strlen': expected a str or null,
 ConvertError: argument 1 ('n', size_t) of 'malloc': -1 does not fit in size_t (0..18446744073709551615)
 ConvertError: argument 1 ('x', float) of 'sqrtf': 1e39 does not fit in float
 ConvertError: argument 1 (double) of 'cos': expected a number, got str
-ConvertError: argument 1 ('dst', char*) of 'strcpy': got str — declare the parameter const char* to pass a string
-ConvertError: argument 1 ('dst', CHAR*) of 'strcat': got str — declare the parameter const char* to pass a string
-ConvertError: argument 1 ('dst', LPSTR) of 'strncpy': got str — declare the parameter const char* to pass a string
+ConvertError: argument 1 ('dst', char*) of 'strcpy': got str — declare it const char* if the function only reads it; one that writes to it or frees it takes a native pointer
+ConvertError: argument 1 ('dst', CHAR*) of 'strcat': got str — declare it const char* if the function only reads it; one that writes to it or frees it takes a native pointer
+ConvertError: argument 1 ('dst', LPSTR) of 'strncpy': got str — declare it const char* if the function only reads it; one that writes to it or frees it takes a native pointer
 ConvertError: argument 1 ('p', void*) of 'free': expected a native pointer or null, got int
 ConvertError: return value 18446744073709551615 of 'strtoull' does not fit in a V2 int — declare the result as a signed 64-bit integer to get it as a negative number
 ConvertError: the string 'strchr' returned is not valid UTF-8 (at byte 0)

@@ -6,7 +6,7 @@ ForeignError: too far
 ConvertError: argument 1 ('xs', const std::vector<int>&) of 'size': expected a list, got null
 ConvertError: argument 1 ('xs', const std::vector<int>&) of 'size': item 1: expected an int, got float
 ConvertError: argument 1 ('xs', const std::vector<int>&) of 'size': expected a list, got dict
-ConvertError: argument 1 ('xs', const std::vector<std::string>&) of 'texts': item 1: expected a native pointer, null or a str, got int
+ConvertError: argument 1 ('xs', const std::vector<std::string>&) of 'texts': item 1: expected a str, got int
 ConvertError: argument 1 ('s', std::string_view) of 'len': null is not a string
 ConvertError: argument 1 ('p', const P&) of 'get': expected a dict for struct P, got null
 ConvertError: argument 2 ('n', int&) of 'get': expected a native pointer or a list, got int
