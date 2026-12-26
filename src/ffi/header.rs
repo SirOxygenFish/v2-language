@@ -26,7 +26,8 @@ pub(crate) fn preprocess(compiler: &[OsString], flags: &[String], lines: &[std::
     }
     key.extend_from_slice(input.as_bytes());
     let entry = cache::root().map(|r| r.join("headers").join(format!("{}.i", &cache::sha256_hex(&key)[..32])));
-    if let Some(text) = entry.as_deref().and_then(|e| cached(e, dir)) {
+    if let Some((entry, text)) = entry.as_deref().and_then(|e| Some((e, cached(e, dir)?))) {
+        cache::used(entry);
         return Ok(text);
     }
     // Diagnostics in English, whatever the user's locale (15.7).

@@ -2069,8 +2069,8 @@ load the cached library without touching the compiler, so a cached block keeps w
 compiler is gone. Changing the source, a local header it includes (`#include "x.h"` found beside the
 including file or the `.v2` file, not through `-I` flags), the flags or a configured `program` rebuilds.
 Updating a compiler rebuilds nothing: run `v2 cache clean` for that. The cache lives in your user
-folder (`~/.v2/cache/build`), never inside the project, and keeps every version it built until
-`v2 cache clean` empties it.
+folder (`~/.v2/cache/build`), never inside the project. What wasn't used for 60 days goes when V2
+builds something new; `v2 cache clean` empties it all.
 
 Compiler errors are reported as a `BuildError` with line numbers pointing into your `.v2` file.
 
@@ -2599,7 +2599,7 @@ It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`,
 `[lang.c]` in v2.toml, [chapter 5](#5-languages)). The program runs on Linux, like V2, with a glibc
 at least as new as the one you built on.
 
-A program without blocks is plain V2: C and nothing else, a few hundred KB, and it reads no
+A program without blocks is plain V2: C and nothing else, from about 160 KB on, and it reads no
 `v2.toml`.
 
 A program with blocks, an `import` from blocks or packages, `extern`, a `lang` statement or
@@ -2699,9 +2699,10 @@ Ctrl+C (a server); after any other end nothing is built.
   One of the machine's own that fails with them runs with `env -u LD_LIBRARY_PATH git …`. A module the
   trial run found through `PYTHONPATH` or `NODE_PATH` isn't found: environment variables aren't packed.
 - `packed:` gives the size of the files themselves. In the program they are compressed, to about
-  half: on my computer a program with Python is 13 MB, one with Node.js 64 MB.
+  half: on my computer a program with Python is 12 MB, one with Node.js 63 MB.
 - The first start unpacks them to `~/.v2/cache/packed` (without a home folder, every start unpacks
-  them to a temp folder), and each build of a program has a copy of its own there.
+  them to a temp folder), where each program has a copy of its own. The first start of a newer build
+  removes the older one's.
   You can delete that folder, as `v2 cache clean` does: the next start makes the copy again.
 - The copy of the project folder is the blocks' folder: `require("./x.js")` and imports find your
   files there, and traces name them there. A block opens a packed data file from its own folder

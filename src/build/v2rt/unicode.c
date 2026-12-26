@@ -5,13 +5,22 @@
 
 #include <stdlib.h>
 
+/* n characters, step apart, from lo on: the other case of each is one character, `by` away. */
+typedef struct CaseRun {
+    uint32_t lo;
+    uint16_t n, step;
+    int32_t by;
+} CaseRun;
+
+/* One whose other case is several. */
 typedef struct CaseRow {
     uint32_t cp;
     uint32_t to[3];
 } CaseRow;
 
 typedef struct DecompRow {
-    uint32_t cp, at, n;
+    uint32_t cp;
+    uint16_t at, n;
 } DecompRow;
 
 typedef struct ComposeRow {
@@ -62,6 +71,11 @@ static int by_range(const void *key, const void *row) {
     uint32_t c = *(const uint32_t *)key;
     const uint32_t *r = row;
     return c < r[0] ? -1 : c > r[1];
+}
+static int by_run(const void *key, const void *row) {
+    uint32_t c = *(const uint32_t *)key;
+    const CaseRun *r = row;
+    return c < r->lo ? -1 : c > r->lo + (r->n - 1u) * r->step;
 }
 static int by_pair(const void *key, const void *row) {
     int first = by_cp(key, row);
@@ -122,10 +136,15 @@ void v2_case(const char *s, size_t n, int upper, Buf *out) {
             v2_utf8_put(out, final_sigma(s, n, at) ? 0x3C2 : 0x3C3);
             continue;
         }
-        const CaseRow *r = upper ? FIND(UPPER, by_cp, c) : FIND(LOWER, by_cp, c);
-        if (!r) v2_buf_add(out, s + at, i - at);
+        const CaseRun *r = upper ? FIND(UPPER, by_run, c) : FIND(LOWER, by_run, c);
+        if (r && (c - r->lo) % r->step == 0) {
+            v2_utf8_put(out, c + (uint32_t)r->by);
+            continue;
+        }
+        const CaseRow *m = upper ? FIND(UPPER_MORE, by_cp, c) : FIND(LOWER_MORE, by_cp, c);
+        if (!m) v2_buf_add(out, s + at, i - at);
         else
-            for (int k = 0; k < 3 && r->to[k]; k++) v2_utf8_put(out, r->to[k]);
+            for (int k = 0; k < 3 && m->to[k]; k++) v2_utf8_put(out, m->to[k]);
     }
 }
 

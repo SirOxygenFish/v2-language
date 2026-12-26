@@ -935,7 +935,7 @@ fn a_worker_the_last_second_stops_gets_a_note() {
     // code stays 0. What ends in time gets none, and nor does a run whose stdout reader went away.
     needs!("py");
     let thread = |secs: &str| format!("@py {{\n    import threading, time\n    threading.Thread(target=lambda: (time.sleep({secs}), print(\"thread done\"))).start()\n}}\nprint(\"body done\")\n");
-    let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", &thread("5"))], &["late.v2"]);
+    let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", &thread("30"))], &["late.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "body done\n"), "{stderr}");
     let py_note = "v2: note: Python was still running 1 s after the script ended (a thread or an exit handler that hadn't ended), and was stopped: join it, or wait for it in an exported function\n";
     assert_eq!(stderr, py_note);
@@ -943,18 +943,18 @@ fn a_worker_the_last_second_stops_gets_a_note() {
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "body done\nthread done\n", ""));
     // The note waits for the end, which a closed stdout makes 141 with nothing more said.
     let home = TempHome::new();
-    std::fs::write(home.0.join("late.v2"), thread("5")).unwrap();
+    std::fs::write(home.0.join("late.v2"), thread("30")).unwrap();
     assert_eq!(run_with_a_closed_stream(&home.0, &["late.v2"], true), (Some(141), String::new()));
     needs!("js");
     let timer = |ms: &str| format!("@js {{ setTimeout(() => {{ console.log(\"timer done\") }}, {ms}); 1 }}\nprint(\"body done\")\n");
-    let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", &timer("5000"))], &["late.v2"]);
+    let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", &timer("30000"))], &["late.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "body done\n"), "{stderr}");
     let js_note = "v2: note: JavaScript was still running 1 s after the script ended (a timer, a server or a child process), and was stopped: wait for it in an exported async function\n";
     assert_eq!(stderr, js_note);
     let (code, stdout, stderr, _home) = run_with_files(&[("soon.v2", &timer("200"))], &["soon.v2"]);
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "body done\ntimer done\n", ""));
     // Both: in the order the languages started (the review).
-    let both = thread("5").replace("print(\"body done\")\n", "") + &timer("5000");
+    let both = thread("30").replace("print(\"body done\")\n", "") + &timer("30000");
     let (code, stdout, stderr, _home) = run_with_files(&[("both.v2", &both)], &["both.v2"]);
     assert_eq!((code, stdout.as_str(), stderr), (Some(0), "body done\n", format!("{py_note}{js_note}")));
 }
@@ -7128,6 +7128,9 @@ fn rust_blocks_build_with_crates_through_cargo() {
     }
     let entries = || std::fs::read_dir(home.0.join(".v2/cache/build")).unwrap().flatten().filter(|e| e.file_name() != "cargo").count();
     assert_eq!(entries(), 2, "a library and a program");
+    // Without the 4 MB of debug information that Rust's library has.
+    let sizes = || files_under(&home.0.join(".v2/cache/build")).into_iter().filter(|(p, ..)| !p.starts_with(home.0.join(".v2/cache/build/cargo"))).map(|(_, size, _)| size);
+    assert!(sizes().max().unwrap() < 1_000_000, "{:?}", sizes().collect::<Vec<_>>());
     // Each entry holds the artifact and build.log only, not the copy of the path crate (15.6).
     for e in std::fs::read_dir(home.0.join(".v2/cache/build")).unwrap().flatten().filter(|e| e.file_name() != "cargo") {
         let mut names: Vec<String> = std::fs::read_dir(e.path()).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
@@ -7135,7 +7138,11 @@ fn rust_blocks_build_with_crates_through_cargo() {
         assert!(names.len() == 2 && names[0] == "build.log", "{names:?}");
     }
     std::fs::write(&lib_rs, "pub fn triple(x: i64) -> i64 { x * 4 }\n").unwrap();
+    // The folder that cargo keeps its builds in is used now, too (15.6).
+    let cargo = std::fs::File::open(home.0.join(".v2/cache/build/cargo")).unwrap();
+    cargo.set_modified(std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600)).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert!(cargo.metadata().unwrap().modified().unwrap().elapsed().unwrap() < Duration::from_secs(24 * 3600));
     assert_eq!((code, stdout.as_str()), (Some(0), "32\nprog 20\n"), "{stderr}");
     assert_eq!(entries(), 4, "the crate's change made new entries");
     // A change whose file is dated before the last build (a tar, `cp -p`) rebuilds too: cargo
@@ -9078,6 +9085,129 @@ fn packed_files_are_compressed_in_the_program() {
     std::fs::write(home.0.join("few/app.v2"), "@py {\n    import os, resource\n    build = int(open(f\"/proc/{os.getppid()}/stat\").read().rsplit(\") \", 1)[1].split()[1])\n    resource.prlimit(build, resource.RLIMIT_NPROC, (1, 1))\n    print(open(f\"/proc/{build}/cmdline\").read().split(\"\\0\")[1:3])\n}\n").unwrap();
     let (code, out, err) = build_in(&home.0.join("few"), &home.0, &["--pack", "app.v2"]);
     assert!(code == Some(0) && out.starts_with("['build', '--pack']\n"), "{out}{err}");
+}
+
+#[test]
+fn a_built_program_has_what_it_can_reach_and_the_cache_only_objects() {
+    // INTERNALS 23.2, 23.3: the link leaves out what of the runtime nothing in the program reaches.
+    let home = home_with(&[("hi.v2", "print(\"hi\")\n"), ("json.v2", "print(from_json(input()))\n")]);
+    for name in ["hi", "json"] {
+        let (code, out, err) = build_in(&home.0, &home.0, &[&format!("{name}.v2")]);
+        assert_eq!(code, Some(0), "{out}{err}");
+    }
+    let message = "EOF while parsing a string";
+    assert!(file_holds(&home.0.join("json"), message) && !file_holds(&home.0.join("hi"), message));
+    let kept = files_under(&home.0.join(".v2/cache/build"));
+    assert!(kept.len() > 10 && kept.iter().all(|(p, ..)| p.extension().is_some_and(|x| x == "o")), "{kept:?}");
+}
+
+#[test]
+fn what_is_used_stays_in_the_cache() {
+    // INTERNALS 15.6: a use marks an entry, by a later start or by one that has been running for months, and a build
+    // clears only what nothing used for 60 days.
+    needs!("c");
+    let home = home_with(&[
+        ("six.h", "#define SIX 6\n"),
+        ("a.v2", r#"lang cx { build: "cc {file} -o {out}", ext: "c" }
+extern "m" as m {
+    #include "six.h"
+}
+@c lib {
+    int twice(int x) { return 2 * x; }
+    @export { twice }
+}
+import { twice } from lib
+func both() {
+    @c {
+        #include <stdio.h>
+        int main(void) { puts("program"); return 0; }
+    }
+    @cx {
+        #include <stdio.h>
+        int main(void) { puts("custom"); return 0; }
+    }
+}
+both()
+print(twice(m.SIX))
+if len(args()) > 0 {
+    exec(["sh", "-c", "touch -d '61 days ago' ~/.v2/cache/build/*"])
+    both()
+    @c { int main(void) { return 0; } }
+    both()
+}
+"#),
+        ("b.v2", "@c {\n    int main(void) { return 1 - 1; }\n}\n"),
+        ("c.v2", "@c {\n    int main(void) { return 2 - 2; }\n}\n"),
+    ]);
+    let root = home.0.join(".v2/cache/build");
+    let names = || names_in(&root).into_iter().chain(names_in(&root.join("headers"))).collect::<Vec<_>>();
+    let ago = |days: u64| {
+        let then = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+        for name in names_in(&root).iter().map(|n| root.join(n)).chain(names_in(&root.join("headers")).iter().map(|n| root.join("headers").join(n))) {
+            std::fs::File::open(name).unwrap().set_modified(then).unwrap();
+        }
+    };
+    let run = |args: &[&str], want: &str| assert_eq!(run_in_home(&home.0, args, &[]), (Some(0), want.into(), String::new()));
+    let said = "program\ncustom\n12\n";
+    run(&["a.v2"], said);
+    let mut used = names();
+    let (code, out, err) = build_in(&home.0, &home.0, &["a.v2"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    // A built program writes its blocks' programs there.
+    let built = names();
+    assert_eq!(run_built(&home, "a", &[]), (Some(0), said.into(), String::new()));
+    used.extend(names().into_iter().filter(|n| !built.contains(n)));
+    ago(61);
+    run(&["a.v2"], said);
+    assert_eq!(run_built(&home, "a", &[]), (Some(0), said.into(), String::new()));
+    run(&["b.v2"], "");
+    let left = names();
+    assert!(used.len() == 7 && used.iter().all(|n| left.contains(n)) && left.len() == 8, "{used:?} {left:?}");
+    ago(61);
+    run(&["c.v2"], "");
+    assert_eq!(names().len(), 2, "the new one and `headers`: {:?}", names());
+    run(&["a.v2", "again"], &format!("{said}program\ncustom\nprogram\ncustom\n"));
+}
+
+#[test]
+fn a_copy_of_a_packed_program_goes_with_the_program() {
+    // INTERNALS 23.7: when a packed program unpacks, the copies in ~/.v2/cache/packed of one that was built again or
+    // deleted go, but not one in use. (Programs with the same files in them share a copy: each has its own here.)
+    use std::io::{BufRead, BufReader};
+    needs!("lua");
+    let (home, other) = (TempHome::new(), TempHome::new());
+    let copies = || names_in(&other.0.join(".v2/cache/packed")).len();
+    let build = |name: &str, file: &str, then: &str| {
+        write_files(&home.0, &[(&format!("{name}.v2"), &format!("@lua {{\n    for line in io.lines('{file}') do print(line) end\n}}\n{then}")), (file, &format!("{file}\n"))]);
+        let (code, out, err) = build_in(&home.0, &home.0, &["--pack", &format!("{name}.v2")]);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    let run = |name: &str, want: &str| assert_eq!(run_packed(&home.0.join(name), Some(&other.0), &[], &[]), (Some(0), want.into(), String::new()));
+    build("app", "one", "");
+    build("b", "two", "");
+    run("app", "one\n");
+    run("b", "two\n");
+    assert_eq!(copies(), 2);
+    // A new version, started while the old one runs, and after it.
+    build("app", "three", "input()\nprint(\"down\")\n");
+    let mut cmd = program_command(&home.0.join("app"), &other.0);
+    cmd.env("PATH", "/nowhere").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut old = cmd.spawn().unwrap();
+    let mut out = BufReader::new(old.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert_eq!((line.as_str(), copies()), ("three\n", 2));
+    build("app", "four", "");
+    run("app", "four\n");
+    assert_eq!(copies(), 3);
+    old.stdin.take().unwrap().write_all(b"\n").unwrap();
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    assert_eq!((line.as_str(), old.wait().unwrap().code()), ("down\n", Some(0)));
+    std::fs::remove_file(home.0.join("b")).unwrap();
+    build("app", "five", "");
+    run("app", "five\n");
+    assert_eq!(copies(), 1);
 }
 
 #[test]

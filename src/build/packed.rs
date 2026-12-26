@@ -751,9 +751,28 @@ pub fn open(entry: &[u8], exe: &std::fs::File, end: u64) -> Result<PathBuf, Stri
     Ok(script)
 }
 
+/// The program a copy is of: a link beside the packed files, to its path.
+const OF: &str = ".of";
+
+/// The copy at `root` is this program's (`me`), and stays while this process runs: no other start clears it out.
+fn take(root: &Path, me: &Path) {
+    if let Ok(f) = std::fs::File::open(root) {
+        if f.try_lock_shared().is_ok() {
+            std::mem::forget(f);
+        }
+    }
+    super::cache::used(root);
+    let of = root.join(OF);
+    if std::fs::read_link(&of).is_ok_and(|p| p != me) {
+        let _ = std::fs::remove_file(&of);
+    }
+    let _ = std::os::unix::fs::symlink(me, &of);
+}
+
 /// The copy in the cache, made first if it isn't there whole.
 fn keep(cache: &Path, key: &str, list: &[(&str, &[u8])], all: &[Listed], exe: &std::fs::File, start: u64) -> Result<PathBuf, Failed> {
     let root = cache.join(key);
+    let me = std::env::current_exe().unwrap_or_default();
     // Its links and folders too: a home folder copied without them has every file.
     let there = |(name, data): &(&str, &[u8])| match (name.as_bytes().first(), name.get(1..).and_then(|p| p.strip_prefix('/'))) {
         (Some(b'l'), Some(p)) => std::fs::read_link(root.join(p)).is_ok_and(|t| t.as_os_str().as_bytes() == *data),
@@ -761,17 +780,25 @@ fn keep(cache: &Path, key: &str, list: &[(&str, &[u8])], all: &[Listed], exe: &s
         _ => true,
     };
     let whole = || all.iter().all(|f| std::fs::symlink_metadata(root.join(f.path)).is_ok_and(|m| m.is_file() && m.len() == f.size)) && list.iter().all(there);
+    take(&root, &me);
     if whole() {
         return Ok(root);
     }
     let at = |e| Failed::Write(root.clone(), e);
     super::cache::sweep(cache);
+    // Copies of programs that were built again or deleted.
+    for e in std::fs::read_dir(cache).into_iter().flatten().flatten().filter(|e| e.path() != root) {
+        if std::fs::read_link(e.path().join(OF)).is_ok_and(|p| p == me || !p.exists()) {
+            super::cache::clear(&e.path());
+        }
+    }
     let tmp = super::cache::temp_dir(cache, key).map_err(at)?;
     copy_out(&tmp, list, exe, start)?;
     // Someone deleted part of the copy there; or another start made it whole meanwhile.
     if !whole() {
         let _ = std::fs::remove_dir_all(&root);
     }
+    take(&tmp, &me);
     super::cache::commit(cache, &tmp, key, all.first().map_or("", |f| f.path)).map_err(at)
 }
 

@@ -18,8 +18,6 @@ use crate::syntax::span::{FileId, SourceMap};
 pub const WORTH_BUILDING: Duration = Duration::from_millis(50);
 /// A build whose lock is older than this was killed: another may start.
 const STALE_LOCK: Duration = Duration::from_secs(600);
-/// Programs not run for this long go when another is built.
-const UNUSED: Duration = Duration::from_secs(30 * 24 * 3600);
 /// The variable a `v2 build` started by a run reads: where the program goes (and that it is
 /// one for a run: `script_dir()` each file's folder).
 pub const FOR_RUN: &str = "V2_BUILD_FOR_RUN";
@@ -197,8 +195,7 @@ pub fn for_run() -> Option<PathBuf> {
 pub const CHANGED: i32 = 4;
 
 /// The end of such a build (its exit code): its lock gone; after a failure, a mark so no run
-/// tries again; after a success, the script's older programs gone, and programs not run for
-/// `UNUSED`.
+/// tries again; after a success, the script's older programs gone, and those not run for long.
 pub fn finished(exe: &Path, code: i32) {
     let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let with = |ext: &str| exe.with_file_name(format!("{name}{ext}"));
@@ -210,8 +207,7 @@ pub fn finished(exe: &Path, code: i32) {
             if other == name || other.ends_with(".lock") {
                 continue;
             }
-            let old = other.starts_with(&format!("{script}-")) || e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > UNUSED);
-            if old {
+            if other.starts_with(&format!("{script}-")) || super::cache::unused(&e.path()) {
                 let _ = std::fs::remove_file(e.path());
             }
         }

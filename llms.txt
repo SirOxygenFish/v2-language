@@ -23,7 +23,7 @@ executable (DOCS 15.1; every block and import, `extern`, `lang`, `has_lang` and 
   missing; 130 interrupted; 141 the output's reader went away; 101 a bug in V2.
 - `v2 build file.v2` compiles a script and the V2 files it imports into one program next to it
   (`file`): same output, errors and exit codes as `v2 file.v2`, faster, with no V2 installed.
-  Needs a C compiler. Without blocks the program is plain C (a few hundred KB, no `v2.toml`).
+  Needs a C compiler. Without blocks the program is plain C (from about 160 KB on, no `v2.toml`).
   With blocks it carries V2's runtime (about 8 MB more), which runs them on the machine's
   languages (they must be installed there), reads `v2.toml` from the program's folder, and gives
   every argument to `args()`; so does one with `import … from` a block or package, `extern`,
@@ -490,7 +490,7 @@ print(answer)                                // 42
   `["--edition=2024"]` names the edition, and `["-C", "overflow-checks=on"]` makes an integer
   overflow, which wraps otherwise, a panic. The `.v2` file's folder is an include directory and, for
   a block with `@export` (but Go's), where linked libraries load from. `v2 cache clean` empties the
-  cache.
+  cache; what wasn't used for 60 days goes by itself.
 
 ## Native libraries: `extern`
 

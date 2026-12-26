@@ -1340,7 +1340,10 @@ fn cached_program(root: &std::path::Path, bytes: &[u8]) -> Option<PathBuf> {
     let k = super::cache::sha256_hex(bytes);
     let prog = root.join(&k).join("prog");
     match std::fs::metadata(&prog) {
-        Ok(m) if m.len() == bytes.len() as u64 && super::cache::elf_complete(&prog) => return Some(prog),
+        Ok(m) if m.len() == bytes.len() as u64 && super::cache::elf_complete(&prog) => {
+            super::cache::used(&root.join(&k));
+            return Some(prog);
+        }
         // Damaged: written again.
         Ok(_) => {
             let _ = std::fs::remove_dir_all(root.join(&k));

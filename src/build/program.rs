@@ -303,7 +303,8 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
     // bit can be another.
     // The stack protector for functions with text buffers, as gcc and clang have it: a distribution's default (-strong)
     // also checks each function that hands on the address of a value.
-    let mut flags: Vec<&str> = vec!["-O2", "-std=gnu11", "-ffp-contract=off", "-fno-builtin-pow", "-fstack-protector", "-w"];
+    // Each function and table in a section of its own: the link leaves out those that nothing in the program reaches.
+    let mut flags: Vec<&str> = vec!["-O2", "-std=gnu11", "-ffp-contract=off", "-fno-builtin-pow", "-fstack-protector", "-ffunction-sections", "-fdata-sections", "-w"];
     // Debug builds of v2 make programs that take its test switches (V2_TEST_MAX_READ).
     if cfg!(debug_assertions) {
         flags.push("-DV2_DEBUG");
@@ -345,6 +346,9 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         }
         let names: Vec<&str> = runtime.iter().map(|(n, _)| *n).filter(|n| n.ends_with(".c")).collect();
         compile_each(&cc, flags, &names, &tmp)?;
+        for (name, _) in &runtime {
+            let _ = std::fs::remove_file(tmp.join(name));
+        }
         super::cache::commit(&root, &tmp, &rt_name, "builtins.o").map_err(|e| Failure::Io(format!("cannot keep the runtime's build: {e}")))?;
     }
     let mut tmp = super::cache::temp_dir(&root, "prog").map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
@@ -370,7 +374,11 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
     }
     argv.extend(inputs);
     argv.extend(objects.iter().map(|o| rt.join(o).into_os_string()));
-    argv.extend(["-o", "prog", "-lm", "-lpthread"].map(OsString::from));
+    argv.extend(["-o", "prog", "-lm", "-lpthread", "-Wl,--gc-sections"].map(OsString::from));
+    // (Debug builds of v2 leave the names, for perf and gdb.)
+    if !cfg!(debug_assertions) {
+        argv.push("-s".into());
+    }
     run_cc(&argv, &tmp)?;
     let prog = tmp.join("prog");
     let unwritten = |to: &Path, e: std::io::Error| Failure::Io(format!("cannot write {}: {e}", to.display()));
@@ -1806,7 +1814,10 @@ impl<'a> Gen<'a> {
     fn row(&mut self, sym: &str, own: &str, name: &str, specs: &[crate::runtime::call::ParamSpec], tables: &mut String, protos: &mut String) -> String {
         let params = self.params(&format!("P{sym}"), specs, tables);
         let _ = writeln!(protos, "int v2{sym}({own}V *a, int site, V *out);");
-        format!("{{{}, {}, {params}, v2{sym}, {}}}", self.s(name), specs.len(), specs.iter().any(|p| p.rest) as i32)
+        // Without its function where no source has the name: nothing can call it, and the link leaves it out.
+        let named = self.files.iter().any(|f| self.sm.file(*f).text.contains(name));
+        let func = if named { format!("v2{sym}") } else { "NULL".into() };
+        format!("{{{}, {}, {params}, {func}, {}}}", self.s(name), specs.len(), specs.iter().any(|p| p.rest) as i32)
     }
 
     // -- statements --------------------------------------------------------------------------------

@@ -415,7 +415,8 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         if library {
             args.push("-buildmode=c-shared".into());
         }
-        args.push("-trimpath".into());
+        // -w: no debug information (a quarter of the file); a user's own -ldflags stands instead.
+        args.extend(["-trimpath".into(), "-ldflags=-w".into()]);
         args.extend(flags.iter().cloned());
         args.extend(["-o".into(), "{out}".into(), ".".into()]);
         return args;
@@ -444,6 +445,7 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
             }
         }
         args.extend(["--crate-name".into(), "v2block".into(), "--error-format=json".into(), "{src}".into()]);
+        args.extend(without_debug_info(&flags));
         args.extend(flags);
         args.extend(["-o".into(), "{out}".into()]);
         return args;
@@ -466,6 +468,12 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         args.push("-lm".into());
     }
     args
+}
+
+/// Rust's own library brings debug information, nine tenths of a block's file: left out, unless FLAGS are about it.
+fn without_debug_info(flags: &[String]) -> impl Iterator<Item = String> {
+    let asked = flags.iter().any(|f| f == "-g" || f.contains("debuginfo") || f.contains("strip"));
+    ["-C", "link-arg=-Wl,--strip-debug"].into_iter().filter(move |_| !asked).map(String::from)
 }
 
 /// Links in the new folder `view` to all that is in `dir` but its programs (ELF files with no extension); false where it
@@ -512,6 +520,7 @@ fn cargo_args(library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
             args.extend(["-C".into(), format!("link-arg={a}")]);
         }
     }
+    args.extend(without_debug_info(flags));
     args.extend(rust::edition(flags).1);
     args
 }
@@ -636,6 +645,7 @@ impl Interp {
         let imports: Vec<Rc<str>> = routes.iter().map(|(a, _)| a.clone()).collect();
         let art = self.artifact(b, tag, &imports)?;
         if !art.library {
+            cache::used(&art.entry);
             let argv = [art.path.clone().into_os_string()];
             let limit = self.timeouts(tag).call;
             packed::starting(trial::BLOCK, "".as_ref(), &mut Vec::new());
@@ -977,6 +987,7 @@ impl Interp {
         let mut env = vec![(OsString::from("LC_ALL"), OsString::from("C"))];
         let target = root.join("cargo");
         if let Some(c) = cargo {
+            cache::used(&target);
             env.push(("RUSTC".into(), c.rustc.clone()));
             env.push(("CARGO_TARGET_DIR".into(), target.clone().into_os_string()));
             // V2 reads cargo's `error:` lines: never in color, whatever CARGO_TERM_COLOR says.
@@ -1121,6 +1132,7 @@ impl Interp {
             let path = it.build_custom(b, engine)?;
             Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: false, library: false, exports: Vec::new() }))
         })?;
+        cache::used(art.path.parent().unwrap_or(&art.path));
         Ok(art.path.clone())
     }
 
@@ -1943,18 +1955,24 @@ mod tests {
         assert_eq!(compile_args(Lang::Cpp, false, Path::new("/proj"), &[]).join(" "), "-std=gnu++17 -O2 -I/proj {src} -o {out}");
         assert_eq!(
             compile_args(Lang::Rust, true, Path::new("/a,b"), &["-C".into(), "opt-level=3".into()]).join(" "),
-            "--crate-type cdylib --edition 2021 -C opt-level=2 -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/a,b --crate-name v2block --error-format=json {src} -C opt-level=3 -o {out}"
+            "--crate-type cdylib --edition 2021 -C opt-level=2 -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/a,b --crate-name v2block --error-format=json {src} -C link-arg=-Wl,--strip-debug -C opt-level=3 -o {out}"
         );
-        assert_eq!(compile_args(Lang::Rust, false, Path::new("/p"), &[]).join(" "), "--crate-type bin --edition 2021 -C opt-level=2 --crate-name v2block --error-format=json {src} -o {out}");
+        assert_eq!(compile_args(Lang::Rust, false, Path::new("/p"), &[]).join(" "), "--crate-type bin --edition 2021 -C opt-level=2 --crate-name v2block --error-format=json {src} -C link-arg=-Wl,--strip-debug -o {out}");
         // rustc takes one edition: the flags' takes the place of V2's, or goes into Cargo.toml.
         for named in [&["-g", "--edition=2024", "-O"][..], &["-g", "--edition", "2024", "-O"]] {
             let named: Vec<String> = named.iter().map(|f| f.to_string()).collect();
             assert_eq!(compile_args(Lang::Rust, false, Path::new("/p"), &named).join(" "), "--crate-type bin --edition 2024 -C opt-level=2 --crate-name v2block --error-format=json {src} -g -O -o {out}");
             assert!(cargo_args(false, Path::new("/p"), &named).join(" ").ends_with(" -- -C opt-level=2 -g -O"));
         }
+        assert_eq!(compile_args(Lang::Go, true, Path::new("/p"), &["-race".into()]).join(" "), "build -buildmode=c-shared -trimpath -ldflags=-w -race -o {out} .");
         let zig = compile_args(Lang::Zig, true, Path::new("/p"), &[]).join(" ");
         assert!(zig.contains(" -rpath $ORIGIN/beside:/p "), "{zig}");
         let cargo = cargo_args(true, Path::new("/p"), &[]).join(" ");
-        assert!(cargo.ends_with(" -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/p"), "{cargo}");
+        assert!(cargo.ends_with(" -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/p -C link-arg=-Wl,--strip-debug"), "{cargo}");
+        // Debug information that FLAGS ask for stays.
+        for asked in [&["-g"][..], &["-C", "debuginfo=2"], &["-Cstrip=none"]] {
+            let asked: Vec<String> = asked.iter().map(|f| f.to_string()).collect();
+            assert!(!compile_args(Lang::Rust, true, Path::new("/p"), &asked).join(" ").contains("--strip-debug"), "{asked:?}");
+        }
     }
 }

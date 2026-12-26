@@ -155,7 +155,7 @@ v2 build --pack stats.v2
 ./stats
 ```
 
-`stats` holds the program and the Python it uses, about 13 MB (64 MB with Node.js), and runs on
+`stats` holds the program and the Python it uses, about 12 MB (63 MB with Node.js), and runs on
 another x86-64 Linux computer that has neither V2 nor Python, if its glibc is at least as new as
 yours. `--pack` runs the script once to see which files its languages need, and lists what went in:
 read that list before you give the program to someone. Without `--pack`, the languages of its blocks

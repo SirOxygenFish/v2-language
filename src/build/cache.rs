@@ -193,16 +193,48 @@ pub fn artifact_name(k: &str, library: bool) -> String {
     if library { format!("v2_{}.so", &k[..16]) } else { "prog".into() }
 }
 
-/// Temp folders older than a day, left by builds that never finished: deleted, best effort, at
-/// the start of every build.
+const DAY: Duration = Duration::from_secs(24 * 3600);
+
+/// What a cache holds goes when something new comes in and it wasn't used for this long.
+const UNUSED: Duration = Duration::from_secs(60 * 24 * 3600);
+
+/// How long ago `path` was last used, or made.
+fn age(path: &Path) -> Option<Duration> {
+    std::fs::symlink_metadata(path).and_then(|m| m.modified()).ok()?.elapsed().ok()
+}
+
+/// Whether `path` wasn't used for `UNUSED`.
+pub fn unused(path: &Path) -> bool {
+    age(path).is_some_and(|a| a > UNUSED)
+}
+
+/// Entry `path` is used now: its time says so, to the day.
+pub fn used(path: &Path) {
+    if age(path).is_some_and(|a| a > DAY) {
+        let _ = std::fs::File::open(path).and_then(|f| f.set_modified(SystemTime::now()));
+    }
+}
+
+/// At the start of every build, best effort: temp folders older than a day, left by builds that never finished, and
+/// the entries that nothing used for `UNUSED`, go.
 pub fn sweep(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    let day = Duration::from_secs(24 * 3600);
-    for e in entries.flatten() {
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > day);
-        if old && e.file_name().to_string_lossy().starts_with(".tmp-") {
-            let _ = std::fs::remove_dir_all(e.path());
+    for dir in [root, &root.join("headers")] {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            let left = e.file_name().to_string_lossy().starts_with(".tmp-") && age(&path).is_some_and(|a| a > DAY);
+            // (`headers` has the time of its newest file: its files have their own.)
+            if left || (unused(&path) && !path.ends_with("headers")) {
+                clear(&path);
+            }
         }
+    }
+}
+
+/// `path` out of a cache, unless a program that runs has it locked (23.7).
+pub fn clear(path: &Path) {
+    let Ok(f) = std::fs::File::open(path) else { return };
+    if f.try_lock().is_ok() {
+        let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
     }
 }
 
@@ -258,13 +290,15 @@ pub fn commit(root: &Path, tmp: &Path, k: &str, artifact: &str) -> std::io::Resu
     std::fs::rename(tmp, &entry).map(|()| entry)
 }
 
-/// Entry `k`'s artifact, when the cache holds it whole; one cut short goes with its entry, so it
+/// Entry `k`'s artifact, when the cache holds it whole: used now; one cut short goes with its entry, so it
 /// is built again (15.8).
 pub fn held(root: &Path, k: &str, artifact: &str) -> Option<PathBuf> {
-    let path = root.join(k).join(artifact);
+    let entry = root.join(k);
+    let path = entry.join(artifact);
     if !elf_complete(&path) {
-        let _ = std::fs::remove_dir_all(root.join(k));
+        let _ = std::fs::remove_dir_all(&entry);
     }
+    used(&entry);
     path.is_file().then_some(path)
 }
 
@@ -373,5 +407,34 @@ mod tests {
         let body = "#include <stdio.h>\n#include \"a.h\"\n#include \"d.h\"\n#include \"a.h\"\n#include \"missing.h\"\n";
         let want = ["#include \"inc/b.h\"\nint a;\n", "#include \"c.h\"\n", "int c;\n", "int d;\n"].map(|t| sha256_hex(t.as_bytes()));
         assert_eq!(local_headers(body, &dir), want);
+    }
+
+    #[test]
+    fn what_nothing_used_for_60_days_goes() {
+        let root = crate::testing::temp("sweep");
+        let ago = |path: &Path, days: u64| std::fs::File::open(path).unwrap().set_modified(SystemTime::now() - DAY * days as u32).unwrap();
+        for (name, days) in [("new", 0), ("59", 59), ("61", 61), ("held", 61), ("locked", 61), (".tmp-left", 2), (".tmp-now", 0), ("headers", 61)] {
+            std::fs::create_dir(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("prog"), "#!/bin/sh\n").unwrap();
+            ago(&root.join(name), days);
+        }
+        ago(&root.join("headers/prog"), 59);
+        std::fs::write(root.join("headers/old"), "").unwrap();
+        ago(&root.join("headers/old"), 61);
+        ago(&root.join("headers"), 61);
+        assert!(held(&root, "held", "prog").is_some());
+        let lock = std::fs::File::open(root.join("locked")).unwrap();
+        lock.try_lock_shared().unwrap();
+        sweep(&root);
+        let names = |dir: &Path| {
+            let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&root), [".tmp-now", "59", "headers", "held", "locked", "new"]);
+        assert_eq!(names(&root.join("headers")), ["prog"]);
+        drop(lock);
+        sweep(&root);
+        assert!(!root.join("locked").exists());
     }
 }

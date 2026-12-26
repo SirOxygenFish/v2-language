@@ -13,6 +13,8 @@ path = "src/main.rs"
 [profile.release]
 lto = "fat"
 codegen-units = 1
+# A tenth of the program; perf needs them back (CARGO_PROFILE_RELEASE_STRIP=none).
+strip = "symbols"
 
 [dependencies]
 serde_json = { version = "1.0.151", features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
