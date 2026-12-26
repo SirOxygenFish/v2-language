@@ -1,0 +1,6 @@
+12 attempt to index a nil value (field 'db') expression_line.v2:12, in @lua block at expression_line.v2:12
+14 attempt to index a nil value (field 'db') expression_line.v2:14, in @lua block at expression_line.v2:13
+20 attempt to index a nil value (field 'no') expression_line.v2:20, in @lua block at expression_line.v2:17
+app
+app
+28 unexpected symbol near '1' expression_line.v2:28, in @lua block at expression_line.v2:27

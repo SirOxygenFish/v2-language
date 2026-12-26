@@ -1224,7 +1224,10 @@ local function compile(source, file, line, env)
   local prefix = string.rep("\n", math.max(0, line - 1))
   local chunkname = "@" .. file
   local fn = load(prefix .. "return (" .. source .. "\n)", chunkname, "t", env)
-  if not fn then
+  if fn then
+    -- Lua gives the expression's last step the line of the `)`: on the code's own, unless that ends in a comment.
+    fn = load(prefix .. "return (" .. source:gsub("%s+$", "") .. ")", chunkname, "t", env) or fn
+  else
     local err
     fn, err = load(prefix .. source, chunkname, "t", env)
     if not fn then
