@@ -810,7 +810,7 @@ fn shim(name: &str, sig: &Sig) -> String {
         ),
         // A struct into V2's buffer.
         CType::Struct => format!("        let __v2_v = {call};\n        unsafe {{ ::std::ptr::write_unaligned((*__v2_ret).p as *mut {ret_type}, __v2_v); }}\n        ::std::result::Result::Ok(())\n"),
-        CType::Void => format!("        {call};\n        ::std::result::Result::Ok(())\n"),
+        CType::Void => format!("        let () = {call};\n        ::std::result::Result::Ok(())\n"),
         CType::OwnedStr => format!(
             "        match ::std::ffi::CString::new({call}) {{ ::std::result::Result::Ok(__v2_c) => {{ unsafe {{ (*__v2_ret).p = __v2_c.into_raw() as *const ::std::ffi::c_void; }} ::std::result::Result::Ok(()) }} ::std::result::Result::Err(__v2_e) => ::std::result::Result::Err((\"V2:ConvertError\", ::std::format!(\"the returned string has a NUL byte at index {{}}\", __v2_e.nul_position()))) }}\n"
         ),
@@ -960,7 +960,7 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], edition: 
     }
     if !unlike.is_empty() {
         let list = format!("{}\0", unlike.join("\n"));
-        gen.push_str(&format!("#[no_mangle]\npub static __v2_unlike: [u8; {}] = {:?};\n", list.len(), list.as_bytes()));
+        gen.push_str(&format!("#[no_mangle]\n#[allow(non_upper_case_globals)]\npub static __v2_unlike: [u8; {}] = {:?};\n", list.len(), list.as_bytes()));
     }
     // The edition 2024 wants it so; Rust 1.56 can't read it.
     if edition >= "2024" {

@@ -38,9 +38,12 @@ try { import { one } from c } catch e { why(e) }
     #![allow(unknown_lints)]
     #![deny(unit_bindings)]
     fn nothing() {}
+    fn checked(ok: bool) -> Result<(), String> { if ok { Ok(()) } else { Err("no".into()) } }
     fn total(xs: &[i64 /* 0 <= x, x < 9 */]) -> i64 { xs.iter().sum() }
     fn words(n: usize) -> Result<Vec</* a, b */ String>, String> { Ok(vec!["w".to_string(); n]) }
-    @export { nothing, total, words }
+    #[test]
+    fn left_out() {}
+    @export { * }
 }
-import { nothing, total, words } from d
-print(nothing(), total([1, 2]), words(2))
+import { nothing, checked, total, words } from d
+print(nothing(), checked(true), total([1, 2]), words(2))

@@ -92,12 +92,14 @@ if __name__ == "__main__":
     def own_traceback():
         """Python's traceback, loaded for an error's text (14.3). Of what that loads, a name that a project file has too
         (`token.py`) is forgotten again, as a block may import it later."""
-        before = set(sys.modules)
-        module = stdlib("traceback")
-        folders = [p for p in sys.path if p not in ORIGINAL_PATH]
-        for name in set(sys.modules) - before:
-            if any(os.path.exists(os.path.join(p, name + end)) for p in folders for end in (".py", "")):
-                del sys.modules[name]
+        module = sys.modules.get("traceback")
+        if module is None:
+            before = set(sys.modules)
+            module = stdlib("traceback")
+            folders = [p for p in sys.path if p not in ORIGINAL_PATH]
+            for name in set(sys.modules) - before:
+                if any(os.path.exists(os.path.join(p, name + end)) for p in folders for end in (".py", "")):
+                    del sys.modules[name]
         return module
 
     class BlockNames:

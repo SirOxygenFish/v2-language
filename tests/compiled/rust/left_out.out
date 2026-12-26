@@ -4,4 +4,4 @@
 4 6
 'one' was left out of @export { * } in block 'b': in its generated
 'one' was left out of @export { * } in block 'c': in its generated
-null 3 ["w", "w"]
+null null 3 ["w", "w"]
