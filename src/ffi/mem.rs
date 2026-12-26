@@ -339,7 +339,9 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
         Value::Str(_) if matches!(to, CTy::Int { size: 1, .. }) => Err("got str — declare the parameter const char* to pass a string".into()),
         other => {
             let mut what = vec!["a native pointer", "null"];
-            if knowable(to) && !matches!(to, CTy::Int { size: 1, plain_char: true, .. }) {
+            if ty.is_text_pointer() {
+                what.push("a str");
+            } else if knowable(to) && !matches!(to, CTy::Int { size: 1, plain_char: true, .. }) {
                 what.push("a list");
                 if matches!(to, CTy::Struct(_)) {
                     what.push("a dict");

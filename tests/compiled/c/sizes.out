@@ -1,0 +1,5 @@
+{"words": [1, 2, 3, 5], "name": "Xbc", "sides": [[1.0, 2.0], [3.0, 8.0]]}
+21
+yes no n = 1 n = 22 null
+heap 999
+'square' was left out of @export { * } in block 'm': an array's size must be a number

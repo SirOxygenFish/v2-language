@@ -538,11 +538,13 @@ unsafe fn word_result(ret: Word, c: &Compiled, sig: &Sig) -> Exec<Value> {
         CType::Int { size, signed } => int_result(ret.u, size, signed, &sig.name)?,
         CType::F32 | CType::F64 => Value::Float(ret.d),
         CType::Str => str_result(ret.p as *mut c_void, &sig.name)?,
-        // Copied, then given back to the library's own `free`, also when it isn't UTF-8.
+        // Copied, then given back to the library's own `free`, also when it isn't UTF-8; but not a literal or a static
+        // buffer, which C functions return as `char*` too: that stands in a loaded library.
         CType::OwnedStr => {
             let p = ret.p as *mut c_void;
             let r = str_result(p, &sig.name);
-            if !p.is_null() {
+            let mut info: libc::Dl_info = std::mem::zeroed();
+            if !p.is_null() && libc::dladdr(p, &mut info) == 0 {
                 (c.free)(p.cast());
             }
             r?
@@ -577,7 +579,7 @@ fn call_ffi(f: &NativeFn, slots: &[Slot]) -> Result<Value, NativeFail> {
 }
 
 /// `argument 2 ('db', sqlite3**) of 'sqlite3_open'`, for messages (16.5).
-fn which_arg(sig: &Sig, i: usize) -> String {
+pub(crate) fn which_arg(sig: &Sig, i: usize) -> String {
     match sig.params.get(i) {
         Some(p) => match &p.name {
             Some(n) => format!("argument {} ('{n}', {}) of '{}'", i + 1, p.spelling, sig.name),
@@ -679,12 +681,16 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
         let slot = if p.slice {
             slice_arg(p, v, &mut keep, &which)
         } else if let (true, CType::Ptr, CTy::Ptr { to, .. }) = (p.non_null, p.ty, &p.c) {
-            // A Rust reference takes one dict, a callback a function; never null (15.3).
+            // A Rust reference takes one dict, a callback a function, a C++ reference what a pointer takes; never null (15.3).
             match (to.get(), v) {
                 (CTy::Struct(_), Value::Dict(_)) => convert_rich(p, v, &mut keep, &which),
-                (CTy::Struct(def), _) => Err(format!("expected a dict for {}, got {}", def.name, v.type_name())),
-                (_, Value::Null) => Err("expected a function, got null".into()),
-                _ => convert_rich(p, v, &mut keep, &which),
+                (CTy::Struct(def), _) if p.decl.is_none() || matches!(v, Value::Null) => Err(format!("expected a dict for {}, got {}", def.name, v.type_name())),
+                (CTy::Func(_), Value::Null) => Err("expected a function, got null".into()),
+                (_, Value::Null) => Err("a reference can't be null".into()),
+                _ => convert_rich(p, v, &mut keep, &which).map_err(|why| match why.strip_prefix("expected a native pointer") {
+                    Some(rest) => format!("expected a native pointer{}", rest.replacen(", null", "", 1).replacen(" or null", "", 1)),
+                    None => why,
+                }),
             }
         } else if matches!(p.ty, CType::Ptr | CType::Struct) {
             convert_rich(p, v, &mut keep, &which)

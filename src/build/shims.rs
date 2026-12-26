@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
-use crate::ffi::cdecl::own_name;
+use crate::ffi::cdecl::{own_name, vector_type};
 use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, StructDef};
 
 /// A unit's generated files: the source, `v2.h` (library mode), the text that isn't the body
@@ -406,14 +406,75 @@ static inline char* __v2_owned(const std::string& s, char** v2_err) {
 }
 "#;
 
+/// The `std::vector` part, only for a block whose exports take or return one: made of a list's items, V2's copy of
+/// them (`{data, length}`), written back into that, and given as two such words, whose items V2 frees.
+const CPP_VECTOR_HELPERS: &str = r#"#include <new>
+template <class V, class T = typename V::value_type> static inline V __v2_items(const void* p) {
+    const T* d = *static_cast<const T* const*>(p);
+    return V(d, d + static_cast<const size_t*>(p)[1]);
+}
+template <class V> static inline void __v2_back(const V& v, const void* p, const char* longer, char** v2_err) {
+    if (v.size() != static_cast<const size_t*>(p)[1]) {
+        *v2_err = __v2_error("V2:ConvertError", longer);
+        return;
+    }
+    typename V::value_type* d = *static_cast<typename V::value_type* const*>(p);
+    for (size_t i = 0; i < v.size(); i++) d[i] = v[i];
+}
+static inline void* __v2_room(size_t n, size_t size, const void* p) {
+    void* d = n ? std::malloc(size) : nullptr;
+    if (n && !d) throw std::bad_alloc();
+    *static_cast<void**>(const_cast<void*>(p)) = d;
+    static_cast<size_t*>(const_cast<void*>(p))[1] = n;
+    return d;
+}
+template <class T> static inline void __v2_give(const std::vector<T>& v, const void* p, char**) {
+    T* d = static_cast<T*>(__v2_room(v.size(), v.size() * sizeof(T), p));
+    for (size_t i = 0; i < v.size(); i++) d[i] = v[i];
+}
+"#;
+
+/// `__v2_give` for strings: the pointers and then the texts, in one block.
+const CPP_STRINGS_GIVEN: &str = r#"static inline void __v2_give(const std::vector<std::string>& v, const void* p, char** v2_err) {
+    size_t size = v.size() * sizeof(char*);
+    for (const std::string& s : v) size += s.size() + 1;
+    char** d = static_cast<char**>(__v2_room(v.size(), size, p));
+    char* at = reinterpret_cast<char*>(d + v.size());
+    for (size_t i = 0; i < v.size(); i++) {
+        if (v[i].find('\0') != std::string::npos) *v2_err = __v2_error("V2:ConvertError", "a returned string has a NUL byte");
+        d[i] = static_cast<char*>(std::memcpy(at, v[i].c_str(), v[i].size() + 1));
+        at += v[i].size() + 1;
+    }
+}
+"#;
+
+/// Whether an export's type is a `std::vector`, and of strings.
+fn vectors(sig: &Sig) -> impl Iterator<Item = &str> {
+    sig.params.iter().filter(|p| p.slice).map(|p| &*p.spelling).chain(sig.ret_slice.then_some(&*sig.ret_spelling))
+}
+
+/// A C++ parameter `std::vector<T>&`, whose items go back into V2's copy.
+fn written_back(p: &Param) -> bool {
+    p.slice && matches!(p.c, CTy::Ptr { konst: false, .. })
+}
+
+/// The vector made of parameter `k`'s items.
+fn items(p: &Param, k: usize) -> String {
+    let v = vector_type(&p.spelling);
+    format!("__v2_items<{v}{}>(v2_a[{k}].p)", if v.ends_with("string>") { ", const char*" } else { "" })
+}
+
 /// The shims' arguments: each from its `v2_slot` (15.4), as the lowered type; a rich one
 /// (15.3) cast to its own type, spelled from its declaration: a pointer from the slot, a struct
-/// from the memory it points at.
+/// from the memory it points at, a C++ reference to what it points at.
 fn slot_args(sig: &Sig) -> Vec<String> {
     sig.params
         .iter()
         .enumerate()
         .map(|(k, p)| match (p.ty, &p.decl) {
+            _ if written_back(p) => format!("v2_{k}"),
+            _ if p.slice => items(p, k),
+            (CType::Ptr, Some(d)) if p.spelling.ends_with('&') && d.ends_with("* @") => format!("*({})(void*)v2_a[{k}].p", d.replace('@', "")),
             (CType::Ptr, Some(d)) => format!("({})(void*)v2_a[{k}].p", d.replace('@', "")),
             (CType::Struct, Some(d)) => format!("*({})(void*)v2_a[{k}].p", d.replace('@', "(*)")),
             // A number of a rich head as its own type: a C++ enum takes no int (15.4).
@@ -445,6 +506,7 @@ fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
         // A struct into the buffer V2 put in the result slot; a pointer as it is (15.4).
         CType::Struct if cpp => format!("auto v2_res = {call};\n    std::memcpy((void*)v2_r->p, &v2_res, sizeof v2_res);"),
         CType::Struct => format!("__typeof__({call}) v2_res = {call};\n    memcpy((void*)v2_r->p, &v2_res, sizeof v2_res);"),
+        CType::Ptr if sig.ret_slice => format!("__v2_give({call}, v2_r->p, v2_err);"),
         CType::Ptr => format!("v2_r->p = (const void*)({call});"),
         CType::Void => format!("{call};"),
         CType::Int { signed: true, .. } => format!("v2_r->i = (int64_t){call};"),
@@ -475,7 +537,7 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
         Some(it)
     };
     // What V2 would do without for a type written so.
-    let named = |spelling: &str| own_name(spelling).filter(|_| !spelling.contains(['(', '['])).unwrap_or_else(|| whole.clone());
+    let named = |spelling: &str| own_name(spelling).filter(|_| !spelling.contains(['(', '[', '<'])).unwrap_or_else(|| whole.clone());
     // The types to look at, each with that, what it is (as written, or its struct, `.` and the field) and an
     // expression of it: C++ knows a struct that stands in another one only by its field.
     let spelled = |t, s: &str| (!s.contains(['(', '[', '&'])).then(|| (t, named(s), s.to_string(), format!("(*({s}*)0)")));
@@ -490,7 +552,12 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
     for p in sig.params.iter().filter(|p| checked(p.ty, &p.spelling)) {
         todo.extend(p.decl.as_ref().map(|d| (&p.c, named(&p.spelling), d.replace('@', "").trim().to_string(), format!("(*({})0)", d.replace('@', "(*)")))));
     }
-    todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| matches!(sig.ret, CType::Int { .. }) || checked(sig.ret, &sig.ret_spelling)));
+    if !sig.ret_slice {
+        todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| matches!(sig.ret, CType::Int { .. }) || checked(sig.ret, &sig.ret_spelling)));
+    } else if !sig.ret_spelling.ends_with("string>") {
+        let v = vector_type(&sig.ret_spelling);
+        todo.push((&sig.ret_c, whole.clone(), v.to_string(), format!("(*({v}::value_type**)0)")));
+    }
     while let Some((t, name, what, at)) = todo.pop() {
         match t.get() {
             CTy::Func(f) => {
@@ -514,7 +581,7 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
             CTy::Struct(d) if d.fields.is_empty() => {}
             CTy::Struct(d) => {
                 let own = if d.name.contains('{') { name } else { d.name.to_string() };
-                let mut holds = format!("sizeof@ == {}", d.size);
+                let mut holds = format!("sizeof@ == {}{}", d.size, if cpp { " && __is_trivially_copyable(__typeof__@)" } else { "" });
                 for f in &d.fields {
                     let size = f.ty.size_align().map_or(0, |(size, _)| size);
                     let _ = write!(holds, " && __builtin_offsetof(__typeof__@, {0}) == {1} && sizeof(@.{0}) == {size}", f.name, f.offset);
@@ -574,10 +641,15 @@ fn c_shim(name: &str, sig: &Sig) -> String {
 /// built from its `const char*` by C++'s own conversion, an owned result goes through
 /// `__v2_owned` (a `char*` as it is, a `std::string` copied into a `malloc` buffer), so either
 /// definition of an `#ifdef` pair (15.2) gets the right one; an exception becomes the error
-/// slot's text, and `*v2_r` stays the zero V2 gave it.
+/// slot's text, and `*v2_r` stays the zero V2 gave it. A `std::vector<T>&` is a local, whose items
+/// go back into V2's copy after the call.
 fn cpp_shim(name: &str, sig: &Sig) -> String {
     let call = format!("{name}({})", slot_args(sig).join(", "));
-    let store = store_result(sig, &call, "__v2_owned");
+    let mut store = store_result(sig, &call, "__v2_owned");
+    for (k, p) in sig.params.iter().enumerate().filter(|(_, p)| written_back(p)) {
+        let which = crate::ffi::call::which_arg(sig, k);
+        store = format!("auto v2_{k} = {};\n        {store}\n        __v2_back(v2_{k}, v2_a[{k}].p, \"{which}: after the call it has another number of items: return it instead\", v2_err);", items(p, k));
+    }
     format!(
         "V2_EXTERN_C V2_EXPORT void __v2x_{name}(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {{\n    (void)v2_a;\n    (void)v2_r;\n    try {{\n        {store}\n    }} catch (const std::exception& e) {{\n        *v2_err = __v2_exception(typeid(e), e.what());\n    }} catch (...) {{\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }}\n}}\n"
     )
@@ -589,8 +661,14 @@ fn cpp_shim(name: &str, sig: &Sig) -> String {
 pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool, unlike: &[String]) -> Generated {
     let mut gen = String::from(if cpp { CPP_HELPERS } else { "" });
     // An owned result or a C++ string parameter, on either side of an `#ifdef` pair (15.2).
-    if cpp && exports.iter().any(|(_, s)| s.ret == CType::OwnedStr || s.params.iter().any(|p| p.non_null) || s.ret_spelling.contains("std::string") || s.params.iter().any(|p| p.spelling.contains("std::string"))) {
+    if cpp && exports.iter().any(|(_, s)| s.ret == CType::OwnedStr || s.ret_spelling.contains("std::string") || s.params.iter().any(|p| p.non_null && p.ty == CType::Str || p.spelling.contains("std::string"))) {
         gen.push_str(CPP_STRING_HELPERS);
+    }
+    let vectors: Vec<&str> = exports.iter().filter(|_| cpp).flat_map(|(_, s)| vectors(s)).collect();
+    if !vectors.is_empty() {
+        gen.push_str(CPP_VECTOR_HELPERS);
+        gen.push_str(if vectors.iter().any(|v| v.contains("string>")) { CPP_STRINGS_GIVEN } else { "" });
+        gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_free_bytes(void* p, size_t, size_t) {\n    std::free(p);\n}\n");
     }
     let shim = if cpp { cpp_shim } else { c_shim };
     let mut seen = HashSet::new();

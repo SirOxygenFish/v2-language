@@ -1,0 +1,107 @@
+// requires: cpp
+// DOCS 11.2, INTERNALS 15.3, 15.4: C++ as it is normally written: vectors, references, the
+// library's names after a `using`, aliases, structs with constructors, results after the head.
+@cpp m {
+    #include <algorithm>
+    #include <cstdint>
+    #include <functional>
+    #include <string>
+    #include <string_view>
+    #include <vector>
+    using namespace std;
+    using num = double;
+    using Row = std::vector<num>;
+    using Op = std::function<int(int, int)>;
+    typedef int (*step)(int);
+    constexpr int SIDE = 2;
+    #define WORDS 3
+    enum class Color : unsigned char { Red, Green };
+    struct Point {
+        double x = 0, y{0};
+        Point() = default;
+        Point(double a, double b) : x{a}, y{b} { }
+        double sum() const { return x + y; }
+        bool operator==(const Point& o) const { return x == o.x; }
+        static int made;
+    };
+    class Grid {
+        int at(size_t i) const { return cells[i]; }
+    public:
+        int cells[WORDS];
+        Color color;
+        char name[SIDE * 2];
+        int cell(size_t i) const { return at(i) + (int)color; }
+    };
+
+    // Vectors: in, back, out, of strings, structs, bools, enums and pointers.
+    num sum(const Row& xs) { num s = 0; for (num x : xs) s += x; return s; }
+    Row halves(Row xs) { for (num& x : xs) x /= 2; return xs; }
+    void sorted(vector<int>& xs) { sort(xs.begin(), xs.end()); }
+    vector<string> split(const string& s, char sep) {
+        vector<string> out;
+        string now;
+        for (char c : s) {
+            if (c == sep) { out.push_back(now); now.clear(); } else now += c;
+        }
+        out.push_back(now);
+        return out;
+    }
+    string join(const vector<string>& xs, string_view sep) {
+        string s;
+        for (size_t i = 0; i < xs.size(); i++) { if (i) s += sep; s += xs[i]; }
+        return s;
+    }
+    vector<Point> doubled(const vector<Point>& ps) { auto r = ps; for (auto& p : r) p.x *= 2; return r; }
+    vector<bool> flipped(vector<bool> xs) { xs.flip(); return xs; }
+    vector<Color> swapped(const vector<Color>& cs) { return {cs[1], cs[0]}; }
+    vector<std::int64_t> big() { return {9007199254740993, -1}; }
+    vector<long> none() { return {}; }
+    int firsts(const vector<const int*>& ps) { int n = 0; for (const int* p : ps) n += *p; return n; }
+
+    // References.
+    void trade(int& a, int& b) { std::swap(a, b); }
+    void flip(Point& p) { std::swap(p.x, p.y); }
+    num half(const num& n) { return n / 2; }
+    int cell(const Grid& g, std::size_t i) { return g.cell(i); }
+    const Point& first(const vector<Point>& ps) { static Point p; p = ps.at(0); return p; }
+    const string& greeting() { static string s = "hi"; return s; }
+    int seven = 7;
+    void point_at(const int*& p) { p = &seven; }
+    int read(const int* const& p) { return *p; }
+
+    // Functions, results after the head, enums, defaults.
+    int fold(const vector<int>& xs, const Op& f, int start) { int a = start; for (int x : xs) a = f(a, x); return a; }
+    int run(Op f, int a, int b = SIDE) { return f ? f(a, b) : -1; }
+    int twice(step f, int x) { return f(f(x)); }
+    auto third(int n) noexcept -> num { return n / 3.0; }
+    [[nodiscard]] constexpr int cube(int n) { return n * n * n; }
+    Color other(Color c) { return c == Color::Red ? Color::Green : Color::Red; }
+    Grid make(int n) { Grid g{}; g.cells[0] = n; g.color = Color::Green; g.name[0] = 'g'; return g; }
+    @export { * }
+}
+import { sum, halves, sorted, split, join, doubled, flipped, swapped, big, none, firsts } from m
+print(sum([1, 2.5]), sum([]), halves([1, 3]))
+let xs = [3, 1, 2]
+sorted(xs)
+print(xs)
+print(split("a,bż,,c", ",".encode()[0]))
+print(join(["x", "y", "z"], "-") + "|" + join([], "-") + "|")
+print(doubled([{x: 1.5, y: 2.0}, {x: 0.0, y: 1.0}]))
+print(flipped([true, false]), swapped([0, 1]), big(), none(), firsts([[3, 9], [4]]))
+
+import { trade, flip, half, cell, first, greeting, point_at, read } from m
+let a = [1]
+let b = [2]
+trade(a, b)
+print(a, b)
+let p = {x: 1.0, y: 2.0}
+flip(p)
+print(p)
+print(half(5), cell({cells: [5, 6, 7], color: 1, name: "abc"}, 2), first([{x: 1.0, y: 2.0}]), greeting())
+let at = [null]
+point_at(at)
+print(read(at[0]), read([8, 9]))
+
+import { fold, run, twice, third, cube, other, make } from m
+print(fold([1, 2, 3], (a, b) => a * 10 + b, 0), run((a, b) => a * b, 6, 7), run(null, 1, 2), twice(x => x + 5, 1))
+print(third(7), cube(3), other(0), make(4))

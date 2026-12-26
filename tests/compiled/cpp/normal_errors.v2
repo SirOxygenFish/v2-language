@@ -1,0 +1,102 @@
+// requires: cpp
+// DOCS 11.2, INTERNALS 15.3, 16.3: what vectors and references don't take, and the C++ that a
+// function can't be exported with.
+@cpp m {
+    #include <functional>
+    #include <map>
+    #include <stdexcept>
+    #include <string>
+    #include <string_view>
+    #include <vector>
+    struct P { int a; };
+    struct User { std::string name; };
+    class Db { int n = 0; public: explicit Db(int k) : n(k) { } int add(int k) { return n += k; } };
+    Db* open_db(int k) { return new Db(k); }
+    int add(Db& db, int k) { return db.add(k); }
+    void close_db(Db* db) { delete db; }
+    void grow(std::vector<int>& xs) { xs[0] = 9; xs.push_back(1); }
+    void fail(std::vector<int>& xs) { xs[0] = 9; throw std::out_of_range("too far"); }
+    int size(const std::vector<int>& xs) { return (int)xs.size(); }
+    int texts(const std::vector<std::string>& xs) { return (int)xs.size(); }
+    int len(std::string_view s) { return (int)s.size(); }
+    int get(const P& p, int& n) { return p.a + n; }
+    int age(const User& u) { return (int)u.name.size(); }
+    std::vector<std::string> nul() { return {"a", std::string("b\0c", 3)}; }
+    std::vector<std::string> odd() { return {"\xff"}; }
+    std::vector<unsigned long> large() { return {1, 18446744073709551615u}; }
+    std::vector<int> error() { throw std::runtime_error("no list"); }
+    @export { open_db, add, close_db, grow, fail, size, texts, len, get, age, nul, odd, large, error }
+}
+import { open_db, add, close_db, grow, fail, size, texts, len, get, age, nul, odd, large, error as thrown } from m
+let db = open_db(1)
+add(db, 2)
+print(add(db, 3))
+close_db(db)
+let xs = [1, 2]
+func said(f) {
+    try {
+        print(f())
+    } catch e {
+        // (Not where a text that isn't UTF-8 stands.)
+        print(e.type + ": " + e.message.split(" at 0x")[0])
+    }
+}
+said(() => add(null, 1))
+said(() => grow(xs))
+said(() => fail(xs))
+print(xs)
+said(() => size(null))
+said(() => size([1, 2.5]))
+said(() => size({a: 1}))
+said(() => texts(["a", 5]))
+said(() => len(null))
+said(() => get(null, [1]))
+said(() => get({a: 1}, 1))
+said(() => get({b: 1}, [1]))
+said(() => age({name: "a"}))
+said(nul)
+said(odd)
+said(large)
+said(thrown)
+print(size([1, 2, 3]))
+
+@cpp no {
+    #include <functional>
+    #include <map>
+    #include <string>
+    #include <string_view>
+    #include <vector>
+    struct P { int a; private: int b; };
+    struct V { int a; ~V() { } };
+    int f1(std::string& s) { return 1; }
+    int f2(std::vector<std::vector<int>> xs) { return 1; }
+    int f3(const std::map<std::string, int>& m) { return 1; }
+    std::string_view f4() { return "a"; }
+    auto f5(int a) { return a; }
+    int f6(P p) { return p.a; }
+    int f7(V v) { return v.a; }
+    int f8(std::function<int(const std::string&)> f) { return f("a"); }
+    int f9(int&& a) { return a; }
+    int f10(std::function<int(int)>& f) { return f(1); }
+    #ifdef NOT_DEFINED
+    int* f11(const P& p) { return nullptr; }
+    #else
+    std::vector<int> f11(const P& p) { return {}; }
+    #endif
+    @export { * }
+}
+for n in range(1, 12) {
+    said(() => {
+        if n == 1 { import { f1 } from no }
+        if n == 2 { import { f2 } from no }
+        if n == 3 { import { f3 } from no }
+        if n == 4 { import { f4 } from no }
+        if n == 5 { import { f5 } from no }
+        if n == 6 { import { f6 } from no }
+        if n == 7 { import { f7 } from no }
+        if n == 8 { import { f8 } from no }
+        if n == 9 { import { f9 } from no }
+        if n == 10 { import { f10 } from no }
+        if n == 11 { import { f11 } from no }
+    })
+}

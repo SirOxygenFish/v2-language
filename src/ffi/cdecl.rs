@@ -261,8 +261,10 @@ enum Base {
     F64,
     /// An unknown identifier: valid only before `*`.
     Opaque(String),
-    /// C++ `std::string` (`&` in `Specs::reference`).
+    /// C++ `std::string` or `std::string_view`.
     CppString,
+    /// C++ `std::vector`, of these.
+    CppVector(CTy),
     Unsupported(String),
     /// `extern` and headers (16.8): a typedef's type, or a struct defined here.
     Named(CTy),
@@ -299,6 +301,10 @@ struct Tables {
     refused: HashMap<Rc<str>, String>,
     /// Those that the compiler has otherwise than the text says (15.4).
     unlike: Vec<String>,
+    /// The names that C++'s `using std::string;` brings in, `*` for `using namespace std;`.
+    using: Vec<String>,
+    /// The block's own names for types of C++'s library (`using Row = std::vector<double>;`), as `specs` reads those.
+    library: HashMap<Rc<str>, (Base, String)>,
 }
 
 impl Tables {
@@ -325,6 +331,58 @@ pub(crate) fn own_name(spelling: &str) -> Option<String> {
     let words: Vec<&str> = spelling.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty() && !QUALS.contains(w)).collect();
     let own = |w: &&str| !type_word(w) && !w.starts_with(|c: char| c.is_ascii_digit());
     words.iter().any(own).then(|| words.join(" "))
+}
+
+/// `char`, as written.
+const CHAR: CTy = CTy::Int { size: 1, signed: true, plain_char: true };
+
+/// `std::vector<int>` of `const std::vector<int>&`.
+pub(crate) fn vector_type(spelling: &str) -> &str {
+    spelling.find("std::vector").zip(spelling.rfind('>')).map_or(spelling, |(lo, hi)| &spelling[lo..=hi])
+}
+
+/// C++'s `using N = T;` as `typedef T N;`, and `class N { … }` as `struct N { private: … }`.
+fn as_in_c(mut toks: Vec<Tok<'_>>, cpp: bool) -> Vec<Tok<'_>> {
+    let mut i = 0;
+    while cpp && i < toks.len() {
+        let kind = |k: usize| toks.get(k).map(|t| t.kind);
+        match (kind(i), kind(i + 1), kind(i + 2)) {
+            (Some(CT::Ident("using")), Some(CT::Ident(_)), Some(CT::Punct('='))) => {
+                // The name goes before the first `[` or `(` that no `<…>` has, `double N[3]`, after the `*` of `int (*N)(int)`.
+                let mut angles = 0;
+                let mut at = i + 3;
+                while !matches!(kind(at), None | Some(CT::Punct(';'))) && !(angles == 0 && matches!(kind(at), Some(CT::Punct('[' | '(')))) {
+                    angles += i32::from(kind(at) == Some(CT::Punct('<'))) - i32::from(kind(at) == Some(CT::Punct('>')));
+                    at += 1;
+                }
+                let star = (kind(at), kind(at + 1)) == (Some(CT::Punct('(')), Some(CT::Punct('*')));
+                let name = toks[i + 1];
+                toks.insert(at + if star { 2 } else { 0 }, name);
+                toks.drain(i + 1..i + 3);
+                toks[i].kind = CT::Ident("typedef");
+            }
+            // (Not `enum class`, nor a template's parameter.)
+            (Some(CT::Ident("class")), Some(CT::Ident(_)), _) if !matches!(i.checked_sub(1).and_then(kind), Some(CT::Ident("enum") | CT::Punct('<' | ','))) => {
+                let body = (i..toks.len()).find(|&k| matches!(toks[k].kind, CT::Punct('{' | ';' | '(' | ')'))).filter(|&k| toks[k].kind == CT::Punct('{'));
+                if let Some(k) = body {
+                    let hidden = [CT::Ident("private"), CT::Punct(':')].map(|kind| Tok { kind, ..toks[k] });
+                    toks.splice(k + 1..k + 1, hidden);
+                }
+                toks[i].kind = CT::Ident("struct");
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    toks
+}
+
+/// The name and the value of a `#define MAX 32`, from its line after the `#`: an array's size may be one.
+fn number_macro(line: &str) -> Option<(&str, i128)> {
+    let mut words = line.strip_prefix("define")?.split_whitespace();
+    let (name, n) = (words.next()?, words.next()?);
+    let last = words.next().is_none_or(|w| w.starts_with("//") || w.starts_with("/*"));
+    Some((name, int_literal(n.trim_matches(['(', ')']))? as i128)).filter(|_| last)
 }
 
 /// A struct named before its fields, whose fields are read by now: the struct (16.8).
@@ -392,6 +450,10 @@ struct P<'a> {
     naming: bool,
     /// A rich head's parameters keep their declarations (`Param.decl`).
     decls: bool,
+    /// The declarator just read is a C++ reference, and whether to a constant.
+    reference: Option<bool>,
+    /// A parameter's declarator comes next: its array is a pointer, whatever its size.
+    decays: bool,
 }
 
 /// Specifiers read before a declarator: the base type, whether `const` appeared, the type's
@@ -423,10 +485,10 @@ impl<'a> P<'a> {
 
     /// `with_mode`, in the C++ dialect when `cpp`.
     fn with_mode_in(src: &'a str, mode: Mode, tables: Tables, cpp: bool) -> P<'a> {
-        let mut toks = Vec::new();
+        let (mut toks, mut tables) = (Vec::new(), tables);
         let (mut packs, mut cuts, mut ifs) = (Vec::new(), Vec::new(), Vec::new());
         let (mut now, mut saved): (Option<usize>, Vec<Option<usize>>) = (None, Vec::new());
-        for t in without_linkage(tokenize_in(src, cpp)) {
+        for t in as_in_c(without_linkage(tokenize_in(src, cpp)), cpp) {
             if t.kind != CT::Preproc {
                 toks.push(t);
                 continue;
@@ -435,6 +497,9 @@ impl<'a> P<'a> {
             let (word, here) = (line[1..].trim_start(), toks.len());
             if word.starts_with("include") {
                 cuts.push(here);
+            }
+            if let Some((name, n)) = number_macro(word) {
+                tables.enumerators.insert(name.into(), n);
             }
             // Each part of an `#if` that has something of the text in it, from where to where.
             if word.starts_with("el") || word.starts_with("endif") {
@@ -457,7 +522,7 @@ impl<'a> P<'a> {
             }
             packs.push((toks.len(), now));
         }
-        P { src, toks, pos: 0, cpp, mode, tables, packs, cuts, naming: false, decls: false }
+        P { src, toks, pos: 0, cpp, mode, tables, packs, cuts, naming: false, decls: false, reference: None, decays: false }
     }
 
     /// A compiled definition head (15.3): `specs declarator` and nothing after but attributes and
@@ -467,8 +532,10 @@ impl<'a> P<'a> {
         if matches!((self.peek(), self.peek_at(1)), (Some(CT::Ident("template")), Some(CT::Punct('<')))) {
             return Err(self.err_here("its signature cannot be read"));
         }
+        self.trailing_result();
         let specs = self.specs()?;
         let base = self.base_cty(&specs);
+        // (A reference to a result is the result: V2 copies it.)
         let (name, ty) = self.declarator(base.clone(), specs.is_const)?;
         let Some((name, lo, hi)) = name else { return Err(CdeclError::new("its signature cannot be read", specs.lo, specs.hi)) };
         self.after_declarator()?;
@@ -482,18 +549,34 @@ impl<'a> P<'a> {
         if f.variadic {
             return Err(CdeclError::new("it takes ...", lo, hi));
         }
-        let string = self.cpp && matches!(specs.base, Base::CppString) && f.ret == base;
-        let (ret, ret_c) = if string {
-            (CType::OwnedStr, CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: true, plain_char: true }), konst: false })
-        } else {
-            (value_type(&f.ret, true).map_err(|m| CdeclError::new(format!("the result: {}", self.refused_why(&f.ret, m)), specs.lo, specs.hi))?, settle(f.ret.clone()))
+        let itself = f.ret == base;
+        let (ret, ret_c) = match &specs.base {
+            Base::CppString if itself && specs.spelling.contains("_view") => {
+                return Err(CdeclError::new("the result: its text may be gone by then: return a std::string", specs.lo, specs.hi));
+            }
+            _ if specs.spelling.contains("std::function<") => return Err(CdeclError::new("the result: a std::function is not supported", specs.lo, specs.hi)),
+            Base::CppString if itself => (CType::OwnedStr, CTy::Ptr { to: Rc::new(CHAR), konst: false }),
+            Base::CppVector(item) if itself => (CType::Ptr, CTy::Ptr { to: Rc::new(item.clone()), konst: false }),
+            _ => (value_type(&f.ret, true).map_err(|m| CdeclError::new(format!("the result: {}", self.refused_why(&f.ret, m)), specs.lo, specs.hi))?, settle(f.ret.clone())),
         };
+        let ret_slice = itself && matches!(specs.base, Base::CppVector(_));
         for (i, p) in f.params.iter().enumerate() {
-            if self.decls && matches!(p.ty, CType::Ptr | CType::Struct) && p.decl.is_none() {
+            if self.decls && matches!(p.ty, CType::Ptr | CType::Struct) && p.decl.is_none() && !p.slice {
                 return Err(CdeclError::new(format!("name parameter {} to export it", i + 1), lo, hi));
             }
         }
-        Ok(Sig { name, ret, ret_spelling: spell(&specs, &base, &f.ret).into(), params: f.params.clone(), ret_c, variadic: false, link: None, ret_slice: false })
+        Ok(Sig { name, ret, ret_spelling: spell(&specs, &base, &f.ret).into(), params: f.params.clone(), ret_c, variadic: false, link: None, ret_slice })
+    }
+
+    /// `auto f(…) -> T`, a head by itself, as `T f(…)`.
+    fn trailing_result(&mut self) {
+        let Some(auto) = self.toks.iter().position(|t| t.kind == CT::Ident("auto")).filter(|_| self.cpp) else { return };
+        let open = self.toks.iter().position(|t| t.kind == CT::Punct('('));
+        let Some(end) = open.and_then(|k| group_after(&self.toks, k, '(', ')')) else { return };
+        if let Some(arrow) = (end..self.toks.len()).find(|&k| self.kind_at(k) == Some(CT::Punct('-')) && self.kind_at(k + 1) == Some(CT::Punct('>'))) {
+            let result = self.toks.split_off(arrow);
+            self.toks.splice(auto..=auto, result.into_iter().skip(2));
+        }
     }
 
     /// A parameter's declaration from token `start` to `end` as written, `@` for its name (or
@@ -521,10 +604,7 @@ impl<'a> P<'a> {
                         // `T x[N]` decays to `T (*x)`, `T x[][2]` to `T (*x)[2]`.
                         Some(CT::Punct('[')) => {
                             out.push("( * @ )");
-                            k += 1;
-                            while k < end && self.toks[k].kind != CT::Punct(']') {
-                                k += 1;
-                            }
+                            k = group_after(&self.toks[..end], k + 1, '[', ']').unwrap_or(end) - 1;
                         }
                         // A function parameter is a pointer to one: `int f(int)`.
                         Some(CT::Punct('(')) => out.push("( * @ )"),
@@ -700,21 +780,26 @@ impl<'a> P<'a> {
         let mut spelled: Vec<&str> = Vec::new();
         let mut span: Option<(usize, usize)> = None;
         let mut reference = false;
+        // A type of C++'s library, with its `std::`: `<>` in `spelled`.
+        let mut library = String::new();
         while let Some(kind) = self.peek() {
             let t = self.toks[self.pos];
             if self.cpp {
                 match kind {
-                    // `const std::string&`
-                    CT::Punct('&') if matches!(base, Some(Base::CppString)) => {
-                        if !is_const || matches!(self.peek_at(1), Some(CT::Punct('&'))) {
-                            // `std::string&`, `std::string&&`: the references row (16.3).
-                            return Err(self.err_tok(self.pos + usize::from(is_const), "cannot read this declaration"));
+                    CT::Punct('&') if matches!(self.peek_at(1), Some(CT::Punct('&'))) => {}
+                    CT::Punct('&') if !is_const && library.starts_with("std::function") => return Err(self.err_tok(self.pos, "take the std::function as const")),
+                    // `const std::string&`, `std::vector<T>&`
+                    CT::Punct('&') if matches!(base, Some(Base::CppString | Base::CppVector(_))) => {
+                        if !is_const && (matches!(base, Some(Base::CppString)) || library.ends_with("string>")) {
+                            return Err(self.err_tok(self.pos, "V2's texts can't change: take it as const, and return the new one"));
                         }
                         reference = true;
                         span = span.map(|(lo, _)| (lo, t.hi));
                         self.pos += 1;
                         break;
                     }
+                    // Another type's is the declarator's.
+                    CT::Punct('&') if self.decls && (base.is_some() || !words.is_empty()) => break,
                     _ if self.cpp_attribute_at(self.pos) => {
                         self.skip_attribute()?;
                         continue;
@@ -735,7 +820,7 @@ impl<'a> P<'a> {
                 self.pos += 1;
                 continue;
             }
-            if IGNORED.contains(&w) || CALLCONV.contains(&w) || param && w == "register" {
+            if IGNORED.contains(&w) || CALLCONV.contains(&w) || param && w == "register" || self.cpp && w == "constexpr" {
                 self.pos += 1;
                 continue;
             }
@@ -770,7 +855,7 @@ impl<'a> P<'a> {
                 if part_of_type {
                     let mut all = spelled.clone();
                     all.push(w);
-                    return Err(self.err_tok(self.pos, format!("cannot read the type '{}'", all.join(" "))));
+                    return Err(self.err_tok(self.pos, format!("cannot read the type '{}'", all.join(" ").replacen("<>", &library, 1))));
                 }
                 break; // the declarator's name
             } else {
@@ -786,6 +871,12 @@ impl<'a> P<'a> {
                             _ => "enum",
                         };
                         self.pos += 1;
+                        // C23's `enum e : unsigned char { … }`: the enum's own integer type. C++'s `enum class` has an int.
+                        let mut fixed = None;
+                        if self.cpp && w == "enum" && matches!(self.peek(), Some(CT::Ident("class" | "struct"))) {
+                            self.pos += 1;
+                            fixed = Some(CTy::Int { size: 4, signed: true, plain_char: false });
+                        }
                         // Attributes before the tag: `struct __attribute__((packed)) s`, `enum [[nodiscard]] e`.
                         let own = self.attributes();
                         let tag = match self.peek() {
@@ -799,8 +890,6 @@ impl<'a> P<'a> {
                         let hi = self.toks[self.pos.saturating_sub(1)].hi;
                         // A head by itself defines no type: `:` and `{` are refused below.
                         let defines = self.mode != Mode::Head;
-                        // C23's `enum e : unsigned char { … }`: the enum's own integer type.
-                        let mut fixed = None;
                         if defines && kind == "enum" && matches!(self.peek(), Some(CT::Punct(':'))) {
                             self.pos += 1;
                             let t = self.enum_type()?;
@@ -845,20 +934,32 @@ impl<'a> P<'a> {
                         }
                         None if self.cpp && self.tables.structs.contains_key(w) => Base::Named(CTy::Struct(self.tables.structs[w].clone())),
                         None if self.cpp && matches!(self.tables.enums.get(w), Some(Some(_))) => Base::Named(self.tables.enums[w].clone().expect("matched")),
-                        None if matches!(self.kind_at(self.pos + 1), Some(CT::ColonColon)) => {
-                            if self.cpp && w == "std" && matches!(self.kind_at(self.pos + 2), Some(CT::Ident("string"))) {
-                                spelled.push("std::string");
-                                span = Some((span.map_or(t.lo, |s| s.0), self.toks[self.pos + 2].hi));
-                                self.pos += 3;
-                                base = Some(Base::CppString);
-                                continue;
-                            }
-                            // A qualified name (16.3).
-                            return Err(self.err_tok(self.pos + 1, "cannot read this declaration"));
+                        None if self.tables.library.contains_key(w) || self.std_type(w).is_some() => {
+                            let (b, text) = match self.tables.library.get(w) {
+                                Some(own) => own.clone(),
+                                None => {
+                                    let (name, at) = self.std_type(w).expect("just asked");
+                                    self.pos = at;
+                                    match name {
+                                        "string" | "string_view" => (Base::CppString, format!("std::{name}")),
+                                        "vector" | "function" => self.template_arg(name)?,
+                                        _ if typedef(name).is_some() => continue, // `std::size_t`: C's own
+                                        _ => return Err(self.err_tok(at, format!("type 'std::{name}' is not supported"))),
+                                    }
+                                }
+                            };
+                            self.pos += 1;
+                            spelled.push("<>");
+                            span = Some((span.map_or(t.lo, |s| s.0), self.toks[self.pos - 1].hi));
+                            (base, library) = (Some(b), text);
+                            continue;
                         }
-                        // An unknown name is a valid pointee only before `*`.
-                        None if self.star_follows(self.pos + 1) => Base::Opaque(w.into()),
-                        // A C++ reference to it: the references row (16.3).
+                        // A qualified name (16.3).
+                        None if matches!(self.kind_at(self.pos + 1), Some(CT::ColonColon)) => return Err(self.err_tok(self.pos + 1, "cannot read this declaration")),
+                        None if self.cpp && w == "auto" => return Err(self.err_tok(self.pos, "V2 can't see which type auto is: write it out")),
+                        // An unknown name is a valid pointee only before `*`, and before a rich head's `&`.
+                        None if self.star_follows(self.pos + 1) || self.decls && self.cpp && self.amp_follows(self.pos + 1) => Base::Opaque(w.into()),
+                        // A C++ reference to it elsewhere.
                         None if self.cpp && self.amp_follows(self.pos + 1) => {
                             let mut k = self.pos + 1;
                             while !matches!(self.kind_at(k), Some(CT::Punct('&'))) {
@@ -896,11 +997,63 @@ impl<'a> P<'a> {
                 })
             }
         };
-        let mut spelling = spelled.join(" ");
+        let mut spelling = spelled.join(" ").replacen("<>", &library, 1);
         if reference {
             spelling.push('&');
         }
         Ok(Specs { base, is_const, spelling, lo, hi })
+    }
+
+    /// A type of C++'s library at the cursor, `w`: its name and that token, `std::vector`'s third, or `w` itself where
+    /// a `using` brings it in.
+    fn std_type(&self, w: &'a str) -> Option<(&'a str, usize)> {
+        if let ("std", Some(CT::ColonColon), Some(CT::Ident(name))) = (w, self.kind_at(self.pos + 1), self.kind_at(self.pos + 2)) {
+            return Some((name, self.pos + 2)).filter(|_| self.cpp);
+        }
+        let used = self.tables.using.iter().any(|u| u == "*" || u == w);
+        (used && matches!(w, "string" | "string_view" | "vector" | "function")).then_some((w, self.pos))
+    }
+
+    /// `vector<T>` or `function<R(A)>` at the cursor, which goes to its `>`: with the items' type, or the pointer to such
+    /// a function, and as text.
+    fn template_arg(&mut self, name: &str) -> Result<(Base, String), CdeclError> {
+        self.pos += 1;
+        if !matches!(self.peek(), Some(CT::Punct('<'))) {
+            return Err(self.err_here("cannot read this declaration"));
+        }
+        self.pos += 1;
+        let specs = self.specs()?;
+        let base = self.base_cty(&specs);
+        let start = self.pos;
+        let (called, ty) = self.declarator(base.clone(), specs.is_const)?;
+        if called.is_some() || self.reference.take().is_some() || !matches!(self.peek(), Some(CT::Punct('>'))) {
+            return Err(self.err_here("cannot read this declaration"));
+        }
+        let rest = self.src.get(self.toks[start].lo..self.toks[self.pos].lo).unwrap_or_default().trim();
+        let text = format!("std::{name}<{}{rest}>", specs.spelling);
+        Ok(match settle(ty) {
+            f @ CTy::Func(_) if name == "function" => (Base::Named(CTy::Ptr { to: Rc::new(f), konst: false }), text),
+            // A list's items: a text as C has it.
+            t if name == "vector" && t == base && specs.spelling.ends_with("std::string") => (Base::CppVector(CTy::Ptr { to: Rc::new(CHAR), konst: true }), text),
+            t if name == "vector" && !matches!(t, CTy::Array(..)) && t.size_align().is_some_and(|(size, _)| size > 0) => (Base::CppVector(t), text),
+            _ => return Err(CdeclError::new(format!("{text} is not supported: only one of numbers, bool, pointers, std::string and structs that V2 can read"), specs.lo, specs.hi)),
+        })
+    }
+
+    /// C++'s `constexpr int N = 4;` or `const int N = 4;` at the cursor: an array's size may be such a name.
+    fn constant(&mut self) {
+        let mut k = self.pos;
+        let mut konst = false;
+        while let Some(CT::Ident(_) | CT::ColonColon) = self.kind_at(k) {
+            konst |= matches!(self.kind_at(k), Some(CT::Ident("const" | "constexpr")));
+            k += 1;
+        }
+        let (Some(CT::Ident(name)), Some(CT::Punct('=')), true) = (k.checked_sub(1).and_then(|k| self.kind_at(k)), self.kind_at(k), konst) else { return };
+        let end = (k..self.toks.len()).find(|&k| self.toks[k].kind == CT::Punct(';')).unwrap_or(k);
+        let mut e = Expr { p: self, at: k + 1, end };
+        if let Some(n) = e.ternary().filter(|_| e.at == end) {
+            self.tables.enumerators.insert(name.into(), n);
+        }
     }
 
     /// `__declspec(…)` / `__attribute__((…))`: skip a balanced parenthesized group.
@@ -1017,6 +1170,18 @@ impl<'a> P<'a> {
             self.pos += 1;
             return Ok(None);
         }
+        if self.cpp && matches!(self.peek(), Some(CT::Ident("using"))) {
+            match (self.peek_at(1), self.peek_at(2), self.peek_at(3)) {
+                (Some(CT::Ident("namespace")), Some(CT::Ident("std")), _) => self.tables.using.push("*".into()),
+                (Some(CT::Ident("std")), _, Some(CT::Ident(name))) => self.tables.using.push(name.into()),
+                _ => {}
+            }
+            self.skip_item();
+            return Ok(None);
+        }
+        if self.cpp {
+            self.constant();
+        }
         // `typedef …`, also after words V2 ignores (glibc's `__extension__ typedef`).
         let mut k = self.pos;
         while matches!(self.kind_at(k), Some(CT::Ident(w)) if IGNORED.contains(&w)) {
@@ -1115,7 +1280,9 @@ impl<'a> P<'a> {
             if !self.unread(&ty) {
                 self.tables.again(&format!("type '{name}'"), old.as_ref(), &ty);
             }
-            if old.is_none() {
+            if itself && specs.spelling.starts_with("std::") {
+                self.tables.library.insert(name, (specs.base.clone(), specs.spelling.clone()));
+            } else if old.is_none() {
                 self.tables.typedefs.insert(name, (ty, konst));
             }
             match self.peek() {
@@ -1216,9 +1383,13 @@ impl<'a> P<'a> {
                 if f.variadic {
                     return Some("a callback can't take `...`".into());
                 }
-                // (Only C++'s string is `non_null` here.)
-                if f.params.iter().any(|p| p.non_null) {
-                    return Some("a callback can't take a std::string: give it a const char*".into());
+                if let Some(p) = f.params.iter().find(|p| p.non_null || p.spelling.ends_with('&')) {
+                    let instead = match p.ty {
+                        CType::Str => "a const char*",
+                        CType::Ptr => "a pointer",
+                        _ => "the value itself",
+                    };
+                    return Some(format!("a callback can't take a {}: give it {instead}", p.spelling));
                 }
                 value_type(&f.ret, true).err().map(|m| format!("a callback's result: {}", self.refused_why(&f.ret, m)))
             }
@@ -1237,6 +1408,7 @@ impl<'a> P<'a> {
         }
         self.pos += 1;
         let mut fields: Vec<(Rc<str>, CTy)> = Vec::new();
+        let mut hidden = false;
         while !matches!(self.peek(), Some(CT::Punct('}'))) {
             if self.at_end() {
                 return Err(self.err_tok(open, "this struct's `{` is never closed"));
@@ -1251,13 +1423,32 @@ impl<'a> P<'a> {
                 k += 1;
             }
             if is_static {
+                self.constant();
                 self.skip_item();
                 continue;
             }
-            if self.cpp && matches!((self.peek(), self.peek_at(1)), (Some(CT::Ident(w)), Some(CT::Punct('('))) if Some(w) == tag) {
-                return Err(self.err_here("V2 doesn't read a struct with a constructor: pass a pointer to it"));
+            if let (true, Some(CT::Ident(w @ ("public" | "private" | "protected"))), Some(CT::Punct(':'))) = (self.cpp, self.peek(), self.peek_at(1)) {
+                hidden = w != "public";
+                self.pos += 2;
+                continue;
+            }
+            if self.cpp && self.member_function() {
+                // (`P(int a) : x{a}, y{a} { … }` has several groups.)
+                self.skip_item();
+                while matches!(self.peek(), Some(CT::Punct(',' | '{'))) {
+                    self.skip_item();
+                }
+                continue;
             }
             let specs = self.specs()?;
+            // C++: a type inside it, `enum class Kind { … };`.
+            if self.cpp && matches!(self.peek(), Some(CT::Punct(';'))) && specs.spelling != "struct {…}" {
+                self.pos += 1;
+                continue;
+            }
+            if hidden {
+                return Err(CdeclError::new("it has private fields: pass a pointer to it", specs.lo, specs.hi).by_pointer());
+            }
             let base = self.base_cty(&specs);
             loop {
                 let (name, ty) = self.declarator(base.clone(), specs.is_const)?;
@@ -1275,6 +1466,7 @@ impl<'a> P<'a> {
                     return Err(CdeclError::new(format!("field '{field}': {why}"), specs.lo, specs.hi).by_pointer());
                 }
                 self.after_declarator()?;
+                self.skip_value();
                 match &ty {
                     CTy::Array(_, 0) => return Err(CdeclError::new(format!("field '{field}' has no size: a flexible array isn't supported"), lo, hi)),
                     t if t.too_large() => return Err(CdeclError::new(format!("field '{field}' is too large for V2 to lay out"), lo, hi)),
@@ -1327,6 +1519,38 @@ impl<'a> P<'a> {
             }
         }
         Ok(CTy::Struct(def))
+    }
+
+    /// Whether what comes next in a C++ struct's body is no field: a member function, a constructor, a `using`.
+    fn member_function(&self) -> bool {
+        let mut k = self.pos;
+        loop {
+            match (self.kind_at(k), self.kind_at(k + 1)) {
+                (Some(CT::Ident("using" | "typedef" | "friend" | "template" | "operator")), _) => return true,
+                (Some(CT::Ident(w)), Some(CT::Punct('('))) if !matches!(w, "__attribute__" | "__attribute" | "__declspec" | "alignas" | "decltype") => {
+                    return !matches!(self.kind_at(k + 2), Some(CT::Punct('*')));
+                }
+                (None | Some(CT::Punct('(' | '[' | '{' | '}' | ';' | '=')), _) => return false,
+                _ => k += 1,
+            }
+        }
+    }
+
+    /// Past a C++ field's or parameter's default value, `= 1` or `{1}`, at the cursor.
+    fn skip_value(&mut self) {
+        if !self.cpp || !matches!(self.peek(), Some(CT::Punct('=' | '{'))) {
+            return;
+        }
+        let mut depth = 0usize;
+        while let Some(k) = self.peek() {
+            match k {
+                CT::Punct('(' | '[' | '{') => depth += 1,
+                CT::Punct(',' | ';' | ')' | ']' | '}') if depth == 0 => return,
+                CT::Punct(')' | ']' | '}') => depth -= 1,
+                _ => {}
+            }
+            self.pos += 1;
+        }
     }
 
     /// After `enum e :`, the enum's integer type (C23): `unsigned char`, `uint8_t`, a typedef.
@@ -1488,7 +1712,7 @@ impl<'a> P<'a> {
                 }
             },
             Base::Tag(kind, n) => CTy::Opaque(format!("{kind} {n}").into()),
-            Base::CppString => CTy::Opaque(specs.spelling.clone().into()),
+            Base::CppString | Base::CppVector(_) => CTy::Opaque(specs.spelling.clone().into()),
         }
     }
 
@@ -1567,11 +1791,14 @@ impl<'a> P<'a> {
                 }
             }
         }
+        let reference = (self.cpp && self.decls && matches!(self.peek(), Some(CT::Punct('&'))) && !matches!(self.peek_at(1), Some(CT::Punct('&' | '(')))).then_some(pointee_const);
+        self.pos += usize::from(reference.is_some());
         while matches!(self.peek(), Some(CT::Ident(w)) if CALLCONV.contains(&w)) && (!plain || matches!(self.peek_at(1), Some(CT::Ident(_)))) {
             self.pos += 1;
         }
         if !plain && matches!(self.peek(), Some(CT::Punct('('))) && self.nested_declarator() {
             let open = self.pos;
+            self.decays = false;
             self.skip_parens()?;
             let close = self.pos - 1;
             let outer = self.suffixes(t)?;
@@ -1598,12 +1825,15 @@ impl<'a> P<'a> {
             _ => None,
         };
         let t = self.suffixes(t)?;
+        // (Its parameters have had theirs.)
+        self.reference = reference;
         Ok((name, t))
     }
 
     /// `(params)` and `[N]` suffixes, applied inside out: `a[2][3]` is two arrays of three.
     fn suffixes(&mut self, t: CTy) -> Result<CTy, CdeclError> {
         let mut found = Vec::new();
+        let mut any = std::mem::take(&mut self.decays);
         loop {
             match self.peek() {
                 Some(CT::Punct('(')) => {
@@ -1612,21 +1842,16 @@ impl<'a> P<'a> {
                     found.push(Suffix::Func(params, variadic));
                 }
                 Some(CT::Punct('[')) if !self.cpp_attribute_at(self.pos) => {
-                    self.pos += 1;
-                    let n = match self.peek() {
-                        Some(CT::Punct(']')) => 0,
-                        // A head by itself takes any number: its arrays are pointers.
-                        Some(CT::Int) => {
-                            let t = self.toks[self.pos];
-                            self.pos += 1;
-                            int_literal(&self.src[t.lo..t.hi]).or((self.mode == Mode::Head).then_some(0)).ok_or_else(|| CdeclError::new("an array's size must be a number", t.lo, t.hi))?
-                        }
-                        _ => return Err(self.err_here("an array's size must be a number")),
-                    };
-                    if !matches!(self.peek(), Some(CT::Punct(']'))) {
+                    let (start, end) = (self.pos + 1, group_after(&self.toks, self.pos, '[', ']').unwrap_or(self.toks.len() + 1) - 1);
+                    let mut e = Expr { p: self, at: start, end };
+                    let n = if start == end { Some(0) } else { e.ternary().filter(|_| e.at == end).and_then(|n| usize::try_from(n).ok()) };
+                    // A parameter's first is a pointer, `a[n]` and `a[static 3]` too, and a head by itself has no others.
+                    let Some(n) = n.or((any || self.mode == Mode::Head).then_some(0)) else {
+                        self.pos = start;
                         return Err(self.err_here("an array's size must be a number"));
-                    }
-                    self.pos += 1;
+                    };
+                    any = false;
+                    self.pos = end + 1;
                     found.push(Suffix::Array(n));
                 }
                 _ => break,
@@ -1669,9 +1894,12 @@ impl<'a> P<'a> {
             let start = self.pos;
             let specs = self.specs()?;
             let base = self.base_cty(&specs);
+            self.decays = true;
             let (name, ty) = self.declarator(base.clone(), specs.is_const)?;
+            let reference = self.reference.take();
             self.after_declarator()?;
             let mut decl = if self.decls { self.decl_text(start, self.pos, name.as_ref().map(|n| n.1)) } else { None };
+            self.skip_value();
             // A typedef of a function or an array type (`fn f`, `vec3 v`): the pointer it is.
             if self.decls && ty == base {
                 match &base {
@@ -1680,10 +1908,20 @@ impl<'a> P<'a> {
                     _ => {}
                 }
             }
-            // C++'s `std::string` and `const std::string&` in a compiled head: 15.3's table.
-            if self.cpp && matches!(specs.base, Base::CppString) && ty == base {
-                let c = CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: true, plain_char: true }), konst: true };
-                params.push(Param { ty: CType::Str, spelling: specs.spelling.clone().into(), name: name.map(|(n, ..)| n), non_null: true, char_buffer: false, c, decl, slice: false });
+            // C++'s texts and vectors in a compiled head: 15.3's table.
+            let own = match &specs.base {
+                Base::CppString => Some((CType::Str, CHAR, true)),
+                Base::CppVector(item) => Some((CType::Ptr, item.clone(), specs.is_const || !specs.spelling.ends_with('&'))),
+                _ => None,
+            };
+            if let Some((ty, item, konst)) = own.filter(|_| ty == base) {
+                let slice = ty == CType::Ptr;
+                if slice {
+                    // (For `layouts`; a text's items are the vector's own there.)
+                    decl = decl.filter(|_| !specs.spelling.contains("string")).map(|_| format!("{}::value_type * @", vector_type(&specs.spelling)).into());
+                }
+                let c = CTy::Ptr { to: Rc::new(item), konst };
+                params.push(Param { ty, spelling: specs.spelling.clone().into(), name: name.map(|(n, ..)| n), non_null: true, char_buffer: false, c, decl, slice });
                 match self.peek() {
                     Some(CT::Punct(',')) => self.pos += 1,
                     Some(CT::Punct(')')) => {
@@ -1703,13 +1941,30 @@ impl<'a> P<'a> {
                 f @ CTy::Func(_) => CTy::Ptr { to: Rc::new(f), konst: false },
                 t => t,
             };
+            let mut spelling = spell(&specs, &base, &ty);
+            if let Some((_, f)) = specs.spelling.split_once("std::function<") {
+                // It takes the pointer that V2 has.
+                let f = &f[..f.rfind('>').unwrap_or(f.len())];
+                decl = decl.map(|_| format!("std::add_pointer<{f}>::type @").into());
+            }
+            // A C++ reference is the pointer that it is to C, and `const int&` just an int.
+            let value = reference == Some(true) && matches!(ty, CTy::Bool | CTy::Int { .. } | CTy::F32 | CTy::F64 | CTy::Ptr { .. });
+            let mut non_null = false;
+            let ty = if let Some(konst) = reference {
+                spelling.push('&');
+                decl = decl.map(|d| d.replace("& @", if value { "@" } else { "* @" }).into());
+                non_null = !value;
+                if value { ty } else { CTy::Ptr { to: Rc::new(settle(ty)), konst } }
+            } else {
+                ty
+            };
             if let Some(why) = self.callback_problem(&ty) {
                 return Err(CdeclError::new(why, specs.lo, specs.hi));
             }
             let c = value_type(&ty, false).map_err(|m| CdeclError::new(self.refused_why(&ty, m), specs.lo, specs.hi))?;
             let byte_pointer = matches!(&ty, CTy::Ptr { to, konst: false } if matches!(**to, CTy::Int { size: 1, .. }));
             let char_buffer = !specs.is_const && byte_pointer;
-            params.push(Param { ty: c, spelling: spell(&specs, &base, &ty).into(), name: name.map(|(n, ..)| n), non_null: false, char_buffer, c: settle(ty), decl, slice: false });
+            params.push(Param { ty: c, spelling: spelling.into(), name: name.map(|(n, ..)| n), non_null, char_buffer, c: settle(ty), decl, slice: false });
             match self.peek() {
                 Some(CT::Punct(',')) => self.pos += 1,
                 Some(CT::Punct(')')) => {
@@ -1773,7 +2028,7 @@ fn unknown_type(n: &str) -> String {
 fn opaque_reason(n: &str) -> String {
     if n.starts_with("union ") {
         "unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block".into()
-    } else if n == "long double" || UNSUPPORTED.contains(&n) {
+    } else if n == "long double" || UNSUPPORTED.contains(&n) || n.contains("std::") {
         format!("type '{n}' is not supported")
     } else if n.starts_with("struct ") {
         format!("{n} is declared without its fields, so it can only be pointed at: declare its fields, as in struct point {{ int x; int y; }};")
@@ -2042,7 +2297,7 @@ mod tests {
             };
             assert_eq!((to("int f(A* a)"), to("int f(B* b)")), (true, false), "{before}");
         }
-        assert_eq!(rich("struct vec { double x; vec(double a) : x(a) {} };", "double f(vec v)", Dialect::Cpp), "vec is refused: V2 doesn't read a struct with a constructor: pass a pointer to it");
+        assert_eq!(rich("struct vec { double x; private: double y; };", "double f(vec v)", Dialect::Cpp), "vec is refused: it has private fields: pass a pointer to it");
         // An item that can't be read takes nothing of the next one with it.
         let (h, _) = parse_with_header("__attribute__((aligned(16))) typedef int aint; struct s { char c; aint a; }; struct s* make(void); int g(struct s v); int h(void);", "").unwrap();
         assert_eq!(names(&h), ["make", "h"]);
@@ -2099,7 +2354,7 @@ mod tests {
             assert_eq!(parse(head, &[name], Dialect::C).unwrap_err(), format!("{said}{UNLIKE}"), "{head}");
         }
         // A typedef that V2 can't read is declared all the same.
-        for (def, said) in [("typedef std::vector<int> t;", "cannot read this declaration"), ("typedef int (*t)(std::vector<int>);", "cannot read this declaration"), ("typedef long double real; typedef real (*t)(real x[2], real y);", "type 'long double' is not supported")] {
+        for (def, said) in [("typedef std::map<int, int> t;", "type 'std::map' is not supported"), ("typedef int (*t)(std::map<int, int>);", "type 'std::map' is not supported"), ("typedef long double real; typedef real (*t)(real x[2], real y);", "type 'long double' is not supported")] {
             assert_eq!(parse_rich_head(def, "int f(t v)", Dialect::Cpp, &[]).unwrap_err(), format!("t is refused: {said}"), "{def}");
         }
         // One in a namespace, which V2 skips, isn't known.
@@ -2286,15 +2541,132 @@ mod tests {
         assert_eq!((r.params[0].ty, r.params[0].non_null), (CType::Str, true));
         assert!(cpp("[[nodiscard]] int f(int a) noexcept(true) [[gnu::pure]]").is_ok());
         assert!(cpp("extern \"C\" int f(int a)").is_ok());
-        assert_eq!(cpp("void f(std::string& s)").unwrap_err().message, "cannot read this declaration");
+        assert_eq!(cpp("void f(std::string& s)").unwrap_err().message, "V2's texts can't change: take it as const, and return the new one");
         assert_eq!(cpp("int f(int& x)").unwrap_err().message, "cannot read this declaration");
         assert_eq!(cpp("int A::f(void)").unwrap_err().message, "its signature cannot be read");
-        for list in ["const std::string& s", "int a, std::string s"] {
-            let e = parse_rich_head("", &format!("int f(int (*cb)({list}))"), Dialect::Cpp, &[]).unwrap_err();
-            assert_eq!(e, "a callback can't take a std::string: give it a const char*");
+        for (list, what) in [("const std::string& s", "const std::string&: give it a const char*"), ("int a, std::string s", "std::string: give it a const char*"), ("P& p", "P&: give it a pointer"), ("int a, const int& n", "const int&: give it the value itself"), ("std::vector<int> v", "std::vector<int>: give it a pointer")] {
+            let e = parse_rich_head("struct P { int x; };", &format!("int f(int (*cb)({list}))"), Dialect::Cpp, &[]).unwrap_err();
+            assert_eq!(e, format!("a callback can't take a {what}"));
         }
         // The C dialect has none of these.
         assert_eq!(parse_definition_head("std::string f(void)", Dialect::C).unwrap_err().message, "cannot read this declaration");
+    }
+
+    /// C++'s references, its library's types and its newer forms (16.3), each as the C type that it is to V2.
+    #[test]
+    fn cpp_types() {
+        let read = |before: &str, head: &str| parse_rich_head(before, head, Dialect::Cpp, &[]);
+        let one = |before: &str, head: &str| {
+            let s = read(before, head).unwrap();
+            let p = &s.params[0];
+            (p.c.clone(), p.non_null, p.slice, p.spelling.to_string(), p.decl.as_deref().unwrap_or("").to_string())
+        };
+        let int = || CTy::Int { size: 4, signed: true, plain_char: false };
+        let ptr = |to: CTy, konst| CTy::Ptr { to: Rc::new(to), konst };
+        // A reference is the pointer under it, one to a constant number or pointer the value.
+        for (head, c, non_null, decl) in [
+            ("int f(int& a)", ptr(int(), false), true, "int * @"),
+            ("int f(const int& a)", int(), false, "const int @"),
+            ("int f(int const &a)", int(), false, "int const @"),
+            ("int f(int*& a)", ptr(ptr(int(), false), false), true, "int * * @"),
+            ("int f(const int*& a)", ptr(ptr(int(), true), false), true, "const int * * @"),
+            ("int f(const int* const& a)", ptr(int(), true), false, "const int * const @"),
+            ("int f(db& a)", ptr(CTy::Opaque("db".into()), false), true, "db * @"),
+            ("int f(const db& a)", ptr(CTy::Opaque("db".into()), true), true, "const db * @"),
+        ] {
+            let (got, null, slice, _, d) = one("", head);
+            assert_eq!((got, null, slice, &*d), (c, non_null, false, decl), "{head}");
+        }
+        let p = "struct P { int x; };";
+        assert!(matches!(one(p, "int f(const P& p)"), (CTy::Ptr { to, konst: true }, true, false, s, d) if matches!(*to, CTy::Struct(_)) && s == "const P&" && d == "const P * @"));
+        assert_eq!(read(p, "P& f(int a)").unwrap().ret, CType::Struct);
+        for head in ["int f(int&& a)", "int f(int (&a)[3])", "int f(int& __restrict a)", "int f(int& operator+)"] {
+            assert!(read("", head).is_err(), "{head}");
+        }
+        // Vectors are slices, copied back unless constant or by value; an alias of one is one.
+        let above = "using namespace std;\nusing Row = std::vector<double>;\ntypedef std::vector<int> Ints;";
+        for (ty, item, konst, spelled) in [
+            ("std::vector<int>", int(), true, "std::vector<int>"),
+            ("const std::vector<int>&", int(), true, "const std::vector<int>&"),
+            ("vector<int>&", int(), false, "std::vector<int>&"),
+            ("Row&", CTy::F64, false, "std::vector<double>&"),
+            ("Ints const&", int(), true, "std::vector<int> const&"),
+            ("vector<const int *>", ptr(int(), true), true, "std::vector<const int*>"),
+            ("vector< string >", ptr(CHAR, true), true, "std::vector<std::string>"),
+        ] {
+            let (c, non_null, slice, s, _) = one(above, &format!("int f({ty} a)"));
+            assert_eq!((c, non_null, slice, &*s), (ptr(item, konst), true, true, spelled), "{ty}");
+        }
+        let s = read(above, "vector<string> f(string_view a, size_t n)").unwrap();
+        assert_eq!((s.ret, s.ret_slice, &*s.ret_spelling, s.params[0].ty, s.params[0].non_null), (CType::Ptr, true, "std::vector<std::string>", CType::Str, true));
+        // A function; a type after the parameters; what can be left out.
+        let (c, non_null, _, _, d) = one("using F = std::function<int(int, double)>; struct P { int a; const char* s; };", "auto f(const F& g, int n = 3, P q = {1, \"),\"}) noexcept -> const char*");
+        assert!(matches!(c, CTy::Ptr { to, .. } if matches!(*to, CTy::Func(_))) && !non_null);
+        assert_eq!(d, "std::add_pointer<int(int, double)>::type @");
+        for (head, why) in [
+            ("int f(vector<vector<int>> a)", "std::vector<std::vector<int>> is not supported: only one of numbers, bool, pointers, std::string and structs that V2 can read"),
+            ("int f(vector<int, my<int>> a)", "cannot read this declaration"),
+            ("int f(vector<string>& a)", "V2's texts can't change: take it as const, and return the new one"),
+            ("int f(string& a)", "V2's texts can't change: take it as const, and return the new one"),
+            ("int f(function<int(int)>& a)", "take the std::function as const"),
+            ("string_view f(int a)", "the result: its text may be gone by then: return a std::string"),
+            ("int f(std::map<int, int> a)", "type 'std::map' is not supported"),
+            ("auto f(int a)", "V2 can't see which type auto is: write it out"),
+        ] {
+            assert_eq!(read(above, head).unwrap_err(), why, "{head}");
+        }
+        // A `using`'s name goes where the older form has it.
+        let s = read("using V3 = double[3]; using G = int(int); using H = const char* (*)(std::size_t);", "int f(const V3 a, G* g, H h)").unwrap();
+        let func = |k: usize| matches!(&s.params[k].c, CTy::Ptr { to, .. } if matches!(**to, CTy::Func(_)));
+        assert!(s.params[0].c == ptr(CTy::F64, true) && func(1) && func(2), "{s:?}");
+        // Without its `using`, a name of the library's is another type.
+        assert!(read("", "int f(vector<int> a)").unwrap_err().starts_with("unknown type 'vector'"));
+        assert!(matches!(one("struct vector { int x; };", "int f(const vector& a)"), (CTy::Ptr { to, .. }, ..) if matches!(*to, CTy::Struct(_))));
+    }
+
+    /// What a C++ struct has besides its fields, and the names that an array's size may be.
+    #[test]
+    fn cpp_structs() {
+        let size = |before: &str| match parse_rich_head(before, "int f(S s)", Dialect::Cpp, &[]) {
+            Ok(s) => match &s.params[0].c {
+                CTy::Struct(d) => Ok((d.size, d.fields.iter().map(|f| f.name.to_string()).collect::<Vec<_>>().join(" "))),
+                t => panic!("{t:?}"),
+            },
+            Err(e) => Err(e),
+        };
+        let ok = |size: usize, fields: &str| Ok((size, fields.to_string()));
+        for (body, want) in [
+            ("int a = 1, b{2}; double c = g(1, 2);", ok(16, "a b c")),
+            ("S() = default; S(int x) : a{x}, b(x) { } int a, b; ~S() { }; bool operator==(const S& o) const { return a == o.a; }", ok(8, "a b")),
+            ("explicit operator bool() const { return a; } friend void g(S& s); template <class T> T as() const { return T(a); } int a;", ok(4, "a")),
+            ("int get() const noexcept { return a; }; int (*call)(int); int a;", ok(16, "call a")),
+            ("enum { N = 3 }; enum class K : char { A }; struct In { short x; }; In i[N]; K k;", ok(8, "i k")),
+            ("static constexpr int N = 2 + 1; char name[N]; private: void no(); public: char c;", ok(4, "name c")),
+            ("int a; private: int b;", Err("S is refused: it has private fields: pass a pointer to it".into())),
+        ] {
+            assert_eq!(size(&format!("struct S {{ {body} }};")), want, "{body}");
+        }
+        assert_eq!(size("class S { public: int a; };"), ok(4, "a"));
+        assert_eq!(size("class S { int a; public: int b; };"), Err("S is refused: it has private fields: pass a pointer to it".into()));
+        // Numbers by name, in C too.
+        let c = |before: &str| parse_rich_head(before, "int f(struct s s)", Dialect::C, &[]).map(|s| s.params[0].c.size_align().unwrap().0);
+        for (before, want) in [
+            ("#define N 3\nstruct s { char c[N]; };", 3),
+            ("#define N (2) // two\n#define M 0x4\nstruct s { char c[N * M + 1]; };", 9),
+            ("enum { A, B = 5 };\nstruct s { char c[B - 1][2]; };", 8),
+        ] {
+            assert_eq!(c(before), Ok(want), "{before}");
+        }
+        for size in ["n", "sizeof(int)", "-1", "N(2)", ""] {
+            assert!(c(&format!("#define N(x) 3\nstruct s {{ char c[{size}]; }};")).is_err(), "{size}");
+        }
+        assert_eq!(size("constexpr std::size_t N = 4;\nconst int M = N / 2;\nint v = 7;\nstruct S { char c[N + M]; };"), ok(6, "c"));
+        assert!(size("int v = 7;\nstruct S { char c[v]; };").is_err());
+        // A parameter's own size is any.
+        for head in ["int f(int n, int a[n])", "int f(int a[static 3])", "int f(int a[restrict], int b[g(1)[2]])", "int f(int a[*])"] {
+            assert!(parse_rich_head("", head, Dialect::C, &[]).is_ok(), "{head}");
+        }
+        assert!(parse_rich_head("", "int f(int n, int a[n][n])", Dialect::C, &[]).is_err());
     }
 
     #[test]
@@ -2310,7 +2682,7 @@ mod tests {
         assert_eq!(cpp("int f(Foo) noexcept").message, "unknown type 'Foo' — declare it with a typedef, or remove macros from copied declarations");
         assert_eq!(err("int f(x) __attribute__((pure));"), "unknown type 'x' — declare it with a typedef, or remove macros from copied declarations");
         assert_eq!(err("int f(a) register int a;"), "cannot read this declaration");
-        // References: only `const std::string&` reads.
+        // References: only `const std::string&` reads by itself.
         assert_eq!(at_cpp("void f(std::string&& s)"), ("cannot read this declaration".into(), "&".into()));
         assert_eq!(at_cpp("void f(const std::string&& s)"), ("cannot read this declaration".into(), "&".into()));
         assert_eq!(at_cpp("int f(const Foo& x)"), ("cannot read this declaration".into(), "&".into()));

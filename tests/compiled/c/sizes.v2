@@ -1,0 +1,58 @@
+// requires: c
+// DOCS 11.2, INTERNALS 15.3: an array's size by a #define, an enum or a sum; a parameter's own size
+// is any; a `char*` that isn't from malloc.
+@c m {
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <string.h>
+    #define WORDS 3
+    #define HALF (0x4)      // of a name
+    #ifdef NOT_DEFINED
+    #define SIDE 9
+    #else
+    #define SIDE 2
+    #endif
+    enum { RED, GREEN, COLORS = GREEN + 2 };
+    typedef struct {
+        int words[WORDS + 1];
+        char name[HALF * 2];
+        double sides[SIDE][COLORS - 1];
+    } item;
+    item more(item i) {
+        i.words[WORDS] += 1;
+        i.name[0] = 'X';
+        i.sides[1][1] *= 2;
+        return i;
+    }
+    int sum(int n, const int xs[n], const int ys[static 2], const int zs[restrict], int grid[][SIDE]) {
+        int t = 0;
+        for (int i = 0; i < n; i++) t += xs[i];
+        return t + ys[1] + zs[0] + grid[1][1];
+    }
+    char* literal(int yes) { return yes ? "yes" : "no"; }
+    char* buffer(int n) {
+        static char text[20];
+        sprintf(text, "n = %d", n);
+        return text;
+    }
+    char* heap(int n) {
+        char* text = malloc(20);
+        sprintf(text, "heap %d", n);
+        return text;
+    }
+    char* nothing(void) { return NULL; }
+    int square(int n, int m[n][n]) { return m[0][0]; }
+    @export { * }
+}
+import { more, sum, literal, buffer, heap, nothing } from m
+print(more({words: [1, 2, 3, 4], name: "abc", sides: [[1, 2], [3, 4]]}))
+print(sum(3, [1, 2, 3], [4, 5], [6], [[1, 2], [3, 4]]))
+print(literal(1), literal(0), buffer(1), buffer(22), nothing())
+let last = ""
+for i in 0..1000 { last = heap(i) }
+print(last)
+try {
+    import { square } from m
+} catch e {
+    print(e.message)
+}

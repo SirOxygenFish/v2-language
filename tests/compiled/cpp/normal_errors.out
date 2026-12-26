@@ -1,0 +1,30 @@
+6
+ConvertError: argument 1 ('db', Db&) of 'add': a reference can't be null
+ConvertError: argument 1 ('xs', std::vector<int>&) of 'grow': after the call it has another number of items: return it instead
+ForeignError: too far
+[1, 2]
+ConvertError: argument 1 ('xs', const std::vector<int>&) of 'size': expected a list, got null
+ConvertError: argument 1 ('xs', const std::vector<int>&) of 'size': item 1: expected an int, got float
+ConvertError: argument 1 ('xs', const std::vector<int>&) of 'size': expected a list, got dict
+ConvertError: argument 1 ('xs', const std::vector<std::string>&) of 'texts': item 1: expected a native pointer, null or a str, got int
+ConvertError: argument 1 ('s', std::string_view) of 'len': null is not a string
+ConvertError: argument 1 ('p', const P&) of 'get': expected a dict for struct P, got null
+ConvertError: argument 2 ('n', int&) of 'get': expected a native pointer or a list, got int
+ConvertError: argument 1 ('p', const P&) of 'get': the dict has no 'a', a field of struct P
+ConvertError: argument 1 ('u', const User&) of 'age': expected a native pointer, got dict (V2 can't tell what is in User)
+ConvertError: a returned string has a NUL byte
+ConvertError: the result of 'odd': item 0: the text
+ConvertError: the result of 'large': item 1: 18446744073709551615 does not fit in a V2 int
+ForeignError: no list
+3
+ImportError: 'f1' was left out of @export { * } in block 'no': V2's texts can't change: take it as const, and return the new one
+ImportError: 'f2' was left out of @export { * } in block 'no': std::vector<std::vector<int>> is not supported: only one of numbers, bool, pointers, std::string and structs that V2 can read
+ImportError: 'f3' was left out of @export { * } in block 'no': type 'std::map' is not supported
+ImportError: 'f4' was left out of @export { * } in block 'no': the result: its text may be gone by then: return a std::string
+ImportError: 'f5' was left out of @export { * } in block 'no': V2 can't see which type auto is: write it out
+ImportError: 'f6' was left out of @export { * } in block 'no': P is refused: it has private fields: pass a pointer to it
+ImportError: 'f7' was left out of @export { * } in block 'no': V is refused: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+ImportError: 'f8' was left out of @export { * } in block 'no': a callback can't take a const std::string&: give it a const char*
+ImportError: 'f9' was left out of @export { * } in block 'no': cannot read this declaration
+ImportError: 'f10' was left out of @export { * } in block 'no': take the std::function as const
+ImportError: 'f11' was left out of @export { * } in block 'no': it has several definitions

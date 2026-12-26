@@ -1847,12 +1847,12 @@ V2 reads each exported function's signature from the source. Supported types:
 | integers  | `char`, `short`, `int`, `long`, `long long`, `unsigned …`, `int8_t`…`uint64_t`, `size_t` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize`, `c_int`, `c_long`, … | `int`, `int8`…`int64`, `uint`…`uint64`, `uintptr`, `byte`, `rune` | `int` |
 | floats    | `float`, `double`                                         | `f32`, `f64`              | `f32`, `f64`              | `float32`, `float64`      | `float` (an `int` argument is converted) |
 | bool      | `bool`                                                    | `bool`                    | `bool`                    | `bool`                    | `bool`   |
-| text in   | `const char*`, `std::string`                              | `&str`, `String`          | `[]const u8`              | `string`                  | `str`    |
+| text in   | `const char*`, `std::string`, `std::string_view`          | `&str`, `String`          | `[]const u8`              | `string`                  | `str`    |
 | text out  | `const char*`, `char*`, `std::string`                     | `String`                  | `[]const u8`              | `string`                  | `str`    |
 | nothing   | `void`                                                    | `()` / no return type     | `void`                    | no result                 | `null`   |
-| lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`) | `&[T]`, `&mut [T]`, `Vec<T>` | `[]const T`, `[]T`  | `[]T`                     | `list` |
-| dicts     | a struct, by value or by pointer                          | a `#[repr(C)]` struct `S`, `&S`, `&mut S` | an `extern struct` `S`, `*const S`, `*S` | a struct type `S`, `*S` | `dict` |
-| callbacks | a function pointer (`int (*f)(int)`)                      | `extern "C" fn(i64) -> i64` | `*const fn (i64) callconv(.c) i64` | `func(int64) int64`   | function |
+| lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`); `std::vector<T>` | `&[T]`, `&mut [T]`, `Vec<T>` | `[]const T`, `[]T`  | `[]T`                     | `list` |
+| dicts     | a struct, by value, by pointer or by C++ reference        | a `#[repr(C)]` struct `S`, `&S`, `&mut S` | an `extern struct` `S`, `*const S`, `*S` | a struct type `S`, `*S` | `dict` |
+| callbacks | a function pointer (`int (*f)(int)`), `std::function<int(int)>` | `extern "C" fn(i64) -> i64` | `*const fn (i64) callconv(.c) i64` | `func(int64) int64`   | function |
 | pointers  | any other pointer (`void*`, `FILE*`)                      | —                         | —                         | —                         | native pointer |
 
 Lists, dicts and callbacks work as they do for `extern` ([12.1](#121-structs)-[12.3](#123-callbacks)):
@@ -1878,8 +1878,32 @@ print(xs)                                         // [10.0, 20.0, 30.0]
 print(apply(n => n * n, 7))                       // 49
 ```
 
+```v2
+@cpp paths {
+    #include <algorithm>
+    #include <string>
+    #include <vector>
+    using namespace std;
+    struct Point { double x = 0, y = 0; };
+    vector<string> longest_first(vector<string> words) {
+        stable_sort(words.begin(), words.end(), [](auto& a, auto& b) { return a.size() > b.size(); });
+        return words;
+    }
+    void move(vector<Point>& points, const Point& by) {
+        for (auto& p : points) { p.x += by.x; p.y += by.y; }
+    }
+    @export { longest_first, move }
+}
+import { longest_first, move } from paths
+print(longest_first(["a", "ccc", "bb"]))    // ["ccc", "bb", "a"]
+let points = [{x: 1.0, y: 1.0}, {x: 2.0, y: 0.0}]
+move(points, {x: 10.0, y: 0.0})
+print(points)                               // [{"x": 11.0, "y": 1.0}, {"x": 12.0, "y": 0.0}]
+```
+
 - A list or a dict is copied in for the call, and the function's changes are copied back after
-  it, unless the pointer is `const` (in Rust: `&mut` copies back, `&` and `Vec<T>` don't; in Zig:
+  it, unless the pointer is `const` (in C++: `std::vector<T>&` and `S&` copy back, `const` ones and
+  a vector by value don't; in Rust: `&mut` copies back, `&` and `Vec<T>` don't; in Zig:
   `[]T` and `*S` copy back, `[]const T` and `*const S` don't; in Go: `[]T` and `*S` copy back,
   `S` doesn't).
 - C and C++ read the structs, typedefs and enums the block defines above the function, as
@@ -1891,9 +1915,16 @@ print(apply(n => n * n, 7))                       // 49
   `align`), whose fields are numbers, `bool`, arrays `[T; N]` or such structs. Zig takes
   `extern struct`s whose fields are numbers, `bool`, arrays `[N]T` or such structs; Go, the block's
   struct types whose fields are numbers, `bool`, arrays `[N]T` or such structs (no embedded fields).
-- Results: a struct comes back as a dict, a Rust `Vec<T>` or a Zig or Go slice as a list, a C
-  pointer to a type V2 knows as a typed pointer ([12.2](#122-pointers-out-parameters-and-arrays)),
-  a callback V2 made as its V2 function, any other as a native pointer.
+- A C++ `T&` takes what a `T*` takes, but `null`; `const T&` of a number takes the number. The items
+  of a `std::vector` are numbers, `bool`, pointers, structs or `std::string`s; one taken as
+  `std::vector<T>&` must keep its length, and one of strings is taken as `const` or by value. A C++
+  struct or class may have constructors, member functions and default values, but its fields are all
+  public and none is a `std::string` or another type that can't be copied as bytes. V2 passes every
+  argument itself: it doesn't see default values.
+- Results: a struct comes back as a dict, a `std::vector<T>`, a Rust `Vec<T>` or a Zig or Go slice
+  as a list, a C pointer to a type V2 knows as a typed pointer
+  ([12.2](#122-pointers-out-parameters-and-arrays)), a callback V2 made as its V2 function, any
+  other as a native pointer.
 - A Zig function may return an error union (`!T`, `E!T`): an error comes back as a `ForeignError`
   whose `foreign_type` is `"error"` and whose message is the error's name (`DivisionByZero`).
 - A Go function may return an `error` last (`(T, error)` or `error`): a non-nil one comes back as a
@@ -1962,16 +1993,16 @@ parse it on the other side, or export a function with a simpler signature. If V2
 signature (heavy macros, templates, overloads), export a small wrapper function with a plain
 signature that calls it.
 
-**Who frees returned strings:** a returned `const char*` must point to memory that stays valid
-(a literal or a static buffer); V2 copies it. A returned `char*` must come from `malloc`; V2
-copies it and frees it. A Rust `String`, a C++ `std::string` and Go's strings and slices are
-handled for you. A Zig slice (text or a list) is copied and never freed: return a literal, static
-data or memory you keep.
+**Who frees returned strings:** a returned `const char*` must point to memory that stays valid (a
+literal or a static buffer); V2 copies it. A returned `char*` must be a literal, a static buffer, or
+from `malloc`; V2 copies it, and frees one from `malloc`. A Rust `String`, a C++ `std::string` and
+Go's strings and slices are handled for you. A Zig slice (text or a list) is copied and never freed:
+return a literal, static data or memory you keep.
 
-**`null` and named arguments:** a `const char*` parameter accepts `null` (passed as `NULL`), and
-so does a C pointer; `std::string`, `&str`, `String`, Rust slices, `Vec` and references don't,
-nor do Zig's and Go's (`ConvertError`). Native functions take
-positional arguments only — named arguments are an `ArityError`.
+**`null` and named arguments:** a `const char*` parameter accepts `null` (passed as `NULL`), and so
+does a C pointer; `std::string`, `std::vector`, `&str`, `String`, Rust slices, `Vec` and references
+don't, nor do Zig's and Go's (`ConvertError`). Native functions take positional arguments only —
+named arguments are an `ArityError`.
 
 ### 11.3 State
 
@@ -2088,11 +2119,11 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   bad pattern), when the program's Go library loads; `os.Exit` ends V2 as C's `exit()` does. A
   goroutine can't call V2: only the call V2 made, on its thread, can. A Go block may use cgo
   (`import "C"` after its preamble).
-- Unions, C++ references (but `const std::string&`) and `enum class`, a callback that takes a
-  `std::string`, Rust `Option`, Zig optionals, Go maps, interfaces and channels, tuples, generic
-  types (Zig's `anytype` and `comptime` parameters) and, in Rust, Zig and Go, enums and strings
-  inside lists or structs (C and C++ take `const char*` there) are not supported as parameters; use
-  JSON text.
+- Unions, the other types of C++'s library (`std::map`, `std::optional`, `std::pair`), a callback
+  that takes a C++ reference or `std::string`, Rust `Option`, Zig optionals, Go maps, interfaces and
+  channels, tuples, generic types (Zig's `anytype` and `comptime` parameters) and, in Rust, Zig and
+  Go, enums and strings inside lists or structs (C and C++ take `const char*` there) are not
+  supported as parameters; use JSON text.
 
 ---
 

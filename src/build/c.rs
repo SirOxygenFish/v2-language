@@ -261,9 +261,10 @@ pub fn lowered(defs: &[&Def]) -> Result<Sig, Unexportable> {
     let rich = |t: CType| matches!(t, CType::Ptr | CType::Struct);
     let same = |s: &Sig| {
         s.ret == first.ret
+            && s.ret_slice == first.ret_slice
             && (!rich(s.ret) || s.ret_c == first.ret_c)
             && s.params.len() == first.params.len()
-            && s.params.iter().zip(&first.params).all(|(a, b)| a.ty == b.ty && a.slice == b.slice && (!rich(a.ty) || a.c == b.c))
+            && s.params.iter().zip(&first.params).all(|(a, b)| a.ty == b.ty && a.slice == b.slice && (!rich(a.ty) || a.c == b.c && a.spelling.ends_with('&') == b.spelling.ends_with('&')))
     };
     if !sigs.iter().all(same) {
         return Err(Unexportable::Several);
@@ -333,10 +334,10 @@ mod tests {
         assert_eq!(c("union u { int a; };\nint f(union u x) { }").unwrap_err(), "unions are not supported: pass a pointer to one");
         assert_eq!(c("int f(int x, ...) { }").unwrap_err(), "it takes ...");
         assert_eq!(low("int f(int (*)(int)) { return 0; }", Dialect::Cpp).unwrap_err(), "name parameter 1 to export it");
-        // C++: std::string beside a rich parameter; references refused.
+        // C++: std::string beside a rich parameter; a reference is one.
         let s = low("#include <string>\nstruct P { int x; };\nstd::string f(const std::string& s, P* p) { return s; }", Dialect::Cpp).unwrap();
         assert_eq!((s.ret, s.params[0].ty, s.params[0].non_null, s.params[1].ty), (CType::OwnedStr, CType::Str, true, CType::Ptr));
-        assert!(low("struct P { int x; };\nint f(const P& p) { return p.x; }", Dialect::Cpp).is_err());
+        assert!(low("struct P { int x; };\nint f(const P& p) { return p.x; }", Dialect::Cpp).is_ok_and(|s| s.params[0].decl.as_deref() == Some("const P * @")));
         // C++'s attributes after a name and after the parameters.
         let s = low("int f(int* p [[maybe_unused]], int m[2][3] [[maybe_unused]], int n [[maybe_unused]]) [[gnu::pure]] { return n; }", Dialect::Cpp).unwrap();
         let decls: Vec<_> = s.params.iter().map(|p| p.decl.as_deref().unwrap()).collect();
