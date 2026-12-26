@@ -20,9 +20,9 @@ use crate::runtime::value::{DictMap, Value};
 pub(crate) struct Keep {
     pub strings: Vec<Vec<u8>>,
     buffers: Vec<Vec<u64>>,
-    /// The copies to copy back, by their address in `made`, each with its argument, for messages:
-    /// `argument 2 ('db', sqlite3**) of 'sqlite3_open'`.
-    pub writeback: Vec<(usize, String)>,
+    /// The copies to copy back, by their address in `made`, each with its argument's index, for messages
+    /// (`which_arg`).
+    pub writeback: Vec<(usize, usize)>,
     /// The lists and dicts copied in, by the address of their copy: what a pointer C leaves at
     /// one reads back as (16.8).
     made: HashMap<usize, Made>,

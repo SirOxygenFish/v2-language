@@ -370,7 +370,7 @@ fn convert(p: &Param, v: &Value, strings: &mut Vec<Vec<u8>>) -> Result<Slot, Str
 /// V2 → C for a parameter `rich_param` names (16.8, 16.9): a struct copied into the call's
 /// memory, a list or a dict copied in for a pointer (and back after the call unless it points at
 /// `const`), a V2 function as a callback, or what 16.5 takes for a pointer.
-fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Slot, String> {
+fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, i: usize) -> Result<Slot, String> {
     match &p.c {
         CTy::Struct(def) => {
             let buf = keep.alloc(def.size);
@@ -382,7 +382,7 @@ fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Sl
         CTy::Ptr { to, konst } => {
             let addr = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
             if !*konst && matches!(v, Value::List(_) | Value::Dict(_)) {
-                keep.writeback.push((addr, which.to_string()));
+                keep.writeback.push((addr, i));
             }
             Ok(Slot::Ptr(addr as *const c_void))
         }
@@ -610,9 +610,8 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, NativeFail> {
     let mut slots = Vec::with_capacity(args.len());
     let mut extra = Vec::new();
     for (i, v) in args.iter().enumerate() {
-        let which = which_arg(sig, i);
         let slot = match sig.params.get(i) {
-            Some(p) if rich_param(p) => convert_rich(p, v, &mut keep, &which),
+            Some(p) if rich_param(p) => convert_rich(p, v, &mut keep, i),
             Some(p) => convert(p, v, &mut keep.strings),
             None => variadic_arg(v, &mut keep).map(|(slot, t)| {
                 extra.push(t);
@@ -621,7 +620,7 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, NativeFail> {
         };
         match slot {
             Ok(s) => slots.push(s),
-            Err(why) => return fail_i("ConvertError", format!("{which}: {why}")),
+            Err(why) => return fail_i("ConvertError", format!("{}: {why}", which_arg(sig, i))),
         }
     }
     let owned;
@@ -647,20 +646,20 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, NativeFail> {
             _ => Ok(plain_result(cif, code, &ffi_args, sig)?),
         }
     };
-    finish(keep, result)
+    finish(sig, keep, result)
 }
 
 /// The end of a rich call: its result, once C's values are copied back into the lists and dicts
 /// passed, before the call's memory goes.
-fn finish(keep: Keep, result: Result<Value, String>) -> Result<Value, NativeFail> {
+fn finish(sig: &Sig, keep: Keep, result: Result<Value, String>) -> Result<Value, NativeFail> {
     let result = match result {
         Ok(v) => v,
         Err(why) => return fail_i("ConvertError", why),
     };
     let mut done = std::collections::HashSet::new();
-    for (at, which) in &keep.writeback {
-        if let Err(why) = super::mem::copy_back(*at, &keep, &mut done) {
-            return fail_i("ConvertError", format!("{which}: after the call, {why}"));
+    for &(at, i) in &keep.writeback {
+        if let Err(why) = super::mem::copy_back(at, &keep, &mut done) {
+            return fail_i("ConvertError", format!("{}: after the call, {why}", which_arg(sig, i)));
         }
     }
     Ok(result)
@@ -686,29 +685,28 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
     let mut keep = Keep::default();
     let mut words = Vec::with_capacity(args.len());
     for (i, (p, v)) in sig.params.iter().zip(args).enumerate() {
-        let which = which_arg(sig, i);
         let slot = if p.slice {
-            slice_arg(p, v, &mut keep, &which)
+            slice_arg(p, v, &mut keep, i)
         } else if let (true, CType::Ptr, CTy::Ptr { to, .. }) = (p.non_null, p.ty, &p.c) {
             // A Rust reference takes one dict, a callback a function, a C++ reference what a pointer takes; never null (15.3).
             match (to.get(), v) {
-                (CTy::Struct(_), Value::Dict(_)) => convert_rich(p, v, &mut keep, &which),
+                (CTy::Struct(_), Value::Dict(_)) => convert_rich(p, v, &mut keep, i),
                 (CTy::Struct(def), _) if p.decl.is_none() || matches!(v, Value::Null) => Err(format!("expected a dict for {}, got {}", def.name, v.type_name())),
                 (CTy::Func(_), Value::Null) => Err("expected a function, got null".into()),
                 (_, Value::Null) => Err("a reference can't be null".into()),
-                _ => convert_rich(p, v, &mut keep, &which).map_err(|why| match why.strip_prefix("expected a native pointer") {
+                _ => convert_rich(p, v, &mut keep, i).map_err(|why| match why.strip_prefix("expected a native pointer") {
                     Some(rest) => format!("expected a native pointer{}", rest.replacen(", null", "", 1).replacen(" or null", "", 1)),
                     None => why,
                 }),
             }
         } else if matches!(p.ty, CType::Ptr | CType::Struct) {
-            convert_rich(p, v, &mut keep, &which)
+            convert_rich(p, v, &mut keep, i)
         } else {
             convert(p, v, &mut keep.strings)
         };
         match slot {
             Ok(s) => words.push(word(&s)),
-            Err(why) => return fail_i("ConvertError", format!("{which}: {why}")),
+            Err(why) => return fail_i("ConvertError", format!("{}: {why}", which_arg(sig, i))),
         }
     }
     // A struct result goes into V2's buffer, a `Vec` result's pointer and length into two words.
@@ -749,12 +747,12 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
             _ => Ok(word_result(ret, c, sig)?),
         }
     };
-    finish(keep, result)
+    finish(sig, keep, result)
 }
 
 /// A Rust slice or `Vec` (15.4): a list copied into the call's memory (and back after it for
 /// `&mut`), passed as two words `{data, len}`.
-fn slice_arg(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Slot, String> {
+fn slice_arg(p: &Param, v: &Value, keep: &mut Keep, i: usize) -> Result<Slot, String> {
     let CTy::Ptr { to, konst } = &p.c else { unreachable!("a slice is a pointer to its items (15.3)") };
     // Go's `[]byte` too, which has no way to say that a function only reads it.
     let bytes = to.is_byte() && (*konst || matches!(&*p.spelling, "[]byte" | "[]uint8"));
@@ -763,7 +761,7 @@ fn slice_arg(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Slot,
             let n = l.borrow().len();
             let data = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
             if !konst {
-                keep.writeback.push((data, which.to_string()));
+                keep.writeback.push((data, i));
             }
             (data, n)
         }
