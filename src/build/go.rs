@@ -385,7 +385,7 @@ fn function(body: &str, st: &mut Structs<'_, '_>, at: usize) -> (Option<Def>, us
     let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline: false, line });
     // Generics: `func f[T any](…)`.
     if kind(at + 2) != Some(K::Punct('(')) {
-        return (def(Err("its signature cannot be read".into()), None), next);
+        return (def(Err(String::new()), Some("it is generic".into())), next);
     }
     let close = group_end(toks, at + 2);
     let mut params = Vec::new();
@@ -976,7 +976,7 @@ mod tests {
         assert_eq!(one("func f(xs ...int) {}").unsupported.as_deref(), Some("parameter 1 has unsupported type ...int"));
         assert_eq!(one("func f() (int, int) { return 1, 2 }").unsupported.as_deref(), Some("it returns 2 values; return one (and an error)"));
         assert_eq!(one("func f(xs []string) {}").unsupported.as_deref(), Some("parameter 1 has unsupported type []string"));
-        assert!(one("func f[T any](x T) T { return x }").head.is_err());
+        assert_eq!(one("func f[T any](x T) T { return x }").unsupported.as_deref(), Some("it is generic"));
     }
 
     #[test]

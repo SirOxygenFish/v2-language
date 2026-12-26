@@ -1,6 +1,6 @@
-BuildError 9 'f' has several definitions — write a wrapper with a plain signature
-BuildError 17 cannot read the signature of 'twice' — write a wrapper with a plain signature
-ImportError 26 block 'member' exports 'get', but does not define it as a function
+BuildError 9 'f' has several definitions: write a wrapper with a name of its own
+BuildError 17 cannot read the signature of 'twice' — write a wrapper that takes and returns numbers, bool, text, lists of numbers or structs, or JSON text
+ImportError 26 block 'member' exports 'get', but does not define it as a function — write a top-level function that calls it
 2
 ImportError 'f' was left out of @export { * } in block 'star': it has several definitions
 'twice' was left out of @export { * } in block 'star': its signature cannot be read

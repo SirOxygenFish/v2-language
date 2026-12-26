@@ -176,7 +176,7 @@ fn structs(body: &str, toks: &[T<'_>]) -> HashMap<String, Fields> {
                         }
                         if kind(k) == Some(K::Punct('{')) {
                             let end = group_end(toks, k);
-                            let fields = if extern_ { struct_fields(body, toks, k + 1, end.saturating_sub(1)) } else { Err("which needs extern struct".into()) };
+                            let fields = if extern_ { struct_fields(body, toks, k + 1, end.saturating_sub(1)) } else { Err("which isn't an extern struct: make it one".into()) };
                             out.insert(name.to_string(), fields);
                             i = end;
                             continue;
@@ -277,7 +277,7 @@ fn struct_fields(body: &str, toks: &[T<'_>], from: usize, to: usize) -> Fields {
 }
 
 /// A type's tokens as 15.3's table reads them: `Ok(None)` for one it doesn't have, `Err` with why
-/// one can't be taken (`type S, which needs extern struct`).
+/// one can't be taken (`type S, which isn't an extern struct: make it one`).
 fn classify(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Option<Kind>, String> {
     let toks = st.toks;
     let kinds: Vec<K<'_>> = ty.iter().map(|&x| toks[x].kind).collect();
@@ -345,6 +345,7 @@ fn function(body: &str, st: &mut Structs<'_, '_>, item: &[usize]) -> Option<Def>
     let is_inline = (0..fn_at).any(|k| at(k) == K::Ident("inline"));
     let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline, line });
     let unreadable = || def(Err("its signature cannot be read".into()), None);
+    let generic = || def(Err(String::new()), Some("it is generic".into()));
     // Qualifiers: `pub`, `export`, `inline`, `noinline`.
     if (0..fn_at).any(|k| !matches!(at(k), K::Ident("pub" | "export" | "inline" | "noinline"))) {
         return unreadable();
@@ -384,14 +385,14 @@ fn function(body: &str, st: &mut Structs<'_, '_>, item: &[usize]) -> Option<Def>
             p = &p[1..];
         }
         let pname = match (p.first().map(|&x| toks[x].kind), p.get(1).map(|&x| toks[x].kind)) {
-            (Some(K::Ident("comptime")), _) => return unreadable(),
+            (Some(K::Ident("comptime")), _) => return generic(),
             (Some(K::Ident("_")), Some(K::Punct(':'))) => None,
             (Some(K::Ident(id)), Some(K::Punct(':'))) => Some(id.to_string()),
             _ => return unreadable(),
         };
         let ty = &p[2..];
         if matches!(ty.iter().map(|&x| toks[x].kind).collect::<Vec<_>>().as_slice(), [K::Ident("anytype")]) {
-            return unreadable();
+            return generic();
         }
         let spelling = text(body, toks, ty);
         let kind = classify(body, st, ty);
@@ -711,8 +712,8 @@ mod tests {
         assert_eq!(one("fn f(x: []u8) void {}").unsupported.as_deref(), Some("parameter 1 has type []u8, which V2's immutable string can't fill: take []const u8"));
         assert_eq!(one("fn f() i128 { return 0; }").unsupported.as_deref(), Some("the result has unsupported type i128"));
         assert_eq!(one("fn f() ?i64 { return null; }").unsupported.as_deref(), Some("the result has unsupported type ?i64"));
-        assert!(one("fn f(x: anytype) void {}").head.is_err());
-        assert!(one("fn f(comptime T: type, x: T) void {}").head.is_err());
+        assert_eq!(one("fn f(x: anytype) void {}").unsupported.as_deref(), Some("it is generic"));
+        assert_eq!(one("fn f(comptime T: type, x: T) void {}").unsupported.as_deref(), Some("it is generic"));
         assert!(one("fn f() callconv(.naked) void {}").head.is_err());
         assert!(one("pub inline fn f(noalias x: i64, _: bool) callconv(.c) i64 { return x; }").head.is_ok());
     }
@@ -734,7 +735,7 @@ mod tests {
         assert!(matches!(&p[5].c, CTy::Ptr { to, .. } if matches!(&**to, CTy::Func(fty) if fty.params.len() == 2)));
         assert!(f.ret_slice && matches!(&f.ret_c, CTy::Ptr { to, .. } if matches!(**to, CTy::Struct(_))));
         let why = |name: &str| defs.iter().find(|d| d.name == name).unwrap().unsupported.clone().unwrap();
-        assert_eq!(why("g"), "parameter 1 has type Plain, which needs extern struct");
+        assert_eq!(why("g"), "parameter 1 has type Plain, which isn't an extern struct: make it one");
         assert_eq!(why("h"), "parameter 1 has unsupported type []const []const u8");
         assert_eq!(why("k"), "parameter 1: a callback must be callconv(.c)");
         assert!(why("m").starts_with("parameter 1: a callback's parameter type []const u8"), "{}", why("m"));

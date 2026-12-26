@@ -335,20 +335,21 @@ impl Structs<'_> {
         if item.several {
             return Err(format!("type {name}, which has several definitions (under #[cfg]), so V2 can't tell which one Rust builds"));
         }
-        if !item.repr_c {
-            return Err(format!("type {name}, which needs #[repr(C)]"));
-        }
         if let Some(w) = &item.odd {
             return Err(format!("type {name}, whose #[repr({w})] layout V2 can't follow: use #[repr(C)] alone"));
         }
         if depth > 32 {
             return Err(format!("type {name}, which contains itself"));
         }
+        let repr_c = item.repr_c;
         let fields: Vec<(String, Vec<usize>)> = item.fields.iter().map(|(n, t)| (n.clone(), t.clone())).collect();
         let mut laid = Vec::new();
         for (field, ty) in fields {
             let t = self.field_type(toks, &ty, depth).ok_or_else(|| format!("type {name}, whose field '{field}' V2 can't take (numbers, bool, [T; N] and #[repr(C)] structs)"))?;
             laid.push((Rc::<str>::from(field), t));
+        }
+        if !repr_c {
+            return Err(format!("type {name}: put #[repr(C)] above it"));
         }
         lay_out(&mut self.made, name, laid)
     }
@@ -386,7 +387,7 @@ fn item_type(toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>) -> Result<
 }
 
 /// A type's tokens as 15.3's table reads them: `Ok(None)` for one it doesn't have, `Err` with why
-/// one can't be taken (`type Span, which needs #[repr(C)]`). `result`: a reference (but `&str`) or a
+/// one can't be taken (`type Span: put #[repr(C)] above it`). `result`: a reference (but `&str`) or a
 /// callback is a parameter type only, nothing or `()` a result only.
 fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>, result: bool) -> Result<Option<Kind>, String> {
     let ty: Vec<usize> = ty.iter().copied().filter(|&x| toks[x].kind != K::Lifetime).collect();
@@ -470,8 +471,8 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
     };
     let line = toks[item[fn_at + 1]].line;
     let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline: false, line });
-    // Qualifiers: `pub`, `pub(…)`, `const`, `extern "C"`; anything else (`unsafe`, `async`) makes
-    // the head unreadable.
+    // Qualifiers: `pub`, `pub(…)`, `const`, `extern "C"`; anything but `unsafe` and `async` makes the
+    // head unreadable.
     let mut k = 0;
     while k < fn_at {
         match at(k) {
@@ -480,6 +481,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
             }
             K::Ident("pub") | K::Ident("const") => {}
             K::Ident("extern") if matches!(item.get(k + 1).map(|&x| toks[x].kind), Some(K::Literal)) => k += 1,
+            K::Ident(w @ ("unsafe" | "async")) => return def(Err(String::new()), Some(format!("it is {w}"))),
             _ => return def(Err("its signature cannot be read".into()), None),
         }
         k += 1;
@@ -490,7 +492,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
         // `fn f<'a>(…)`: the types are read past its lifetimes, unless one has to be `'static`. `fn f<T>(…)`: generics.
         let end = matching(toks, item, open, ("<", ">")).unwrap_or(item.len());
         if !item[open + 1..end].iter().all(|&x| matches!(toks[x].kind, K::Lifetime | K::Punct(',' | ':' | '+')) && !forever(x)) {
-            return def(Err("its signature cannot be read".into()), None);
+            return def(Err(String::new()), Some("it is generic".into()));
         }
         open = end + 1;
     }
@@ -501,7 +503,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
     let params_toks: Vec<usize> = item[open + 1..close].to_vec();
     let rest: Vec<usize> = item.get(close + 1..).map(<[usize]>::to_vec).unwrap_or_default();
     if rest.iter().any(|&x| toks[x].kind == K::Ident("where")) {
-        return def(Err("its signature cannot be read".into()), None);
+        return def(Err(String::new()), Some("it has a where clause".into()));
     }
     let ret_toks: &[usize] = match rest.first().map(|&x| toks[x].kind) {
         None => &[],
@@ -944,13 +946,19 @@ mod tests {
         assert_eq!(one("fn f(v: &'static Vec<i64>) {}").unsupported.as_deref(), Some("parameter 1 has type &'static Vec<i64>, but V2's list lives only during the call: take &Vec<i64>"));
         assert_eq!(one("fn f() -> &'static String { todo!() }").unsupported.as_deref(), Some("the result has unsupported type &'static String"));
         assert_eq!(one("fn f(s: &mut String) {}").unsupported.as_deref(), Some("parameter 1 has unsupported type &mut String"));
-        assert!(one("fn f<'a: 'static>(x: &'a str) {}").head.is_err());
-        assert!(one("fn f<'a, T>(x: &'a T) {}").head.is_err());
         assert_eq!(one("fn f(v: Vec<i32>, n: i128) {}").unsupported.as_deref(), Some("parameter 2 has unsupported type i128"));
-        assert!(one("fn f<T>(x: T) {}").head.is_err());
-        assert!(one("unsafe fn f() {}").head.is_err());
-        assert!(one("async fn f() {}").head.is_err());
-        assert!(one("fn f(x: i32) -> i32 where i32: Copy { x }").head.is_err());
+        for (body, why) in [
+            ("fn f<T>(x: T) {}", "it is generic"),
+            ("fn f<'a: 'static>(x: &'a str) {}", "it is generic"),
+            ("fn f<'a, T>(x: &'a T) {}", "it is generic"),
+            ("pub unsafe fn f() {}", "it is unsafe"),
+            ("async fn f() {}", "it is async"),
+            ("fn f(x: i32) -> i32 where i32: Copy { x }", "it has a where clause"),
+            // A struct's fields come first: with one that V2 can't take, `#[repr(C)]` wouldn't help.
+            ("struct P { name: String }\nfn f(p: &P) {}", "parameter 1 has type P, whose field 'name' V2 can't take (numbers, bool, [T; N] and #[repr(C)] structs)"),
+        ] {
+            assert_eq!(one(body).unsupported.as_deref(), Some(why), "{body}");
+        }
         assert!(one("pub(crate) extern \"C\" fn f(mut x: i32, _: bool) {}").head.is_ok());
         assert_eq!(one("fn f() -> ! { loop {} }").unsupported.as_deref(), Some("the result has unsupported type !"));
     }
@@ -1004,7 +1012,7 @@ mod tests {
         assert!(matches!(&p[6].c, CTy::Ptr { to, .. } if matches!(&**to, CTy::Func(fty) if fty.params.len() == 2)));
         assert!(f.ret_slice && matches!(&f.ret_c, CTy::Ptr { to, .. } if matches!(**to, CTy::Struct(_))));
         let why = |name: &str| defs.iter().find(|d| d.name == name).unwrap().unsupported.clone().unwrap();
-        assert_eq!(why("g"), "parameter 1 has type Plain, which needs #[repr(C)]");
+        assert_eq!(why("g"), "parameter 1 has type Plain: put #[repr(C)] above it");
         assert_eq!(why("h"), "parameter 1 has unsupported type &[String]");
         assert_eq!(why("k"), "parameter 1: a callback must be an extern \"C\" fn");
         assert!(why("m").starts_with("parameter 1: a callback's parameter type &str"), "{}", why("m"));

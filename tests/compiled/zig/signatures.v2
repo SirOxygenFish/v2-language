@@ -1,7 +1,6 @@
 // requires: zig
 // INTERNALS 15.2-15.3 for Zig: `@export { * }` exports what V2 can call and leaves the rest out
-// with why; a function that can't be exported by name is a BuildError naming the reason; a
-// generic head can't be read.
+// with why; a function that can't be exported by name is a BuildError naming the reason.
 @zig mixed {
     const Plain = struct { x: i64 };
     pub fn add(a: i64, b: i64) i64 {

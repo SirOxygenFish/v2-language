@@ -2003,9 +2003,9 @@ try {
 ```
 
 For anything else (a map, or outside C and C++ a list of strings), pass JSON text as a string and
-parse it on the other side, or export a function with a simpler signature. If V2 can't read a
-signature (heavy macros, templates, overloads), export a small wrapper function with a plain
-signature that calls it.
+parse it on the other side, or export a function with a simpler signature. For a method, a generic
+function, a function in a module, or a signature that V2 can't read (heavy macros, templates,
+overloads), export a small wrapper function with a plain signature that calls it.
 
 **Who frees returned strings:** a returned `const char*` must point to memory that stays valid (a
 literal or a static buffer); V2 copies it. A returned `char*` must be a literal, a static buffer, or

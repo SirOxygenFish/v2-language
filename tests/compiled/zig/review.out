@@ -7,5 +7,5 @@ ConvertError: argument 1 ('m', *const Msg) of 'score': the dict has no 'error', 
 'cb_holds' was left out of @export { * } in block 'review': parameter 1: a callback's parameter has type E, which has no fields
 'by_value' was left out of @export { * } in block 'review': parameter 1 has type E, which has no fields
 'twice' was left out of @export { * } in block 'review': it is inline
-BuildError 'first' can't be exported: parameter 1 has type Big, which is too large to lay out — write a wrapper with a plain signature
+BuildError 'first' can't be exported: parameter 1 has type Big, which is too large to lay out — write a wrapper that takes and returns numbers, bool, text, lists of numbers or structs, or JSON text
 after

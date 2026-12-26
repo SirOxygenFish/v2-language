@@ -533,6 +533,16 @@ fn cargo_output(stdout: &str, stderr: &str) -> String {
     out
 }
 
+/// Why a function can't be exported (15.2), with what to write instead, unless it says that itself (`…: take &str`).
+fn with_a_fix(why: String) -> String {
+    const FIXES: [&str; 11] = ["declare", "define", "give", "make", "name", "pass", "put", "return", "take", "use", "write"];
+    let own = |fix: &&str| why.contains(&format!(": {fix} ")) || why.contains(&format!("; {fix} "));
+    if why.contains(" must be ") || FIXES.iter().any(own) {
+        return why;
+    }
+    format!("{why} — write a wrapper that takes and returns numbers, bool, text, lists of numbers or structs, or JSON text")
+}
+
 /// Only `name` and `build.log` stay in a finished build folder (15.6).
 fn keep_only(tmp: &Path, name: &str) {
     if let Ok(files) = std::fs::read_dir(tmp) {
@@ -839,20 +849,24 @@ impl Interp {
         for item in &ex.items {
             let ds = of(&item.text);
             if ds.is_empty() {
-                let msg = format!("{block} exports '{}', but does not define it as a function", item.text);
+                let mut msg = format!("{block} exports '{}', but does not define it as a function", item.text);
+                let named = |(at, _): (usize, &str)| !b.body[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                if b.body.match_indices(&format!("{}(", item.text)).any(named) {
+                    msg.push_str(" — write a top-level function that calls it");
+                }
                 return Err(self.raise(flow("ImportError", msg), item.span));
             }
             let name = &item.text;
-            let msg = match c::lowered(&ds) {
+            let why = match c::lowered(&ds) {
                 Ok(sig) => {
                     out.push((item.text.clone(), sig, item.span, ds[0].line));
                     continue;
                 }
-                Err(c::Unexportable::Unreadable) => format!("cannot read the signature of '{name}' — write a wrapper with a plain signature"),
-                Err(c::Unexportable::Several) => format!("'{name}' has several definitions — write a wrapper with a plain signature"),
-                Err(c::Unexportable::Type(why)) => format!("'{name}' can't be exported: {why} — write a wrapper with a plain signature"),
+                Err(c::Unexportable::Unreadable) => format!("cannot read the signature of '{name}'"),
+                Err(c::Unexportable::Several) => format!("'{name}' has several definitions: write a wrapper with a name of its own"),
+                Err(c::Unexportable::Type(why)) => format!("'{name}' can't be exported: {why}"),
             };
-            return Err(self.raise(flow("BuildError", msg), item.span));
+            return Err(self.raise(flow("BuildError", with_a_fix(why)), item.span));
         }
         let mut skipped = Vec::new();
         if let Some(star) = ex.star {
@@ -1887,6 +1901,17 @@ mod tests {
             let child = serde_json::json!({"level": "help", "message": help, "spans": [{"suggested_replacement": new}]});
             let line = serde_json::json!({"message": message, "level": "error", "spans": [{"file_name": "lib.rs", "line_start": 3, "column_start": 5, "is_primary": true, "label": label}], "children": [child]});
             assert_eq!(rustc_diagnostics(&line.to_string(), &gen, 9)[0].2, want);
+        }
+    }
+
+    #[test]
+    fn a_refused_export_says_what_to_write() {
+        // One fix: the reason's own, or what V2 takes.
+        for why in ["'f' has several definitions: write a wrapper with a name of its own", "'f' can't be exported: parameter 1 has type S: put #[repr(C)] above it", "'f' can't be exported: it returns 2 values; return one (and an error)", "'f' can't be exported: name parameter 1 to export it", "'f' can't be exported: parameter 1: a callback must be callconv(.c)", "'f' can't be exported: struct P is declared without its fields, so it can only be pointed at: declare its fields, as in struct point { int x; int y; };"] {
+            assert_eq!(with_a_fix(why.into()), why);
+        }
+        for why in ["cannot read the signature of 'f'", "'f' can't be exported: it is generic", "'f' can't be exported: parameter 1 has unsupported type std::name_of<int>", "'f' can't be exported: parameter 1: a callback's parameter type &str isn't a number, bool or #[repr(C)] struct"] {
+            assert_eq!(with_a_fix(why.into()), format!("{why} — write a wrapper that takes and returns numbers, bool, text, lists of numbers or structs, or JSON text"));
         }
     }
 

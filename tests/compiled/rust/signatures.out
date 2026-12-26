@@ -1,4 +1,12 @@
 5 6
-BuildError 'upper' can't be exported: parameter 1 has unsupported type &mut str — write a wrapper with a plain signature
-BuildError 'keep' can't be exported: parameter 1 has type &'static str, but V2's string lives only during the call: take &str — write a wrapper with a plain signature
-BuildError cannot read the signature of 'first' — write a wrapper with a plain signature
+BuildError 'upper' can't be exported: parameter 1 has unsupported type &mut str — write a wrapper that takes and returns numbers, bool, text, lists of numbers or structs, or JSON text
+BuildError 'keep' can't be exported: parameter 1 has type &'static str, but V2's string lives only during the call: take &str
+BuildError 'first' can't be exported: it is generic — write a wrapper that takes and returns numbers, bool, text, lists of numbers or structs, or JSON text
+BuildError 'norm' can't be exported: parameter 1 has type Point: put #[repr(C)] above it
+ImportError block 'shapes' exports 'circle', but does not define it as a function — write a top-level function that calls it
+ImportError block 'sizes' exports 'LIMIT', but does not define it as a function
+2
+'later' was left out of @export { * } in block 'star': it is async
+'raw' was left out of @export { * } in block 'star': it is unsafe
+'shown' was left out of @export { * } in block 'star': it is generic
+'bound' was left out of @export { * } in block 'star': it has a where clause
