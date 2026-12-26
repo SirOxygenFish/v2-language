@@ -432,11 +432,11 @@ impl Out {
 
 /// A child's output as text (5.10): UTF-16 after its byte-order mark, else UTF-8 (what isn't,
 /// U+FFFD).
-fn child_text(bytes: &[u8]) -> String {
-    if let Some(s) = utf16_text(bytes) {
+fn child_text(bytes: Vec<u8>) -> String {
+    if let Some(s) = utf16_text(&bytes) {
         return s;
     }
-    String::from_utf8_lossy(bytes).into_owned()
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// A child's output in UTF-16: it starts with a byte order mark (5.10).
@@ -1343,7 +1343,7 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     shell_shorthand("read", path)?;
     let binary = bool_arg(&args[1], "read_file", "binary")?;
     slash_after_a_file("read", path)?;
-    let bytes = match read_path(path) {
+    let mut bytes = match read_path(path) {
         Ok(Some(b)) => b,
         // More than a str or bytes holds: a huge file, or a device that never ends (/dev/zero).
         Ok(None) => {
@@ -1372,7 +1372,11 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     }
     let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     match std::str::from_utf8(text) {
-        Ok(s) => Ok(Value::str(s)),
+        Ok(_) => {
+            bytes.drain(..bytes.len() - text.len());
+            // SAFETY: what is left is `text`, which is UTF-8.
+            Ok(Value::Str(unsafe { String::from_utf8_unchecked(bytes) }.into()))
+        }
         Err(e) => {
             let kind = not_utf8_kind(&bytes, true);
             // A log another program is still writing: a code page's advice would garble it.
@@ -1677,8 +1681,8 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     };
     let mut result = DictMap::new();
     result.insert(Rc::from("code"), Value::Int(code));
-    result.insert(Rc::from("stdout"), Value::str(&child_text(&c.stdout)));
-    result.insert(Rc::from("stderr"), Value::str(&child_text(&c.stderr)));
+    result.insert(Rc::from("stdout"), Value::Str(child_text(c.stdout).into()));
+    result.insert(Rc::from("stderr"), Value::Str(child_text(c.stderr).into()));
     Ok(Value::dict(result))
 }
 
@@ -1966,7 +1970,7 @@ mod tests {
         // 5.10: UTF-8 cut inside its last character (`head -c`): only that one is U+FFFD.
         let cut = "Łódź utf8\nŁódź".as_bytes();
         let cut = &cut[..cut.len() - 1];
-        assert_eq!(child_text(cut), "Łódź utf8\nŁód\u{FFFD}");
+        assert_eq!(child_text(cut.to_vec()), "Łódź utf8\nŁód\u{FFFD}");
     }
 
     #[test]
@@ -1974,18 +1978,18 @@ mod tests {
         // With a byte order mark; an odd last byte is U+FFFD.
         let mut bom = vec![0xFF, 0xFE];
         bom.extend(utf16le("héllo 日本"));
-        assert_eq!(child_text(&bom), "héllo 日本");
+        assert_eq!(child_text(bom.clone()), "héllo 日本");
         bom.push(b'x');
-        assert_eq!(child_text(&bom), "héllo 日本\u{FFFD}");
+        assert_eq!(child_text(bom), "héllo 日本\u{FFFD}");
         let be: Vec<u8> = [0xFE, 0xFF].into_iter().chain("ok".encode_utf16().flat_map(u16::to_be_bytes)).collect();
-        assert_eq!(child_text(&be), "ok");
+        assert_eq!(child_text(be), "ok");
         // Without one it is taken for UTF-8.
         let plain = utf16le("Ubuntu\r\ndocker-desktop\r\n");
-        assert_eq!(child_text(&plain), String::from_utf8_lossy(&plain).into_owned());
+        assert_eq!(child_text(plain.clone()), String::from_utf8_lossy(&plain).into_owned());
         // UTF-8, and binary data with NULs on both sides, stay as they were.
-        assert_eq!(child_text("café\n".as_bytes()), "café\n");
+        assert_eq!(child_text("café\n".into()), "café\n");
         let ints = [1u8, 0, 0, 0, 2, 0, 0, 0];
-        assert_eq!(child_text(&ints), String::from_utf8_lossy(&ints));
+        assert_eq!(child_text(ints.to_vec()), String::from_utf8_lossy(&ints));
     }
 
 }

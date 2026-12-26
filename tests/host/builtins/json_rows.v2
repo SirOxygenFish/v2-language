@@ -1,0 +1,37 @@
+// A list or dict read from JSON gets room for as many items as the last one that deep had (INTERNALS 10.1). Rows of
+// any size, one after another, are read right all the same.
+func row(n) {
+    let d = {}
+    for i in 0..n { d["key${i}"] = i * n }
+    return d
+}
+let wrong = 0
+for sizes in [[1, 1], [8, 8, 8], [9, 9, 9], [15, 15, 1, 15], [16, 16, 17, 14], [0, 9, 0, 9], [20, 3, 20, 3], [7, 8, 9, 10, 9, 8, 7]] {
+    let dicts = sizes.map(row)
+    let read = from_json(to_json(dicts))
+    if read != dicts { wrong += 1 }
+    for i, n in sizes {
+        let d = read[i]
+        if len(d) != n || d.keys() != range(n).map(k => "key${k}") { wrong += 1 }
+        for k in 0..n { if d["key${k}"] != k * n || d.get("key${k + n}") != null { wrong += 1 } }
+        // It goes on growing, and gives back what it had room for.
+        d["one more"] = n
+        if n > 0 { d.remove("key0") }
+        if len(d) != max(n, 1) || d["one more"] != n { wrong += 1 }
+    }
+    let lists = sizes.map(n => range(n))
+    let back = from_json(to_json(lists))
+    if back != lists { wrong += 1 }
+    for i, n in sizes {
+        back[i].push("last")
+        if len(back[i]) != n + 1 || back[i][n] != "last" { wrong += 1 }
+    }
+}
+print("wrong:", wrong)
+
+// One key twice, in rows after one that had each once; and rows of rows, deeper than the sizes kept.
+print(from_json("[{\"a\": 1, \"b\": 2, \"c\": 3}, {\"a\": 1, \"a\": 2, \"c\": 3}, {\"b\": 1}]"))
+let deep = [1, {a: [2, 3]}]
+for i in 0..20 { deep = [deep, i, {at: deep, n: i % 3 == 0 ? [i] : range(i)}] ; if i == 9 { break } }
+let text = to_json(deep)
+print(to_json(from_json(text)) == text, len(text) > 10000)

@@ -1,0 +1,89 @@
+// A text or bytes of 16 KB and more stay where they were read or made; shorter ones are copied into a block of
+// their own size. Made in every way, just below and above that, one is as good as the other (INTERNALS 5.1).
+let path = env("HOME") + "/long.txt"
+let checked = 0
+
+// Whether s, just made, is `want` in all it is used for.
+func check(way, s, want) {
+    checked += 1
+    let n = len(want)
+    let same = s == want && len(s) == n && s.encode() == want.encode()
+    for at in [0, 1, div(n, 2), n - 2, n - 1] {
+        same = same && s[at] == want[at] && s[at:] == want[at:]
+    }
+    let count = 0
+    for c in s { count += 1 }
+    same = same && count == n
+    // It grows; what else has it, or was given it back because nothing changed in it, stays as it was.
+    let other = s
+    let trimmed = s.trim()
+    s += "!"
+    s += "?"
+    trimmed += "."
+    same = same && s == want + "!?" && len(s) == n + 2 && other == want && trimmed == want + "."
+    let d = {}
+    d[other] = 1
+    d[s] = 2
+    same = same && d[want] == 1 && d[want + "!?"] == 2 && len(d) == 2
+    if !same { print("not the same:", way, n) }
+}
+
+func check_bytes(way, b, want) {
+    checked += 1
+    let n = len(want)
+    let same = b == want && len(b) == n && b[0] == want[0] && b[n - 1] == want[n - 1] && b[1:n - 1] == want[1:n - 1]
+    same = same && b + b"x" == want + b"x" && b.decode() == want.decode() && b.hex() == want.hex()
+    if !same { print("not the same bytes:", way, n) }
+}
+
+// 16,384 bytes is where it begins; 64 KB and twice that is what is read at once from a pipe. The second text has two
+// bytes a character, so half as many.
+for n in [16383, 16384, 16385, 65535, 65536, 65537, 150000] {
+    for unit in ["0123456789", "żółćабвгде"] {
+        let chars = unit == "0123456789" ? n : div(n + 1, 2)
+        let want = (unit * div(chars + 9, 10))[0:chars]
+        write_file(path, want)
+        check("read_file", read_file(path), want)
+        check_bytes("binary", read_file(path, binary: true), want.encode())
+        check("decode", read_file(path, binary: true).decode(), want)
+        check("exec", exec(["cat", path]).stdout, want)
+        check("exec's stderr", exec(["sh", "-c", "cat \"$1\" >&2", "sh", path]).stderr, want)
+        check("exec's input", exec(["cat"], want).stdout, want)
+        check("exec's input in bytes", exec(["cat"], want.encode()).stdout, want)
+        write_file(path, "\u{feff}" + want)
+        check("a byte order mark", read_file(path), want)
+        check("json", from_json(to_json(want)), want)
+        check("to_json", to_json(want), "\"" + want + "\"")
+        check("replace", want.replace(unit[3], "<>").replace("<>", unit[3]), want)
+        check("replace of one", want.replace(unit[0], "#").replace("#", unit[0]), want)
+        check("lower", want.upper().lower(), want)
+        check("join", want.split(unit[5]).join(unit[5]), want)
+        check("an f-string", "${want}", want)
+        check("str", str([want]), str([unit])[0:2] + want + "\"]")
+    }
+}
+print(checked, "checked")
+
+// What isn't UTF-8 is an error in a file, and U+FFFD in a program's output; UTF-16 is read there.
+write_file(path, ("a" * 20000).encode() + b"\xff" + ("b" * 20000).encode())
+try { read_file(path) } catch e { print(e.type, e.message.replace(path, "PATH")) }
+let out = exec(["cat", path]).stdout
+print(len(out), out[19999:20002], out == "a" * 20000 + "\u{fffd}" + "b" * 20000)
+write_file(path, b"\xff\xfe" + ("a\x00\x42\x04" * 10000).encode())
+let wide = exec(["cat", path]).stdout
+print(len(wide), wide == "aт" * 10000)
+
+// Many of them one after another, and many at once.
+write_file(path, "line\n" * 5000)
+let total = 0
+for i in 0..2000 { total += len(read_file(path)) }
+print(total)
+let all = range(200).map(i => read_file(path) + str(i))
+print(all.map(t => t[25000:]).join(" ") == range(200).map(i => str(i)).join(" "), len(all[199]))
+
+// An empty file, one of a few bytes, and one whose size says 0.
+write_file(path, "")
+print(to_json(read_file(path)), len(read_file(path, binary: true)), to_json(exec(["cat", path]).stdout))
+write_file(path, "\u{feff}")
+print(to_json(read_file(path)), len(read_file(path, binary: true)))
+print(read_file("/proc/self/stat").ends_with("\n"), len(read_file("/proc/cpuinfo")) > 0)

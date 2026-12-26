@@ -6580,7 +6580,7 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
                 \x20   try { print(len(read_file(f)), len(read_file(f, binary: true))) } catch e { print(e.type + \": \" + e.message); print(e.hint) }\n\
                 }\n\
                 print(len(exec([v2, \"fits.v2\"]).stdout))\n\
-                for f in [\"more.v2\", \"more_err.v2\"] {\n\
+                for f in [\"one_more.v2\", \"more.v2\", \"more_err.v2\"] {\n\
                 \x20   try { exec([v2, f]) } catch e { print(e.type + \": \" + e.message.replace(v2, \"v2\")) }\n\
                 }\n";
     let fits = "a".repeat(1000);
@@ -6590,15 +6590,20 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
         ("fits.txt", fits.as_str()),
         ("big.txt", big.as_str()),
         ("fits.v2", "print(\"x\" * 999)\n"),
+        ("one_more.v2", "print(\"x\" * 1000)\n"),
         ("more.v2", "for i in 0..100 { print(\"x\" * 99) }\n"),
         ("more_err.v2", "for i in 0..100 { print(\"x\" * 99, stderr: true) }\n"),
     ];
-    let (code, stdout, stderr, _home) = run_with_files_env(&files, &["main.v2", BIN], &[("V2_TEST_MAX_READ", "1000")]);
+    let (code, stdout, stderr, home) = run_with_files_env(&files, &["main.v2", BIN], &[("V2_TEST_MAX_READ", "1000")]);
     assert_eq!(code, Some(0), "{stderr}");
     let exec = "IOError: exec: 'v2' wrote more than 1 GiB of output: send it to a file in the command, or read it in pieces in a block";
     let hint = r#"for its first MiB: @py(path) { open(path, "rb").read(1 << 20) }; for its last: @py(path) { f = open(path, "rb"); f.seek(-(1 << 20), 2); f.read() }"#;
-    let want = format!("1000 1000\nIOError: cannot read 'big.txt': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block\n{hint}\n1000\n{exec}\n{exec}\n");
+    let want = format!("1000 1000\nIOError: cannot read 'big.txt': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block\n{hint}\n1000\n{exec}\n{exec}\n{exec}\n");
     assert_eq!(stdout, want);
+    // And a built program.
+    ok(run_in_home(&home.0, &["build", "main.v2"], &[]));
+    let built = finish(program_command(&home.0.join("main"), &home.0).arg(BIN).env("V2_TEST_MAX_READ", "1000").current_dir(&home.0));
+    assert_eq!(ok(built).0, want);
     // Sources that never end: a device, and a program that writes until it is stopped.
     let src = "for f in [() => read_file(\"/dev/zero\"), () => read_file(\"/dev/zero\", binary: true), () => exec([\"yes\"])] {\n    try { f() } catch e { print(e.message + \" | \" + str(e.hint)) }\n}\n";
     let home = home_with(&[("endless.v2", src)]);

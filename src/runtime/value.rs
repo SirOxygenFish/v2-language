@@ -308,11 +308,20 @@ impl From<&str> for Str {
     }
 }
 
+/// A long one stays where it is: a copy would take its time, and its memory twice.
 impl From<String> for Str {
-    fn from(s: String) -> Str {
-        Str(Repr::Fixed(s.into()))
+    fn from(mut s: String) -> Str {
+        if s.len() < LONG {
+            return Str(Repr::Fixed(s.into()));
+        }
+        s.shrink_to_fit();
+        let chars = s.chars().count();
+        Str(Repr::Growing(Rc::new(Grown { text: s, chars })))
     }
 }
+
+/// From this many bytes on.
+const LONG: usize = 1 << 14;
 
 /// A dict key or an error's text: shared when it is an `Rc<str>` already.
 impl From<&Str> for Rc<str> {

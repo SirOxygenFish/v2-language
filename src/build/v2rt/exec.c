@@ -223,9 +223,12 @@ static void kill_tree(pid_t pid) {
     v2_kill_session(pid);
 }
 
-/* A child's output as text: UTF-16 after its byte-order mark, else UTF-8 (what isn't, U+FFFD). */
-static Str *child_text(const char *p, size_t n) {
-    const unsigned char *b = (const unsigned char *)p;
+/* A child's output, taken from its buffer, as text: UTF-16 after its byte-order mark, else UTF-8 (what isn't, U+FFFD). */
+static Str *child_text(Buf *from) {
+    const unsigned char *b = (const unsigned char *)from->p;
+    size_t n = from->len;
+    int cut;
+    Str *s;
     if (n >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF))) {
         int le = b[0] == 0xFF;
         Buf out = {0};
@@ -246,9 +249,11 @@ static Str *child_text(const char *p, size_t n) {
             v2_utf8_put(&out, c);
         }
         if ((n - 2) & 1) v2_buf_str(&out, "\xEF\xBF\xBD");
-        return v2_buf_take(&out);
-    }
-    return v2_lossy(p, n);
+        s = v2_buf_take(&out);
+    } else if (v2_utf8_valid(b, n, &cut) == n) return v2_buf_take(from);
+    else s = v2_lossy(from->p, n);
+    free(from->p);
+    return s;
 }
 
 typedef struct Ran {
@@ -563,10 +568,8 @@ int v2b_exec(V *a, int site, V *out) {
         } else {
             Dict *d = v2_dict_new();
             v2_dict_set(d, v2_str_cstr("code"), v2_int(ran.code));
-            v2_dict_set(d, v2_str_cstr("stdout"), v2_str(child_text(ran.out.p ? ran.out.p : "", ran.out.len)));
-            v2_dict_set(d, v2_str_cstr("stderr"), v2_str(child_text(ran.err.p ? ran.err.p : "", ran.err.len)));
-            free(ran.out.p);
-            free(ran.err.p);
+            v2_dict_set(d, v2_str_cstr("stdout"), v2_str(child_text(&ran.out)));
+            v2_dict_set(d, v2_str_cstr("stderr"), v2_str(child_text(&ran.err)));
             v2_put(out, v2_obj(T_DICT, d));
         }
     }

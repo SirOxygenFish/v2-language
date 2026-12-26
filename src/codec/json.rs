@@ -135,6 +135,10 @@ impl<'de> serde::Deserialize<'de> for Parsed {
 #[derive(Default)]
 pub struct Keys {
     kept: RefCell<Vec<Option<Rc<str>>>>,
+    /// How many items the last list had, and how many entries the last dict, by their depth (0 for
+    /// more than 15): the next one there gets room for as many.
+    items: [Cell<u8>; 8],
+    entries: [Cell<u8>; 8],
     /// A float read may be an integer outside i64 (`Parsed`).
     far: Cell<bool>,
 }
@@ -213,15 +217,18 @@ impl<'de> Visitor<'de> for Make<'_> {
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
         let item = self.deeper()?;
-        let mut items = Vec::with_capacity(a.size_hint().unwrap_or(0));
+        let last = &self.keys.items[item.left % 8];
+        let mut items = Vec::with_capacity(last.get().into());
         while let Some(v) = a.next_element_seed(item)? {
             items.push(v);
         }
+        last.set(few(items.len()));
         Ok(Value::list(items))
     }
     fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
         let item = self.deeper()?;
-        let mut out = DictMap::new();
+        let last = &self.keys.entries[item.left % 8];
+        let mut out = DictMap::with_capacity(last.get().into());
         // A key seen again keeps its first place with the last value (`DictMap::insert`).
         while let Some(k) = a.next_key_seed(Key(self.keys))? {
             if self.wire && &*k == "$v2" {
@@ -230,8 +237,14 @@ impl<'de> Visitor<'de> for Make<'_> {
             let v = a.next_value_seed(item)?;
             out.insert(k, v);
         }
+        last.set(few(out.len()));
         Ok(Value::dict(out))
     }
+}
+
+/// `n` as `Keys` keeps it.
+fn few(n: usize) -> u8 {
+    if n < 16 { n as u8 } else { 0 }
 }
 
 /// A key, straight into the `Rc<str>` a dict keeps.

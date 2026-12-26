@@ -1066,18 +1066,20 @@ pub fn read_cap() -> usize {
 /// kept, so memory stays bounded by `cap` (a device or a program that never ends). `size`: what a
 /// regular file's metadata says, so its buffer is made once.
 pub fn read_capped(mut r: impl Read, cap: usize, size: usize, out: &mut Vec<u8>) -> std::io::Result<bool> {
-    let _ = out.try_reserve_exact(size.min(cap));
-    let mut chunk = vec![0u8; 64 * 1024];
+    // (Room for one byte more: the end is seen in it, or that there is more than the cap.)
+    let _ = out.try_reserve_exact(if size > 0 { size.min(cap) + 1 } else { 1 << 16 });
     loop {
-        match r.read(&mut chunk) {
-            Ok(0) => return Ok(true),
-            Ok(n) if out.len() + n > cap => {
-                out.clear();
-                return Ok(false);
-            }
-            Ok(n) => out.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
+        if out.len() == out.capacity() {
+            out.reserve_exact(out.len().max(1 << 16).min(cap + 1 - out.len()));
+        }
+        let room = out.capacity() - out.len();
+        let more = r.by_ref().take(room as u64).read_to_end(out)?;
+        if out.len() > cap {
+            out.clear();
+            return Ok(false);
+        }
+        if more < room {
+            return Ok(true);
         }
     }
 }

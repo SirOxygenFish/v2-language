@@ -644,7 +644,8 @@ void v2_buf_int(Buf *b, int64_t i);
 size_t v2_int_text(char *to, int64_t i); /* `to`: 24 bytes; the length, no NUL */
 void v2_buf_str(Buf *b, const char *s);
 void v2_buf_fmt(Buf *b, const char *fmt, ...);
-Str *v2_buf_take(Buf *b);
+Str *v2_buf_take(Buf *b); /* its text, or its bytes; the buffer is empty again */
+Bytes *v2_buf_bytes(Buf *b);
 
 /* The character of s (UTF-8, n bytes) at *i, and *i past it. */
 static inline uint32_t v2_utf8_next(const char *s, size_t n, size_t *i) {

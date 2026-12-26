@@ -218,7 +218,11 @@ static inline __attribute__((always_inline)) void let(V v, int plain) {
  * reference taken off its count already (gc.c). */
 static inline __attribute__((always_inline)) void let_go(Obj *o, int plain) {
     switch (o->kind) {
-    case T_BYTES: break;
+    case T_BYTES: {
+        Bytes *b = (Bytes *)o;
+        if (b->p != (uint8_t *)(b + 1)) v2_arr_free(b->p, b->len);
+        break;
+    }
     case T_FOREIGN:
         if (V2_CARRY) v2_foreign_free((Foreign *)o);
         break;
@@ -1107,11 +1111,39 @@ void v2_buf_fmt(Buf *b, const char *fmt, ...) {
     if (p != small) free(p);
 }
 
+/* From this many bytes on what a buffer holds stays where it is: a copy would take its time, and its memory twice. */
+#define LONG 16384
+
 Str *v2_buf_take(Buf *b) {
-    Str *s = v2_str_new(b->p ? b->p : "", b->len);
-    free(b->p);
-    b->p = NULL;
-    b->len = b->cap = 0;
+    Str *s;
+    if (b->len < LONG) {
+        s = v2_str_new(b->p ? b->p : "", b->len);
+        free(b->p);
+    } else {
+        s = obj_new(sizeof(Str), T_STR);
+        s->len = b->len;
+        s->cap = b->len + 1;
+        s->chars = -1;
+        s->p = v2_realloc(b->p, s->cap);
+        s->p[s->len] = 0;
+        v2_held += s->cap;
+    }
+    *b = (Buf){0};
+    return s;
+}
+
+Bytes *v2_buf_bytes(Buf *b) {
+    Bytes *s;
+    if (b->len < LONG) {
+        s = v2_bytes_new((const uint8_t *)(b->p ? b->p : ""), b->len);
+        free(b->p);
+    } else {
+        s = obj_new(sizeof(Bytes), T_BYTES);
+        s->len = b->len;
+        s->p = v2_realloc(b->p, s->len);
+        v2_held += s->len;
+    }
+    *b = (Buf){0};
     return s;
 }
 

@@ -751,16 +751,17 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
 /* What comes next from fd, after what b has: 1, 0 at the end, -errno on a failure, V2_PAST_CAP when b would hold more than
  * `cap` bytes. */
 int v2_read_on(int fd, Buf *b, size_t cap) {
-    static char chunk[65536]; /* (the program's stack can be small) */
+    if (b->len + 1 >= b->cap) { /* (room for a NUL, and for a byte past the cap, which tells that there is more) */
+        size_t more = b->len > 65536 ? b->len : 65536, left = cap + 1 - b->len;
+        b->p = v2_realloc(b->p, b->cap = b->len + (more < left ? more : left) + 1);
+    }
     ssize_t r;
-    while ((r = read(fd, chunk, sizeof chunk)) < 0 && errno == EINTR) {
+    while ((r = read(fd, b->p + b->len, b->cap - b->len - 1)) < 0 && errno == EINTR) {
     }
     if (r <= 0) return r < 0 ? -errno : 0;
-    if (b->len + (size_t)r > cap) return V2_PAST_CAP;
-    /* (Room for the whole cap and a NUL, where doubling would ask for twice the cap.) */
-    if (b->len + (size_t)r >= b->cap && b->cap > cap / 2) b->p = v2_realloc(b->p, b->cap = cap + 1);
-    v2_buf_add(b, chunk, (size_t)r);
-    return 1;
+    b->len += (size_t)r;
+    b->p[b->len] = 0;
+    return b->len > cap ? V2_PAST_CAP : 1;
 }
 
 /* The bytes at path: 0, V2_PAST_CAP, or the error. Standard input by any of its names is V2's own stream, as for
@@ -778,9 +779,12 @@ static int read_path(const char *p, size_t n, Buf *b) {
         if ((r = zpath(p, n, z))) return r;
         if ((fd = open(z, O_RDONLY | O_CLOEXEC)) < 0) return errno;
         struct stat st;
-        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size > (uint64_t)cap) {
-            close(fd);
-            return V2_PAST_CAP;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            if ((uint64_t)st.st_size > (uint64_t)cap) {
+                close(fd);
+                return V2_PAST_CAP;
+            }
+            b->p = v2_alloc(b->cap = (size_t)st.st_size + 2); /* (the end is seen in the byte more) */
         }
     }
     while ((r = v2_read_on(fd, b, cap)) == 1) {
@@ -835,9 +839,7 @@ int v2b_read_file(V *a, int site, V *out) {
         return file_error("read", s->p, s->len, e, &hint);
     }
     if (binary) {
-        Bytes *by = v2_bytes_new((const uint8_t *)(b.p ? b.p : ""), b.len);
-        free(b.p);
-        v2_put(out, v2_obj(T_BYTES, by));
+        v2_put(out, v2_obj(T_BYTES, v2_buf_bytes(&b)));
         return 0;
     }
     const uint8_t *t = (const uint8_t *)(b.p ? b.p : "");
@@ -845,9 +847,8 @@ int v2b_read_file(V *a, int site, V *out) {
     int cut;
     size_t ok = v2_utf8_valid(t + bom, b.len - bom, &cut);
     if (ok == b.len - bom) {
-        Str *str = v2_str_new((const char *)t + bom, b.len - bom);
-        free(b.p);
-        v2_put(out, v2_str(str));
+        if (bom) memmove(b.p, b.p + bom, b.len -= bom);
+        v2_put(out, v2_str(v2_buf_take(&b)));
         return 0;
     }
     const char *kind = v2_not_utf8_kind(t, b.len, 1);
