@@ -27,14 +27,24 @@ const char *v2_habit(V o, const char *n, Buf *own) {
     }
     int sized = str || list || dict || o.t == T_BYTES, seq = str || list;
 #define IS(...) in(n, (const char *const[]){__VA_ARGS__, NULL})
+    if (list && IS("max", "min", "sum")) {
+        v2_buf_fmt(own, "V2 writes %s(xs)", n);
+        return own->p;
+    }
     if (sized && IS("length", "size", "len", "__len__")) return "V2 writes len(x)";
+    if (sized && IS("is_empty", "isEmpty", "empty")) return "V2 writes len(x) == 0";
     if (seq && IS("includes", "contains", "__contains__")) return "V2 writes item in x";
-    if (list && IS("find", "findIndex", "some", "every")) return "V2 writes xs.filter(f) (its first item: xs.filter(f)[0]), or xs.index_of(x) for a value";
+    if (list && IS("find", "findIndex", "some", "every", "any", "all")) return "V2 writes xs.filter(f) (its first item: xs.filter(f)[0]), or xs.index_of(x) for a value";
     if (seq && IS("indexOf", "index", "find")) return "did you mean 'index_of'?";
     if (IS("toString", "__str__", "to_string")) return o.t == T_BYTES ? "V2 writes x.decode()" : "V2 writes str(x)";
-    if (list && IS("append", "add")) return "did you mean 'push'?";
-    if (list && IS("extend", "concat")) return "V2 joins lists with +";
-    if (list && IS("forEach", "each")) return "V2 loops with for item in x { ... }";
+    if (list && IS("append", "add", "push_back")) return "did you mean 'push'?";
+    if (list && IS("extend", "concat", "addAll")) return "V2 joins lists with +";
+    if (list && IS("first", "last", "at")) return "V2 reads an item with xs[i], and the last one with xs[-1]";
+    if (list && IS("shift", "pop_front", "popleft")) return "V2 takes the first item with xs.pop(0)";
+    if (list && IS("unshift", "prepend", "push_front")) return "V2 puts an item first with xs.insert(0, item)";
+    if (list && IS("reduce", "fold")) return "V2 writes a loop: for item in x { total += item }";
+    if (list && IS("enumerate", "entries")) return "V2 loops over places and items with for i, item in x { ... }";
+    if (list && IS("forEach", "each", "for_each")) return "V2 loops with for item in x { ... }";
     if (list && IS("sorted")) return "did you mean 'sort'?";
     if (list && IS("reversed")) return "did you mean 'reverse'?";
     if (list && IS("remove", "splice")) return "V2 removes the item at an index with xs.pop(i) (xs.index_of(x) finds it), or keeps the others with xs.filter(y => y != x)";
@@ -44,20 +54,23 @@ const char *v2_habit(V o, const char *n, Buf *own) {
     if (str && IS("isdigit", "isnumeric", "isdecimal")) return "V2 checks for a number by converting it: try { int(s) } catch e { ... }";
     if (str && IS("count")) return "V2 counts a piece of text with len(s.split(piece)) - 1";
     if (str && IS("chars", "toCharArray")) return "V2 loops over a string's characters with for ch in s";
-    if (str && IS("charAt")) return "V2 reads a character with s[i]";
-    if (str && IS("toUpperCase")) return "did you mean 'upper'?";
-    if (str && IS("toLowerCase")) return "did you mean 'lower'?";
+    if (str && IS("charAt", "char_at", "at")) return "V2 reads a character with s[i]";
+    if (str && IS("repeat")) return "V2 repeats with *, as in \"ab\" * 3";
+    if (str && IS("concat", "append")) return "V2 joins strings with +";
+    if (str && IS("parse", "to_int", "toInt", "to_i")) return "V2 writes int(s) or float(s)";
+    if (str && IS("toUpperCase", "uppercase")) return "did you mean 'upper'?";
+    if (str && IS("toLowerCase", "lowercase")) return "did you mean 'lower'?";
     if (str && IS("strip", "trimStart", "trimEnd", "lstrip", "rstrip")) return "did you mean 'trim'?";
     if (str && IS("startsWith", "startswith")) return "did you mean 'starts_with'?";
     if (str && IS("endsWith", "endswith")) return "did you mean 'ends_with'?";
     if (str && IS("splitlines")) return "did you mean 'lines'?";
     if (str && IS("format")) return "V2 strings fill in ${…}: \"${x}\"";
     if (str && IS("join")) return "V2 joins a list with xs.join(sep)";
-    if (seq && IS("slice", "substring", "substr", "subList")) return "V2 slices with x[a:b], as in xs[0:3]";
+    if (seq && IS("slice", "substring", "substr", "subList", "take", "skip", "drop")) return "V2 slices with x[a:b], as in xs[0:3]";
     if (dict && IS("items", "entries")) return "V2 loops over a dict with for key, value in d { ... }";
     if (dict && IS("has", "has_key", "hasOwnProperty", "containsKey")) return "V2 writes key in d";
     if (dict && IS("pop", "delete")) return "did you mean 'remove'?";
-    if (dict && IS("set", "put", "update", "setdefault")) return "V2 sets a key with d[key] = value";
+    if (dict && IS("set", "put", "insert", "update", "setdefault")) return "V2 sets a key with d[key] = value";
 #undef IS
     return NULL;
 }

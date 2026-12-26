@@ -40,3 +40,26 @@ TypeError str has no method 'ljust' — V2 pads with " " * n, as in s + " " * (1
 KeyError key 'keys' not found
 TypeError str has no method 'zfill' — V2's strings don't have it: do it in a block, as in @py(s) { s.zfill(5) }
 TypeError str has no method 'swapcase' — V2's strings don't have it: do it in a block, as in @py(s) { s.swapcase() }
+TypeError list has no method 'max' — V2 writes max(xs)
+TypeError list has no method 'sum' — V2 writes sum(xs)
+TypeError list has no method 'is_empty' — V2 writes len(x) == 0
+TypeError dict has no method 'isEmpty' — V2 writes len(x) == 0
+TypeError list has no method 'any' — V2 writes xs.filter(f) (its first item: xs.filter(f)[0]), or xs.index_of(x) for a value
+TypeError list has no method 'push_back' — did you mean 'push'?
+TypeError list has no method 'addAll' — V2 joins lists with +
+TypeError list has no method 'last' — V2 reads an item with xs[i], and the last one with xs[-1]
+TypeError list has no method 'shift' — V2 takes the first item with xs.pop(0)
+TypeError list has no method 'unshift' — V2 puts an item first with xs.insert(0, item)
+TypeError list has no method 'reduce' — V2 writes a loop: for item in x { total += item }
+TypeError list has no method 'enumerate' — V2 loops over places and items with for i, item in x { ... }
+TypeError list has no method 'for_each' — V2 loops with for item in x { ... }
+TypeError list has no method 'take' — V2 slices with x[a:b], as in xs[0:3]
+TypeError str has no method 'repeat' — V2 repeats with *, as in "ab" * 3
+TypeError str has no method 'concat' — V2 joins strings with +
+TypeError str has no method 'char_at' — V2 reads a character with s[i]
+TypeError str has no method 'to_int' — V2 writes int(s) or float(s)
+TypeError str has no method 'uppercase' — did you mean 'upper'?
+TypeError str has no method 'lowercase' — did you mean 'lower'?
+TypeError dict has no method 'insert' — V2 sets a key with d[key] = value
+3 6 false true 3 3 2 3 [1, 2]
+[9, 1, 2] 17 ababab abc a 8 7.0

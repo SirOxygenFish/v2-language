@@ -7699,6 +7699,20 @@ fn a_project_module_named_like_one_of_pythons_stays_the_projects() {
 }
 
 #[test]
+fn what_star_leaves_out_is_known_from_the_cache_too() {
+    // 15.4: the library holds the names that only its compiler refused; a later start compiles nothing and says the same.
+    needs!("cpp", "rust");
+    let refused = "@cpp c {\n    struct Once { int v; explicit Once(const Once&) = default; };\n    int given(Once o) { return o.v; }\n    @export { * }\n}\n@rust r {\n    #[test]\n    fn given() {}\n    @export { * }\n}\n";
+    let home = home_with(&[("a.v2", &format!("{refused}for block in [1, 2] {{\n    try {{\n        if block == 1 {{ import {{ given }} from c }} else {{ import {{ given }} from r }}\n    }} catch e {{ print(e.message) }}\n}}\n"))]);
+    let first = ok(run_in_home(&home.0, &["a.v2"], &[])).0;
+    assert_eq!(first.matches("in its generated wrapper").count(), 2, "{first}");
+    let build = home.0.join(".v2/cache/build");
+    let before = files_under(&build);
+    assert_eq!(ok(run_in_home(&home.0, &["a.v2"], &[])).0, first);
+    assert_eq!(files_under(&build), before, "a cache hit changes nothing");
+}
+
+#[test]
 fn a_rust_edition_in_the_flags_is_the_only_one() {
     // 15.7: rustc takes one `--edition`, and with crates it is Cargo.toml's. A trait object without `dyn` needs one before
     // 2021; `Future` is in the prelude of 2024, which also wants V2's own attributes `unsafe` (15.4). An integer wraps,

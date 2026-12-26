@@ -289,19 +289,28 @@ fn habit(o: &Value, n: &str) -> Option<String> {
         let args = if n == "zfill" { "5" } else { "" };
         return Some(format!("V2's strings don't have it: do it in a block, as in @py(s) {{ s.{n}({args}) }}"));
     }
+    if matches!(o, Value::List(_)) && ["max", "min", "sum"].contains(&n) {
+        return Some(format!("V2 writes {n}(xs)"));
+    }
     let sized = matches!(o, Value::Str(_) | Value::List(_) | Value::Dict(_) | Value::Bytes(_));
     let seq = matches!(o, Value::Str(_) | Value::List(_));
     Some(match n {
         "length" | "size" | "len" | "__len__" if sized => "V2 writes len(x)",
+        "is_empty" | "isEmpty" | "empty" if sized => "V2 writes len(x) == 0",
         "includes" | "contains" | "__contains__" if seq => "V2 writes item in x",
         // A list's `find(f)` takes a function in JavaScript.
-        "find" | "findIndex" | "some" | "every" if matches!(o, Value::List(_)) => "V2 writes xs.filter(f) (its first item: xs.filter(f)[0]), or xs.index_of(x) for a value",
+        "find" | "findIndex" | "some" | "every" | "any" | "all" if matches!(o, Value::List(_)) => "V2 writes xs.filter(f) (its first item: xs.filter(f)[0]), or xs.index_of(x) for a value",
         "indexOf" | "index" | "find" if seq => "did you mean 'index_of'?",
         "toString" | "__str__" | "to_string" if matches!(o, Value::Bytes(_)) => "V2 writes x.decode()",
         "toString" | "__str__" | "to_string" => "V2 writes str(x)",
-        "append" | "add" if matches!(o, Value::List(_)) => "did you mean 'push'?",
-        "extend" | "concat" if matches!(o, Value::List(_)) => "V2 joins lists with +",
-        "forEach" | "each" if matches!(o, Value::List(_)) => "V2 loops with for item in x { ... }",
+        "append" | "add" | "push_back" if matches!(o, Value::List(_)) => "did you mean 'push'?",
+        "extend" | "concat" | "addAll" if matches!(o, Value::List(_)) => "V2 joins lists with +",
+        "first" | "last" | "at" if matches!(o, Value::List(_)) => "V2 reads an item with xs[i], and the last one with xs[-1]",
+        "shift" | "pop_front" | "popleft" if matches!(o, Value::List(_)) => "V2 takes the first item with xs.pop(0)",
+        "unshift" | "prepend" | "push_front" if matches!(o, Value::List(_)) => "V2 puts an item first with xs.insert(0, item)",
+        "reduce" | "fold" if matches!(o, Value::List(_)) => "V2 writes a loop: for item in x { total += item }",
+        "enumerate" | "entries" if matches!(o, Value::List(_)) => "V2 loops over places and items with for i, item in x { ... }",
+        "forEach" | "each" | "for_each" if matches!(o, Value::List(_)) => "V2 loops with for item in x { ... }",
         "sorted" if matches!(o, Value::List(_)) => "did you mean 'sort'?",
         "reversed" if matches!(o, Value::List(_)) => "did you mean 'reverse'?",
         "remove" | "splice" if matches!(o, Value::List(_)) => "V2 removes the item at an index with xs.pop(i) (xs.index_of(x) finds it), or keeps the others with xs.filter(y => y != x)",
@@ -311,20 +320,23 @@ fn habit(o: &Value, n: &str) -> Option<String> {
         "isdigit" | "isnumeric" | "isdecimal" if matches!(o, Value::Str(_)) => "V2 checks for a number by converting it: try { int(s) } catch e { ... }",
         "count" if matches!(o, Value::Str(_)) => "V2 counts a piece of text with len(s.split(piece)) - 1",
         "chars" | "toCharArray" if matches!(o, Value::Str(_)) => "V2 loops over a string's characters with for ch in s",
-        "charAt" if matches!(o, Value::Str(_)) => "V2 reads a character with s[i]",
-        "toUpperCase" if matches!(o, Value::Str(_)) => "did you mean 'upper'?",
-        "toLowerCase" if matches!(o, Value::Str(_)) => "did you mean 'lower'?",
+        "charAt" | "char_at" | "at" if matches!(o, Value::Str(_)) => "V2 reads a character with s[i]",
+        "repeat" if matches!(o, Value::Str(_)) => "V2 repeats with *, as in \"ab\" * 3",
+        "concat" | "append" if matches!(o, Value::Str(_)) => "V2 joins strings with +",
+        "parse" | "to_int" | "toInt" | "to_i" if matches!(o, Value::Str(_)) => "V2 writes int(s) or float(s)",
+        "toUpperCase" | "uppercase" if matches!(o, Value::Str(_)) => "did you mean 'upper'?",
+        "toLowerCase" | "lowercase" if matches!(o, Value::Str(_)) => "did you mean 'lower'?",
         "strip" | "trimStart" | "trimEnd" | "lstrip" | "rstrip" if matches!(o, Value::Str(_)) => "did you mean 'trim'?",
         "startsWith" | "startswith" if matches!(o, Value::Str(_)) => "did you mean 'starts_with'?",
         "endsWith" | "endswith" if matches!(o, Value::Str(_)) => "did you mean 'ends_with'?",
         "splitlines" if matches!(o, Value::Str(_)) => "did you mean 'lines'?",
         "format" if matches!(o, Value::Str(_)) => "V2 strings fill in ${…}: \"${x}\"",
         "join" if matches!(o, Value::Str(_)) => "V2 joins a list with xs.join(sep)",
-        "slice" | "substring" | "substr" | "subList" if seq => "V2 slices with x[a:b], as in xs[0:3]",
+        "slice" | "substring" | "substr" | "subList" | "take" | "skip" | "drop" if seq => "V2 slices with x[a:b], as in xs[0:3]",
         "items" | "entries" if matches!(o, Value::Dict(_)) => "V2 loops over a dict with for key, value in d { ... }",
         "has" | "has_key" | "hasOwnProperty" | "containsKey" if matches!(o, Value::Dict(_)) => "V2 writes key in d",
         "pop" | "delete" if matches!(o, Value::Dict(_)) => "did you mean 'remove'?",
-        "set" | "put" | "update" | "setdefault" if matches!(o, Value::Dict(_)) => "V2 sets a key with d[key] = value",
+        "set" | "put" | "insert" | "update" | "setdefault" if matches!(o, Value::Dict(_)) => "V2 sets a key with d[key] = value",
         _ => return None,
     }.into())
 }

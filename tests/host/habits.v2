@@ -53,3 +53,14 @@ try_it(() => { print(d.keys) })
 // Round 21 (L9): the block does what was called.
 try_it(() => { print("7".zfill(3)) })
 try_it(() => { print("ab".swapcase()) })
+// What a method is in other languages is a builtin, an operator or a loop here.
+for f in [() => xs.max(), () => xs.sum(), () => xs.is_empty(), () => d.isEmpty(), () => xs.any(x => x > 1), () => xs.push_back(3), () => xs.addAll([3]), () => xs.last(), () => xs.shift(), () => xs.unshift(0), () => xs.reduce((a, b) => a + b), () => xs.enumerate(), () => xs.for_each(print), () => xs.take(1), () => s.repeat(3), () => s.concat("c"), () => s.char_at(0), () => "7".to_int(), () => s.uppercase(), () => s.lowercase(), () => d.insert("b", 2)] {
+    try_it(f)
+}
+let ys = [3, 1, 2]
+print(max(ys), sum(ys), len(ys) == 0, len({}) == 0, ys.filter(y => y > 1)[0], ys[0], ys[-1], ys.pop(0), ys)
+ys.insert(0, 9)
+let total = 0
+for y in ys { total += y }
+for i, y in ys { total += i * y }
+print(ys, total, "ab" * 3, "ab" + "c", "ab"[0], int("7") + 1, float("7"))

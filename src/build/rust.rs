@@ -960,7 +960,7 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], edition: 
     }
     if !unlike.is_empty() {
         let list = format!("{}\0", unlike.join("\n"));
-        gen.push_str(&format!("#[no_mangle]\n#[allow(non_upper_case_globals)]\npub static __v2_unlike: [u8; {}] = {:?};\n", list.len(), list.as_bytes()));
+        gen.push_str(&format!("#[no_mangle]\npub static __v2_unlike: [u8; {}] = {:?};\n", list.len(), list.as_bytes()));
     }
     // The edition 2024 wants it so; Rust 1.56 can't read it.
     if edition >= "2024" {
