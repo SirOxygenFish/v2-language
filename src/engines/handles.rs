@@ -30,7 +30,7 @@ pub struct HandleRef {
     pub callable: bool,
     /// `None` for a native pointer: no worker owns it, so dropping it sends nothing (16.6).
     releases: Option<ReleaseQueue>,
-    /// A native pointer to a type V2 knows: what it points at, for `p.field` and `p[i]` (16.8).
+    /// A native pointer to a type V2 knows, or to `void`: what it points at, for `p.field`, `p[i]` and `p[a:b]` (16.8).
     pub pointee: Option<Rc<crate::ffi::types::CTy>>,
 }
 
@@ -79,6 +79,11 @@ impl HandleRef {
     /// (`sqlite3*`) (16.6).
     pub fn native(address: u64, type_name: Rc<str>) -> HandleRef {
         HandleRef { session: NATIVE, tag: "native".into(), id: address, type_name, callable: false, releases: None, pointee: None }
+    }
+
+    /// What a native pointer points at, if that has a value: `void` hasn't.
+    fn typed(&self) -> Option<&Rc<crate::ffi::types::CTy>> {
+        self.pointee.as_ref().filter(|t| !matches!(***t, crate::ffi::types::CTy::Void))
     }
 
     pub fn is_native(&self) -> bool {
@@ -211,7 +216,7 @@ impl Interp {
 
     /// `h.name` (11.3).
     pub fn handle_getattr(&mut self, h: &HandleRef, name: &str, at: Span) -> Exec<Value> {
-        if let Some(to) = &h.pointee {
+        if let Some(to) = h.typed() {
             return self.typed(crate::ffi::mem::get_field(h, to, name), at);
         }
         self.native_op(h, at)?;
@@ -221,7 +226,7 @@ impl Interp {
 
     /// `h.name = v` (11.3).
     pub fn handle_setattr(&mut self, h: &HandleRef, name: &str, v: &Value, at: Span) -> Exec<()> {
-        if let Some(to) = &h.pointee {
+        if let Some(to) = h.typed() {
             return self.typed(crate::ffi::mem::set_field(h, to, name, v), at);
         }
         self.native_op(h, at)?;
@@ -233,7 +238,7 @@ impl Interp {
 
     /// `h[k]` (11.3).
     pub fn handle_getitem(&mut self, h: &HandleRef, k: &Value, at: Span) -> Exec<Value> {
-        if let Some(to) = &h.pointee {
+        if let Some(to) = h.typed() {
             return self.typed(crate::ffi::mem::get_item(h, to, k), at);
         }
         self.native_op(h, at)?;
@@ -244,7 +249,7 @@ impl Interp {
 
     /// `h[k] = v` (11.3).
     pub fn handle_setitem(&mut self, h: &HandleRef, k: &Value, v: &Value, at: Span) -> Exec<()> {
-        if let Some(to) = &h.pointee {
+        if let Some(to) = h.typed() {
             return self.typed(crate::ffi::mem::set_item(h, to, k, v), at);
         }
         self.native_op(h, at)?;

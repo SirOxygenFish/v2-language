@@ -1,0 +1,27 @@
+b"ab\x00\xffcd" b"\x00\xff" b"ab" b"" b""
+b"\xc3\xa9!\x00" é! 3 4 1
+0 0 0
+hello b"el" b"AAAlo"
+b"lo" null
+TypeError: a pointer has no end to count from: give both places from its start, as in p[0:n]
+TypeError: a pointer has no end to count from: give both places from its start, as in p[0:n]
+TypeError: a pointer has no end to count from: give both places from its start, as in p[0:n]
+TypeError: a pointer has no end to count from: give both places from its start, as in p[0:n]
+TypeError: slice bounds must be int, got float
+TypeError: cannot slice struct pair*: only a pointer to bytes (void*, char*, unsigned char*)
+TypeError: cannot slice struct FILE*: only a pointer to bytes (void*, char*, unsigned char*)
+ConvertError: argument 1 ('p', void*) of 'free': got str — declare the parameter const void* to pass a string
+ConvertError: argument 1 ('p', void*) of 'free': got bytes — declare the parameter const void* to pass bytes
+ConvertError: argument 1 ('p', unsigned char*) of 'memset': got str — declare the parameter const char* to pass a string
+ConvertError: argument 1 ('p', unsigned char*) of 'memset': got bytes — declare the parameter const unsigned char* to pass bytes
+ConvertError: argument 1 ('to', char*) of 'strcpy': got bytes — declare the parameter const unsigned char* to pass bytes
+ConvertError: argument 2 ('from', const void*) of 'memcpy': expected a native pointer or null, got int
+ConvertError: argument 2 ('from', const void*) of 'memcpy': string contains a NUL byte at index 1
+{"x": 1.0, "y": 2.5}
+{"y": 7, "x": 1.0}
+{"c": 0, "in": {"n": 0, "name": null, "at": null}, "xs": [0, 0]}
+ConvertError: argument 1 ('a', const struct pair*) of 'memcmp': the dict has no 'x', a field of struct pair
+ConvertError: argument 1 ('to', struct pair*) of 'memcpy': the dict has no 'x', a field of struct pair
+[90, 85, 1.5]
+[0.0, 85, 1.5]
+[0.0, 1, 0.1]

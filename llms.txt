@@ -509,13 +509,15 @@ c.free(p)
   (`"./lib/libfoo.so"`) relative to the file.
 - Types: ints (range-checked: `ConvertError` when a value doesn't fit), `float`/`double`, `bool`,
   `const char*` (a `str` in, copied for the call; `null` is NULL; a returned one is copied into a
-  `str`), and any other pointer as a native pointer (never freed by V2). Positional arguments only.
+  `str`), and any other pointer as a native pointer (never freed by V2). `const void*` and
+  `const unsigned char*` take `bytes` or a `str`. Positional arguments only.
 - Structs: declare them in the body (`struct div_t { int quot; int rem; };`, `typedef` too); by
   value they are dicts with exactly their fields. A pointer to a known type takes a list (or a dict
   for a struct): copied in, and C's values copied back after the call unless `const`, so
   `let db = [null]; sq.sqlite3_open(path, db)` leaves the pointer in `db[0]` (a list of lists
-  for `int**` too). A pointer C returns to a known type reads and writes as `p.field` and `p[i]`
-  (a struct may point at itself); a `char*` read so is a `str`. Unions, bitfields, an `#if` among
+  for `int**` too), and `{}` is a struct of zeros for C to fill. A pointer C returns to a known type
+  reads and writes as `p.field` and `p[i]` (a struct may point at itself); a `char*` read so is a
+  `str`. `p[0:n]` on a `void*`, `char*` or `unsigned char*` gives `bytes`. Unions, bitfields, an `#if` among
   a struct's fields and packed or aligned layouts are refused by value and as dicts, and are native
   pointers behind a pointer; an enum has the size C gives it.
 - Callbacks: a function-pointer parameter (`int (*cmp)(const int*, const int*)`) takes a V2

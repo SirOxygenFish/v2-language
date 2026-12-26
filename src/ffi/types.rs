@@ -209,6 +209,11 @@ impl CTy {
         matches!(self, CTy::Ptr { to, .. } if matches!(**to, CTy::Int { plain_char: true, .. }))
     }
 
+    /// A pointer through which C only reads bytes: `const void*`, `const char*`, `const unsigned char*`.
+    pub fn reads_bytes(&self) -> bool {
+        matches!(self, CTy::Ptr { to, konst: true } if matches!(**to, CTy::Void | CTy::Int { size: 1, .. }))
+    }
+
     /// The type as C writes it: `int`, `struct tm*`, `sqlite3*`, `int (*)(const int*, const int*)`.
     pub fn spelling(&self) -> String {
         match self {

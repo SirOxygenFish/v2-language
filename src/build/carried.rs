@@ -938,12 +938,16 @@ fn reached_native(f: &Value) -> bool {
     }
 }
 
-/// `h.name` (`attr`), or `h[key]` (11.3).
+/// `h.name` (`attr` 1), `h[key]` (0, 11.3) or `h[a:b]` (2, the key a list of both).
 unsafe extern "C" fn host_get(id: u64, attr: c_int, key: *const u8, n: usize, at: V2At, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
         let at = span_at(&it.sm, at);
         let key = decode(&it.sm, unsafe { bytes(key, n) });
         let r = match (kept(id), &key, attr != 0) {
+            (h, Value::List(ends), true) => {
+                let ends: Vec<Option<Value>> = ends.borrow().iter().map(|v| Some(v.clone()).filter(|v| !matches!(v, Value::Null))).collect();
+                it.slice(&h, ends[0].as_ref(), ends[1].as_ref())
+            }
             (Value::Handle(h), Value::Str(name), true) => it.handle_getattr(&h, name, at),
             (Value::Handle(h), _, _) => it.handle_getitem(&h, &key, at),
             // A function's member, as the walker reads it: an imported class's is its object's,

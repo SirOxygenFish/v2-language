@@ -389,7 +389,14 @@ int v2_slice(V *o, V *lo, V *hi, int site, V *out) {
         n->chars = (int64_t)(y - x);
         res = v2_str(n);
     } else if (V2_HANDLE(*o)) {
-        r = v2_handle_fail(*o, "h[1:3]", "h.slice(1, 3)", "{table.unpack(h, 2, 3)}", "cannot slice a handle");
+        /* A native pointer's bytes, or the reason (the bounds are ints or nothing here). */
+        V ends[2] = {lo->t == T_EMPTY ? (V)V2_NULLV : *lo, hi->t == T_EMPTY ? (V)V2_NULLV : *hi};
+        V pair = v2_obj(T_LIST, v2_list_from(ends, 2));
+        r = v2_foreign_slice(*o, pair, site, &res);
+        v2_rel(&pair);
+        v2_rel(o);
+        if (!r) *out = res;
+        return r;
     } else {
         r = v2_fail("TypeError", "cannot slice %s", v2_type_name(*o));
     }

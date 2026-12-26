@@ -2356,7 +2356,7 @@ impl Interp {
 
     /// `x[a:b]` like Python: missing bounds are 0 and the length, negative bounds add the
     /// length, both clamp (5.4).
-    fn slice(&mut self, o: &Value, lo: Option<&Value>, hi: Option<&Value>) -> Exec<Value> {
+    pub(crate) fn slice(&mut self, o: &Value, lo: Option<&Value>, hi: Option<&Value>) -> Exec<Value> {
         let bound = |v: Option<&Value>| -> Exec<Option<i64>> {
             match v {
                 None => Ok(None),
@@ -2391,6 +2391,7 @@ impl Interp {
                 let (x, y) = (self.chars.byte_of(s, a), self.chars.byte_of(s, b));
                 Ok(Value::str(&s[x..y]))
             }
+            Value::Handle(h) if h.is_native() => crate::ffi::mem::get_bytes(h, lo, hi).or_else(type_error),
             h @ Value::Handle(_) => type_error(format!("cannot slice a handle{}", ops::handle_hint(h, "h[1:3]", "h.slice(1, 3)", "{table.unpack(h, 2, 3)}"))),
             other => type_error(format!("cannot slice {}", other.type_name())),
         }

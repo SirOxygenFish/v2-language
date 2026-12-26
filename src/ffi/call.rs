@@ -1,14 +1,14 @@
 //! The libffi call path (INTERNALS 16.5-16.7).
 
 use std::cell::OnceCell;
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_void, CStr};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use libffi::middle::{arg, Arg, Cif, CodePtr, Ret, Type};
 
 use super::lib::LoadedLib;
-use super::mem::{c_string, int_range, knowable, Keep};
+use super::mem::{c_bytes, c_string, int_range, knowable, not_const, Keep};
 use super::types::{CTy, CType, Param, Sig};
 use crate::engines::handles::HandleRef;
 use crate::runtime::error::{fail, Exec, Flow};
@@ -314,7 +314,7 @@ fn rich_result(sig: &Sig) -> bool {
 }
 
 /// V2 → C for one parameter, or the reason it doesn't fit (16.5).
-fn convert(p: &Param, v: &Value, strings: &mut Vec<CString>) -> Result<Slot, String> {
+fn convert(p: &Param, v: &Value, strings: &mut Vec<Vec<u8>>) -> Result<Slot, String> {
     match p.ty {
         CType::Int { size, signed } => {
             let Value::Int(n) = *v else { return Err(format!("expected an int, got {}", v.type_name())) };
@@ -347,13 +347,20 @@ fn convert(p: &Param, v: &Value, strings: &mut Vec<CString>) -> Result<Slot, Str
             Value::Str(s) => Ok(Slot::Ptr(c_string(s, strings)?)),
             Value::Null if !p.non_null => Ok(Slot::Ptr(std::ptr::null())),
             Value::Null => Err("null is not a string".into()),
-            other => Err(format!("expected a str or null, got {}", other.type_name())),
+            // For C's `const char*`: a `char*` that a function gave, and bytes with a length beside them.
+            Value::Handle(h) if h.is_native() && !p.non_null => Ok(Slot::Ptr(h.id as usize as *const c_void)),
+            Value::Bytes(b) if !p.non_null => Ok(Slot::Ptr(c_bytes(b, strings))),
+            other => Err(format!("expected a str{}, got {}", if p.non_null { "" } else { " or null" }, other.type_name())),
         },
         CType::Ptr => match v {
             Value::Null => Ok(Slot::Ptr(std::ptr::null())),
             Value::Handle(h) if h.is_native() => Ok(Slot::Ptr(h.id as usize as *const c_void)),
-            Value::Str(_) if p.char_buffer => Err("got str — declare the parameter const char* to pass a string".into()),
-            other => Err(format!("expected a native pointer or null, got {}", other.type_name())),
+            Value::Str(s) if p.c.reads_bytes() => Ok(Slot::Ptr(c_string(s, strings)?)),
+            Value::Bytes(b) if p.c.reads_bytes() => Ok(Slot::Ptr(c_bytes(b, strings))),
+            other => {
+                let to = if let CTy::Ptr { to, .. } = &p.c { to.get() } else { &p.c };
+                Err(not_const(other, to).unwrap_or_else(|| format!("expected a native pointer or null, got {}", other.type_name())))
+            }
         },
         CType::Void => unreachable!("cdecl never gives a void parameter"),
         CType::Struct => unreachable!("a struct goes through convert_rich"),
@@ -371,7 +378,7 @@ fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Sl
             Ok(Slot::Mem(buf))
         }
         // A buffer the function may write isn't a str's copy (16.5).
-        CTy::Ptr { .. } if p.char_buffer && matches!(v, Value::Str(_)) => Err("got str — declare the parameter const char* to pass a string".into()),
+        CTy::Ptr { .. } if p.char_buffer && (matches!(v, Value::Str(_) | Value::Bytes(_)) || p.c.is_text_pointer() && !matches!(v, Value::List(_))) => convert(p, v, &mut keep.strings),
         CTy::Ptr { to, konst } => {
             let addr = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
             if !*konst && matches!(v, Value::List(_) | Value::Dict(_)) {
@@ -394,7 +401,7 @@ fn variadic_arg(v: &Value, keep: &mut Keep) -> Result<(Slot, Type), String> {
         Value::Str(s) => (Slot::Ptr(c_string(s, &mut keep.strings)?), Type::pointer()),
         Value::Null => (Slot::Ptr(std::ptr::null()), Type::pointer()),
         Value::Handle(h) if h.is_native() => (Slot::Ptr(h.id as usize as *const c_void), Type::pointer()),
-        other => return Err(format!("expected an int, a float, a bool, a str, null or a native pointer, got {}", other.type_name())),
+        other => return Err(format!("expected an int, a float, a bool, a str, null or a native pointer, got {} — declare the function in the body with this parameter written out", other.type_name())),
     })
 }
 
@@ -662,7 +669,7 @@ fn finish(keep: Keep, result: Result<Value, String>) -> Result<Value, NativeFail
 fn pointer_result(p: usize, sig: &Sig) -> Value {
     match &sig.ret_c {
         _ if p == 0 => Value::Null,
-        CTy::Ptr { to, .. } if knowable(to) => super::mem::native(p, sig.ret_spelling.clone(), Some(to.clone())),
+        CTy::Ptr { to, .. } if knowable(to) || **to == CTy::Void => super::mem::native(p, sig.ret_spelling.clone(), Some(to.clone())),
         CTy::Ptr { to, .. } if matches!(**to, CTy::Func(_)) && super::callback::function_at(p).is_some() => super::callback::function_at(p).expect("checked"),
         _ => Value::Handle(Rc::new(HandleRef::native(p as u64, sig.ret_spelling.clone()))),
     }
@@ -745,13 +752,21 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
 /// A Rust slice or `Vec` (15.4): a list copied into the call's memory (and back after it for
 /// `&mut`), passed as two words `{data, len}`.
 fn slice_arg(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Slot, String> {
-    let Value::List(l) = v else { return Err(format!("expected a list, got {}", v.type_name())) };
     let CTy::Ptr { to, konst } = &p.c else { unreachable!("a slice is a pointer to its items (15.3)") };
-    let n = l.borrow().len();
-    let data = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
-    if !konst {
-        keep.writeback.push((data, which.to_string()));
-    }
+    // Go's `[]byte` too, which has no way to say that a function only reads it.
+    let bytes = matches!(to.get(), CTy::Int { size: 1, signed: false, .. }) && (*konst || matches!(&*p.spelling, "[]byte" | "[]uint8"));
+    let (data, n) = match v {
+        Value::List(l) => {
+            let n = l.borrow().len();
+            let data = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
+            if !konst {
+                keep.writeback.push((data, which.to_string()));
+            }
+            (data, n)
+        }
+        Value::Bytes(b) if bytes => (c_bytes(b, &mut keep.strings) as usize, b.len()),
+        other => return Err(format!("expected a list{}, got {}", if bytes { " or bytes" } else { "" }, other.type_name())),
+    };
     let head = keep.alloc(16).cast::<usize>();
     // SAFETY: two words, just allocated.
     unsafe {
@@ -810,7 +825,7 @@ fn int_result(raw: u64, size: u8, signed: bool, name: &str) -> Exec<Value> {
         (_, true) => raw as i64,
         (_, false) => match i64::try_from(raw) {
             Ok(n) => n,
-            Err(_) => return fail("ConvertError", format!("return value {raw} of '{name}' does not fit in a V2 int")),
+            Err(_) => return fail("ConvertError", format!("return value {raw} of '{name}' does not fit in a V2 int: a result declared as a signed 64-bit integer has its bits")),
         },
     }))
 }
@@ -857,7 +872,7 @@ mod tests {
         assert!(matches!(int_result(0x1234_8000, 2, true, "f"), Ok(Value::Int(-32768))));
         assert!(matches!(int_result(u64::MAX, 8, true, "f"), Ok(Value::Int(-1))));
         let Err(crate::runtime::error::Flow::Error(e)) = int_result(u64::MAX, 8, false, "f") else { panic!() };
-        assert_eq!(&*e.message, "return value 18446744073709551615 of 'f' does not fit in a V2 int");
+        assert_eq!(&*e.message, "return value 18446744073709551615 of 'f' does not fit in a V2 int: a result declared as a signed 64-bit integer has its bits");
     }
 
     #[test]

@@ -611,7 +611,7 @@ int v2b_has_lang(V *a, int site, V *out) {
     return v2_carried_builtin("has_lang", a, 1, site, out);
 }
 
-/* h.name or h[key]: key borrowed. */
+/* h.name (attr 1), h[key] (0) or h[a:b] (2, key the list of both): key borrowed. */
 static int get(V o, int attr, V key, int site, V *out) {
     Buf b = {0};
     Objs open = {0};
@@ -641,6 +641,7 @@ static int set(V o, int attr, V key, V v, int site) {
 int v2_foreign_member(V o, Str *name, int site, V *out) { return get(o, 1, v2_obj(T_STR, name), site, out); }
 int v2_foreign_set_member(V o, Str *name, V v, int site) { return set(o, 1, v2_obj(T_STR, name), v, site); }
 int v2_foreign_index(V o, V k, int site, V *out) { return get(o, 0, k, site, out); }
+int v2_foreign_slice(V o, V ends, int site, V *out) { return get(o, 2, ends, site, out); }
 int v2_foreign_set_index(V o, V k, V v, int site) { return set(o, 0, k, v, site); }
 
 int v2_foreign_len(V v, int site, V *out) {

@@ -1273,6 +1273,7 @@ int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names
 int v2_foreign_member(V o, Str *name, int site, V *out);
 int v2_foreign_set_member(V o, Str *name, V v, int site);
 int v2_foreign_index(V o, V k, int site, V *out);
+int v2_foreign_slice(V o, V ends, int site, V *out);
 int v2_foreign_set_index(V o, V k, V v, int site);
 int v2_foreign_len(V v, int site, V *out);
 int v2_foreign_str(Buf *b, V v, int site);

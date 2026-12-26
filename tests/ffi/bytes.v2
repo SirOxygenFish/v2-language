@@ -1,0 +1,91 @@
+// Memory in and out (DOCS 12.1, 12.2): bytes and texts for a pointer that C only reads, p[a:b] for
+// what a pointer points at, {} for a struct that C fills, and only what C changed copied back.
+extern "c" as c {
+    void* malloc(size_t n);
+    void free(void* p);
+    void* memcpy(void* to, const void* from, size_t n);
+    void* memchr(const void* s, int c, size_t n);
+    int memcmp(const void* a, const unsigned char* b, size_t n);
+    size_t strlen(const char* s);
+    char* strcpy(char* to, const char* from);
+    unsigned char* memset(unsigned char* p, int c, size_t n);
+    struct pair { double x; double y; };
+    struct pair* calloc(size_t count, size_t size);
+}
+extern "c" as opaque {
+    struct FILE* tmpfile(void);
+    int fclose(struct FILE* f);
+}
+func show(f) {
+    try {
+        f()
+    } catch e {
+        print(e.type + ": " + e.message)
+    }
+}
+
+// const void*, const unsigned char* and const char* take a str, bytes, a native pointer or null.
+let p = c.malloc(16)
+c.memcpy(p, b"ab\0\xffcd", 6)
+print(p[0:6], p[2:4], p[:2], p[3:3], p[4:1])
+c.memcpy(p, "é!", 4)
+print(p[0:4], p[0:3].decode(), c.strlen(p), c.strlen(b"four"), c.strlen(b"a\0b"))
+print(c.memcmp("same", b"same", 5), c.memcmp(p, "é!", 4), c.memcmp(null, null, 0))
+// C's char* and unsigned char* too: a text of a known length, or to its NUL.
+let text = c.strcpy(p, "hello")
+print(text[0:c.strlen(text)].decode(), text[1:3], c.memset(p, 65, 3)[0:5])
+print(c.memchr(p, 108, 16)[0:2], c.memchr(b"xyz", 0, 3))
+show(() => p[1:])
+show(() => p[:])
+show(() => p[-2:1])
+show(() => p[0:-1])
+show(() => p[0.5:1])
+show(() => c.calloc(1, 16)[0:1])
+let file = opaque.tmpfile()
+show(() => file[0:1])
+opaque.fclose(file)
+
+// A pointer that C may write through takes neither, and says what to declare.
+show(() => c.free("text"))
+show(() => c.free(b"bytes"))
+show(() => c.memset("text", 0, 1))
+show(() => c.memset(b"bytes", 0, 1))
+show(() => c.strcpy(b"bytes", "x"))
+show(() => c.memcpy(p, 5, 1))
+show(() => c.memcpy(p, "a\0b", 1))
+c.free(p)
+
+// {}: a struct of zeros that C fills. Of a list or a dict C changes only what it writes.
+extern "c" as s {
+    struct pair { double x; double y; };
+    struct inner { int n; const char* name; int* at; };
+    struct outer { char c; struct inner in; int xs[2]; };
+    void* memcpy(struct pair* to, const struct pair* from, size_t n);
+    void* memset(struct outer* p, int c, size_t n);
+    int memcmp(const struct pair* a, const struct pair* b, size_t n);
+}
+extern "c" as d {
+    void* memset(double* xs, int c, size_t n);
+}
+extern "c" as f {
+    void* memset(float* xs, int c, size_t n);
+}
+let to = {}
+s.memcpy(to, {x: 1, y: 2.5}, 16)
+print(to)
+let half = {y: 7, x: 5}
+s.memcpy(half, {x: 1, y: 0}, 8)
+print(half)
+let zeros = {}
+s.memset(zeros, 0, 0)
+print(zeros)
+show(() => s.memcmp({}, {}, 16))
+show(() => s.memcpy({y: 1}, {x: 1, y: 2}, 16))
+let xs = [90, 85, 1.5]
+d.memset(xs, 0, 0)
+print(xs)
+d.memset(xs, 0, 8)
+print(xs)
+let fs = [0.1, 1, 0.1]
+f.memset(fs, 0, 4)
+print(fs)

@@ -1,0 +1,59 @@
+// requires: c cpp rust go zig
+// Bytes as arguments (DOCS 11.2): for a pointer to const bytes in C and C++, a slice of u8 in Rust, []byte
+// in Go. What a function may change, and other items, need a list.
+func show(f) {
+    try {
+        print(f())
+    } catch e {
+        print(e.type + ": " + e.message)
+    }
+}
+@c c {
+    int total(const unsigned char *p, size_t n) { int t = 0; while (n--) t += *p++; return t; }
+    int first(const void *p) { return *(const signed char *)p; }
+    int text(const char *p) { return (int)strlen(p); }
+    void fill(unsigned char *p, size_t n) { while (n--) *p++ = 7; }
+    @export { total, first, text, fill }
+}
+@cpp p {
+    #include <string>
+    #include <vector>
+    int total(const std::vector<unsigned char>& xs) { int n = 0; for (auto x : xs) n += x; return n; }
+    size_t len(const std::string& s) { return s.size(); }
+    @export { total, len }
+}
+@rust r {
+    pub fn total(xs: &[u8]) -> u64 { xs.iter().map(|x| *x as u64).sum() }
+    pub fn owned(xs: Vec<u8>) -> usize { xs.len() }
+    pub fn flip(xs: &mut [u8]) { for x in xs.iter_mut() { *x ^= 255; } }
+    pub fn signed(xs: &[i8]) -> usize { xs.len() }
+    @export { total, owned, flip, signed }
+}
+@go g {
+    func Total(xs []byte) int { n := 0; for _, x := range xs { n += int(x) }; return n }
+    func Wide(xs []uint16) int { return len(xs) }
+    @export { Total, Wide }
+}
+@zig z {
+    pub fn size(xs: []const u8) usize { return xs.len; }
+    @export { size }
+}
+import { total as c_total, first, text, fill } from c
+import { total as cpp_total, len as cpp_len } from p
+import { total as rust_total, owned, flip, signed } from r
+import { Total, Wide } from g
+import { size } from z
+let b = b"\x01\0\xff"
+print(c_total(b, len(b)), first(b[2:3]), text(b), text(b"abc"), c_total("abc", 3))
+print(cpp_total(b), rust_total(b), rust_total(b""), rust_total([1, 2]), owned(b), Total(b), Total(b""))
+let xs = [1, 2, 3]
+fill(xs, 2)
+flip(xs)
+print(xs)
+show(() => fill(b, 3))
+show(() => cpp_len(b))
+show(() => rust_total("abc"))
+show(() => flip(b))
+show(() => signed(b))
+show(() => Wide(b))
+show(() => size(b))

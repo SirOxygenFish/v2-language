@@ -1605,7 +1605,7 @@ Plain data is **copied** when it crosses between languages:
 | `int`   | `int`               | `number` (from ±2⁵³ on: `BigInt`)  | integer                   | `int`, `long`, `int64_t`… | `i8`…`i64`, `u8`…`u64` |
 | `float` | `float`             | `number`                           | float                     | `float`, `double`         | `f32`, `f64`    |
 | `str`   | `str`               | `string`                           | string (UTF-8 only)       | `const char*` / `std::string` | `&str` / `String` |
-| `bytes` | `bytes`             | `Buffer`                           | `V2.bytes(s)`             | —                         | —               |
+| `bytes` | `bytes`             | `Buffer`                           | `V2.bytes(s)`             | arguments only: `const void*`, `const unsigned char*` | arguments only: `&[u8]`, `Vec<u8>` |
 | `list`  | `list` (tuples come back as lists) | `Array`             | table with keys 1..n (`{}` too) | a pointer, `double*` (11.2) | `&[T]`, `&mut [T]`, `Vec<T>` (11.2) |
 | `dict`  | `dict` (string keys) | plain object (keys that look like numbers come first, as JavaScript orders them) | table with string keys (`V2.dict()` for an empty one) | a struct (11.2); for other dicts pass `to_json(x)` as a `str` | a `#[repr(C)]` struct (11.2); for other dicts pass `to_json(x)` as a `str` |
 | `func`  | callable            | function                           | function                  | function pointer (11.2)   | `extern "C" fn` (11.2) |
@@ -1850,6 +1850,7 @@ V2 reads each exported function's signature from the source. Supported types:
 | bool      | `bool`                                                    | `bool`                    | `bool`                    | `bool`                    | `bool`   |
 | text in   | `const char*`, `std::string`, `std::string_view`          | `&str`, `String`          | `[]const u8`              | `string`                  | `str`    |
 | text out  | `const char*`, `char*`, `std::string`                     | `String`                  | `[]const u8`              | `string`                  | `str`    |
+| bytes in  | `const void*`, `const unsigned char*`, `const std::vector<unsigned char>&` | `&[u8]`, `Vec<u8>` | —    | `[]byte` (a copy)         | `bytes`  |
 | nothing   | `void`                                                    | `()` / no return type     | `void`                    | no result                 | `null`   |
 | lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`); `std::vector<T>` | `&[T]`, `&mut [T]`, `Vec<T>` | `[]const T`, `[]T`  | `[]T`                     | `list` |
 | dicts     | a struct, by value, by pointer or by C++ reference        | a `#[repr(C)]` struct `S`, `&S`, `&mut S` | an `extern struct` `S`, `*const S`, `*S` | a struct type `S`, `*S` | `dict` |
@@ -2161,6 +2162,8 @@ print(c.abs(-3))       // 3
   - `const char*` parameters take a V2 `str` (converted to a NUL-terminated copy for the duration of
     the call) or `null`; a returned `const char*` is copied into a `str`. A returned `char*` is a
     pointer, not text: declare the function `const char*` to get a `str` (V2 doesn't free it).
+  - `const void*`, `const unsigned char*` and `const char*` also take `bytes`, copied for the call in
+    the same way, and the first two a `str`: `c.write(1, data, len(data))`.
   - A pointer you get from one function and pass to another (`void*`, `FILE*`, `sqlite3*`) is a
     **native pointer**: V2 keeps it as it is. `null` is the NULL pointer. A pointer to a type V2
     knows does more ([12.2](#122-pointers-out-parameters-and-arrays)).
@@ -2208,7 +2211,9 @@ its items into a C array for the call, and C's values back into the list after i
 pointer is `const`. One item makes an out-parameter, several an array; a dict passed for a pointer
 to a struct is updated the same way, and so are lists and dicts passed for pointers inside them (a
 list of lists for `int**`). A struct or array held by value inside them (an item of a list for
-`point*`, a struct's field) becomes a new dict or list. The C copy lives only during the call: a
+`point*`, a struct's field) becomes a new dict or list. A number that C leaves alone stays as it was
+(an `int` given for a `double` is still an `int`). `{}` for a pointer to a struct is a struct of zeros
+for C to fill, and has all its fields after the call. The C copy lives only during the call: a
 pointer into it that C returns or keeps is no good afterwards.
 
 ```v2
@@ -2222,7 +2227,8 @@ print(c.strtol("42 apples", end, 10), end[0])    // 42  apples
 A pointer C gives you to a type V2 knows is a **typed pointer**: read and write a struct's fields
 with `p.field`, and items with `p[i]` (`p[0]` is what it points at). A struct can point at
 itself, so `n = n.next` walks a linked list. Reading a `char*` this way, through a field, an item
-or a callback's argument, gives a `str` (or `null`).
+or a callback's argument, gives a `str` (or `null`). `p[a:b]` on a `void*`, `char*` or
+`unsigned char*` gives `bytes`, both places counted from `p`: `p[0:n].decode()` is a text of `n` bytes.
 
 ```v2
 extern "c" as c {
