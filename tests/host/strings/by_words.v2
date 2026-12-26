@@ -1,0 +1,142 @@
+// Built programs go over texts eight bytes at a time (INTERNALS 23.3): every method here, at each length around that and with
+// what it looks for at each place, against the same worked out one character after the other.
+
+let wrong = 0
+func must(got, want, what) {
+    if got != want || len(got) != len(want) {
+        wrong += 1
+        if wrong < 9 { print("wrong:", what, got, want) }
+    }
+}
+let small = "abcdefghijklmnopqrstuvwxyz"
+let big = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+func cased(s, of, to) {
+    let out = ""
+    for c in s {
+        let i = of.index_of(c)
+        out += i < 0 ? c : to[i]
+    }
+    return out
+}
+func replaced(s, old, new) {
+    let out = ""
+    let i = 0
+    while i < len(s) {
+        if s[i:i + len(old)] == old {
+            out += new
+            i += len(old)
+        } else {
+            out += s[i]
+            i += 1
+        }
+    }
+    return out
+}
+func parts(xs) { return xs.filter(x => x != "") }
+
+// -- upper and lower: every ASCII character at every place, those beside the letters around it
+
+let all = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !\"#\$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7f"
+must(all.upper(), cased(all, small, big), "upper of all")
+must(all.lower(), cased(all, big, small), "lower of all")
+must(all[1:].upper(), cased(all[1:], small, big), "upper from 1")
+for n in 0..27 {
+    let line = "@[`{" * 7
+    must(line[:n].upper(), line[:n], "upper, nothing to change")
+    must(line[:n].lower(), line[:n], "lower, nothing to change")
+    for at in 0..n {
+        must((line[:at] + "q" + line[at + 1:n]).upper(), line[:at] + "Q" + line[at + 1:n], "upper at a place")
+        must((line[:at] + "Z" + line[at + 1:n]).lower(), line[:at] + "z" + line[at + 1:n], "lower at a place")
+    }
+}
+print("case:", wrong, "wrong", "Straße ÀÉ ǆ".upper(), "ÀÉ X".lower())
+
+// -- what is given back unchanged is a text of its own
+
+for n in [0, 1, 2, 7, 8, 9, 15, 16, 17, 40] {
+    let s = "-" * n
+    let grown = ""
+    for i in 0..n { grown += "-" }
+    for of in [s, grown] {
+        let made = [of.upper(), of.lower(), of.trim(), of.replace("x", "y"), of.replace("xy", "z")]
+        for i, x in made {
+            x += "!"
+            must(x, "-" * n + "!", "grown after")
+            must(made[i], "-" * n, "what gave it")
+        }
+    }
+    let same = grown.trim()
+    grown += "more"
+    must(same, s, "grown before")
+    must(grown, s + "more", "grown")
+}
+print("unchanged:", wrong, "wrong")
+
+// -- replace
+
+for n in 0..27 {
+    let line = "0123456789!áb¬-,x" * 2
+    let s = line[:n]
+    for c in ["0", "9", "!", ",", "x", "?", "b"] {
+        must(s.replace(c, "_"), replaced(s, c, "_"), "one for one")
+        must(s.replace(c, "é"), replaced(s, c, "é"), "one for two bytes")
+        must(s.replace(c, ""), replaced(s, c, ""), "one for none")
+        must(s.replace(c, "<>"), replaced(s, c, "<>"), "one for two")
+    }
+    for c in ["01", "89!", "á", "¬-", "x0", ",x0", "áb¬"] {
+        must(s.replace(c, "+"), replaced(s, c, "+"), "more for one")
+        must(s.replace(c, "abc"), replaced(s, c, "abc"), "more for three")
+        must(s.replace(c, ""), replaced(s, c, ""), "more for none")
+        must(s.replace(c, c + c), replaced(s, c, c + c), "more for twice as much")
+    }
+    for p in [["01", "é"], ["23", "yz"], ["89!", "€"], ["á", "ab"], ["áb¬", "12345"]] {
+        must(s.replace(p[0], p[1]), replaced(s, p[0], p[1]), "as many bytes")
+    }
+    must(("a" * n).replace("aa", "b"), "b" * div(n, 2) + "a" * (n % 2), "side by side")
+    must(("a" * n).replace("a", "bcd"), "bcd" * n, "all of it")
+    must(("\0" * n).replace("\0", "0"), "0" * n, "NUL")
+    must(("ab" * n).replace("\0", "0"), "ab" * n, "no NUL")
+}
+print("replace:", wrong, "wrong")
+
+// -- split, by a separator and by white space, and lines
+
+let spaces = [" ", "\t", "\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{a0}", "\u{1680}", "\u{2000}", "\u{200a}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}"]
+for n in 0..19 {
+    for at in 0..n + 1 {
+        let a = "a-é!"[at % 4] * at
+        let b = "b" * (n - at)
+        for c in spaces { must((a + c + b).split(), parts([a, b]), "white space") }
+        for c in ["\u{8}", "\u{e}", "\u{1f}", "\u{7f}", "\u{200b}", "\0", "x"] { must((a + c + b).split(), [a + c + b], "no white space") }
+        for c in [",", "\0", ", ", "é", "::"] {
+            must((a + c + b).split(c), a[:1] == c ? [""] * at + ["", b] : [a, b], "a separator")
+            must((a + b).split(c), a[:1] == c ? [""] * at + [b] : [a + b], "no separator")
+        }
+        for c in ["\n", "\r", "\r\n"] { must((a + c + b).lines(), b == "" ? [a] : [a, b], "a line break") }
+        for c in ["\t", "\u{b}", "\u{c}", "\u{e}", "\u{85}", "\u{2028}"] {
+            must((a + c + b).lines(), [a + c + b], "no line break")
+            must((c + a + "\n" + b + c + "\r").lines(), [c + a, b + c], "a line break after what is none")
+        }
+    }
+}
+print("a,-b,-,-c,".split(","), " a  \t b\u{3000}\u{3000}c ".split(), "a\r\rb\n\r\nc\r\n".lines(), "é,è".split(","))
+print("split:", wrong, "wrong")
+
+// -- how many characters a text has: made whole, of pieces, by a cut
+
+for c in ["é", "€", "😀"] {
+    for n in 0..36 {
+        for at in 0..n + 1 {
+            let s = "a" * at + c + "b" * (n - at)
+            if len(s) != n + 1 || len(s.encode().decode()) != n + 1 || len("${s}${c}") != n + 2 || len("${c}${n}-${s[:at]}") != at + len(str(n)) + 2 || len(s + s) != 2 * n + 2 { wrong += 1 }
+            if len([s, c].join("")) != n + 2 || len(s[at:]) != n + 1 - at || len(s[:at]) != at || s[at] != c || s[-1] != (at == n ? c : "b") { wrong += 1 }
+        }
+        if len(c * n) != n || len((c * n).trim()) != n || len(("a" + c * n).upper()) != n + 1 { wrong += 1 }
+    }
+}
+print("characters:", wrong, "wrong")
+for at in [0, 3, 7, 8, 9, 15, 16, 21] {
+    let bad = ("a" * at + "é").encode()[:-1]
+    try { (bad + b"bcdefghij").decode() } catch e { print(at, e.message) }
+    try { bad.decode() } catch e { print(at, e.message) }
+}

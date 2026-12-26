@@ -1,0 +1,22 @@
+case: 0 wrong STRASSE ÀÉ Ǆ àé x
+unchanged: 0 wrong
+replace: 0 wrong
+["a", "-b", "-", "-c", ""] ["a", "b", "c"] ["a", "", "b", "", "c"] ["é", "è"]
+split: 0 wrong
+characters: 0 wrong
+0 invalid UTF-8 at byte offset 0
+0 invalid UTF-8 at byte offset 0
+3 invalid UTF-8 at byte offset 3
+3 invalid UTF-8 at byte offset 3
+7 invalid UTF-8 at byte offset 7
+7 invalid UTF-8 at byte offset 7
+8 invalid UTF-8 at byte offset 8
+8 invalid UTF-8 at byte offset 8
+9 invalid UTF-8 at byte offset 9
+9 invalid UTF-8 at byte offset 9
+15 invalid UTF-8 at byte offset 15
+15 invalid UTF-8 at byte offset 15
+16 invalid UTF-8 at byte offset 16
+16 invalid UTF-8 at byte offset 16
+21 invalid UTF-8 at byte offset 21
+21 invalid UTF-8 at byte offset 21

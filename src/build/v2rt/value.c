@@ -278,16 +278,15 @@ void v2_let_go_plain(Obj *o) { let_go(o, 1); }
 
 int v2_freeing(void) { return freeing; }
 
-void v2_free(Obj *o) {
-    if (o->kind == T_STR) {
-        Str *s = (Str *)o;
-        if (s->cap) {
-            v2_held -= s->cap;
-            free(s->p);
-        }
-        v2_obj_free(o);
-        return;
+static __attribute__((noinline)) void str_free(Str *s) {
+    if (s->cap) {
+        v2_held -= s->cap;
+        free(s->p);
     }
+    v2_obj_free(&s->h);
+}
+
+static __attribute__((noinline)) void free_rest(Obj *o) {
     if (freeing) {
         *(Obj **)o = dead;
         dead = o;
@@ -300,6 +299,12 @@ void v2_free(Obj *o) {
         free_one(o);
     }
     freeing = 0;
+}
+
+void v2_free(Obj *o) {
+    if (o->kind != T_STR) free_rest(o);
+    else if (o->small && !((Str *)o)->cap) block_free(o, o->small);
+    else str_free((Str *)o);
 }
 
 static inline __attribute__((always_inline)) void *obj_new(size_t size, int kind) {
@@ -321,18 +326,6 @@ void *v2_obj_new(size_t size, int kind) { return obj_new(size, kind); }
 
 /* -- strings ----------------------------------------------------------------------------------- */
 
-static inline uint64_t word(const char *p) {
-    uint64_t w;
-    memcpy(&w, p, 8);
-    return w;
-}
-
-static inline uint64_t half(const char *p) {
-    uint32_t w;
-    memcpy(&w, p, 4);
-    return w;
-}
-
 static inline __attribute__((always_inline)) Str *str_alloc(size_t n) {
     Str *s = obj_new(sizeof(Str) + n + 1, T_STR);
     s->len = n;
@@ -347,7 +340,7 @@ Str *v2_str_alloc(size_t n) { return str_alloc(n); }
 
 Str *v2_str_new(const char *p, size_t n) {
     Str *s = str_alloc(n);
-    v2_bytes(s->p, p, n);
+    s->chars = v2_counted(v2_bytes((char *)(s + 1), p, n), n);
     return s;
 }
 
@@ -413,10 +406,12 @@ Str *v2_join(const Piece *g, int k) {
     for (int i = 0; i < k; i++) n += g[i].n;
     Str *s = str_alloc(n);
     char *to = s->p;
+    uint64_t bits = 0;
     for (int i = 0; i < k; i++) {
-        v2_bytes(to, g[i].p, g[i].n);
+        bits |= v2_bytes(to, g[i].p, g[i].n);
         to += g[i].n;
     }
+    s->chars = v2_counted(bits, n);
     return s;
 }
 
@@ -424,26 +419,27 @@ Str *v2_join(const Piece *g, int k) {
 static inline int short_ascii(const char *p, size_t n) {
     uint64_t a = 0, b = 0;
     if (n >= 8) {
-        a = word(p);
-        b = word(p + n - 8);
+        a = v2_word(p);
+        b = v2_word(p + n - 8);
     } else if (n >= 4) {
-        a = half(p) | half(p + n - 4);
+        a = v2_half(p) | v2_half(p + n - 4);
     } else if (n) {
         a = (unsigned char)(p[0] | p[n / 2] | p[n - 1]);
     }
-    return ((a | b) & 0x8080808080808080ull) == 0;
+    return ((a | b) & V2_HIGH) == 0;
 }
 
 static int64_t utf8_chars(const char *p, size_t n) {
     if (n <= 16 && short_ascii(p, n)) return (int64_t)n;
     size_t i = 0;
-    /* ASCII, eight bytes at a time; from the first that isn't, one by one. */
-    for (uint64_t w; i + 8 <= n; i += 8) {
-        memcpy(&w, p + i, 8);
-        if (w & 0x8080808080808080ull) break;
+    /* Eight bytes at a time, less those that go on with a character (10xxxxxx). */
+    while (i + 8 <= n && !(v2_word(p + i) & V2_HIGH)) i += 8;
+    int64_t c = (int64_t)n;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w = v2_word(p + i), on = (w & ~w << 1 & V2_HIGH) >> 7;
+        c -= (int64_t)(on * 0x0101010101010101u >> 56); /* (their sum) */
     }
-    int64_t c = (int64_t)i;
-    for (; i < n; i++) c += ((unsigned char)p[i] & 0xC0) != 0x80;
+    for (; i < n; i++) c -= ((unsigned char)p[i] & 0xC0) == 0x80;
     return c;
 }
 
@@ -541,8 +537,6 @@ size_t v2_str_byte(Str *s, int64_t ch) {
 }
 
 Str *v2_str_cstr(const char *p) { return v2_str_new(p, strlen(p)); }
-
-V v2_str(Str *s) { return v2_obj(T_STR, s); }
 
 int64_t v2_str_chars(Str *s) {
     if (s->chars < 0) s->chars = utf8_chars(s->p, s->len);
@@ -731,10 +725,10 @@ static inline uint64_t fold(uint64_t h, uint64_t x) {
 static inline __attribute__((always_inline)) uint64_t hash(const char *p, size_t n) {
     uint64_t h = secret;
     if (n >= 8) {
-        for (size_t at = 0; at < n - 8; at += 8) h = fold(h, word(p + at));
-        h = fold(h, word(p + n - 8));
+        for (size_t at = 0; at < n - 8; at += 8) h = fold(h, v2_word(p + at));
+        h = fold(h, v2_word(p + n - 8));
     } else if (n >= 4) {
-        h = fold(h, half(p) << 32 | half(p + n - 4));
+        h = fold(h, v2_half(p) << 32 | v2_half(p + n - 4));
     } else if (n) {
         h = fold(h, (uint64_t)(unsigned char)p[0] << 16 | (uint64_t)(unsigned char)p[n / 2] << 8 | (unsigned char)p[n - 1]);
     }

@@ -9,10 +9,8 @@
 int v2_call_one(V f, const V *x, int site, V *out);
 int v2_key_error(Str *key, Dict *d);
 
-/* Unicode White_Space at p (n bytes left): its length, or 0. */
-static size_t space_at(const char *p, size_t n) {
+static __attribute__((noinline)) size_t far_space(const char *p, size_t n) {
     unsigned char c = (unsigned char)p[0];
-    if (c == ' ' || (c >= 9 && c <= 13)) return 1;
     if (n >= 2 && c == 0xC2 && ((unsigned char)p[1] == 0x85 || (unsigned char)p[1] == 0xA0)) return 2;
     if (n >= 3 && c == 0xE1 && (unsigned char)p[1] == 0x9A && (unsigned char)p[2] == 0x80) return 3;
     if (n >= 3 && c == 0xE2 && (unsigned char)p[1] == 0x80) {
@@ -22,6 +20,13 @@ static size_t space_at(const char *p, size_t n) {
     if (n >= 3 && c == 0xE2 && (unsigned char)p[1] == 0x81 && (unsigned char)p[2] == 0x9F) return 3;
     if (n >= 3 && c == 0xE3 && (unsigned char)p[1] == 0x80 && (unsigned char)p[2] == 0x80) return 3;
     return 0;
+}
+
+/* Unicode White_Space at p (n bytes left): its length, or 0. */
+static inline size_t space_at(const char *p, size_t n) {
+    unsigned char c = (unsigned char)p[0];
+    if (c < 0x80) return c == ' ' || (c >= 9 && c <= 13);
+    return c == 0xC2 || (c >= 0xE1 && c <= 0xE3) ? far_space(p, n) : 0;
 }
 
 /* The length of a White_Space character ending at p + n, or 0. */
@@ -41,22 +46,127 @@ void v2_trim(const char **p, size_t *n) {
 #undef MAYBE
 }
 
-static V substr(const char *p, size_t n) { return v2_str(n == 1 ? v2_str_char(p, 1) : v2_str_new(p, n)); }
+static inline Str *part(const char *p, size_t n) { return n == 1 ? v2_str_char(p, 1) : v2_str_new(p, n); }
+
+static V substr(const char *p, size_t n) { return v2_str(part(p, n)); }
+
+/* The same as the last item of l, which is being made. */
+static inline void add_part(List *l, const char *p, size_t n) {
+    Str *s = part(p, n);
+    V *to = v2_room(l);
+    V2_LIT(*to, T_STR, s);
+}
+
+#define ONES 0x0101010101010101u
+
+/* Eight times the place (0 to 7) of the first byte of w that is the one `one` holds eight times, and some; 0 when none is. */
+static inline uint64_t first_in(uint64_t w, uint64_t one) {
+    uint64_t d = w ^ one;
+    d = (d - ONES) & ~d & V2_HIGH;
+    return d ? (uint64_t)__builtin_ctzll(d) : 0;
+}
 
 /* Where `what` (not empty) is in s from byte `from` on, or NULL. */
 static const char *next_hit(Str *s, size_t from, Str *what) {
     size_t left = s->len - from;
-    if (what->len == 1) {
-        /* Near ones without a call: fields are short. */
-        const char *p = s->p + from;
-        size_t near = left < 12 ? left : 12;
-        for (size_t i = 0; i < near; i++)
-            if (p[i] == what->p[0]) return p + i;
-        return left > near ? memchr(p + near, what->p[0], left - near) : NULL;
+    const char *p = s->p + from;
+    if (what->len > 1) return left >= what->len ? memmem(p, left, what->p, what->len) : NULL;
+    /* Near ones without a call, as fields are short; the last bytes of s with those before them. */
+    uint64_t one = ONES * (unsigned char)what->p[0], d;
+    for (int k = 0; k < 2 && left >= 8; k++, p += 8, left -= 8)
+        if ((d = first_in(v2_word(p), one))) return p + d / 8;
+    if (left >= 8) return memchr(p, what->p[0], left);
+    if (s->len < 8) {
+        for (; left; p++, left--)
+            if (*p == what->p[0]) return p;
+        return NULL;
     }
-    return left >= what->len ? memmem(s->p + from, left, what->p, what->len) : NULL;
+    d = left ? first_in(v2_word(p + left - 8) >> (64 - 8 * left), one) : 0;
+    return d && d / 8 < left ? p + d / 8 : NULL;
 }
 
+/* The byte of s, from i on, where the next White_Space is, or the next line break; its end where there is none. Eight bytes at
+ * a time: of them only those that aren't visible ASCII, or are below 14, are looked at (and now and then one more). */
+static size_t next_space(const Str *s, size_t i) {
+    for (; i + 8 <= s->len; i += 8) {
+        uint64_t w = v2_word(s->p + i);
+        for (uint64_t d = ((w - ONES * 33) | w) & V2_HIGH; d; d &= d - 1) {
+            size_t at = i + (size_t)__builtin_ctzll(d) / 8;
+            if (space_at(s->p + at, s->len - at)) return at;
+        }
+    }
+    while (i < s->len && !space_at(s->p + i, s->len - i)) i++;
+    return i;
+}
+
+static size_t next_break(const Str *s, size_t i) {
+    for (; i + 8 <= s->len; i += 8) {
+        uint64_t w = v2_word(s->p + i);
+        for (uint64_t d = (w - ONES * 14) & ~w & V2_HIGH; d; d &= d - 1) {
+            size_t at = i + (size_t)__builtin_ctzll(d) / 8;
+            if (s->p[at] == '\n' || s->p[at] == '\r') return at;
+        }
+    }
+    while (i < s->len && s->p[i] != '\n' && s->p[i] != '\r') i++;
+    return i;
+}
+
+/* s, of which nothing changes. (One with room to grow is copied: the room goes with it.) */
+static V itself(Str *s) {
+    if (s->cap > s->len + 1) return v2_str(v2_str_new(s->p, s->len));
+    s->h.rc++;
+    return v2_str(s);
+}
+
+/* The n bytes at p, eight at most, in a word, some of them twice; and back. */
+static inline uint64_t some(const char *p, size_t n) {
+    if (n == 8) return v2_word(p);
+    if (n >= 4) return v2_half(p) | v2_half(p + n - 4) << 32;
+    return n ? (uint64_t)((unsigned char)p[0] | (unsigned char)p[n / 2] << 8 | (unsigned char)p[n - 1] << 16) : 0;
+}
+
+static inline void put_some(char *to, uint64_t w, size_t n) {
+    if (n == 8) {
+        memcpy(to, &w, 8);
+    } else if (n >= 4) {
+        uint32_t x = (uint32_t)w, y = (uint32_t)(w >> 32);
+        memcpy(to, &x, 4);
+        memcpy(to + n - 4, &y, 4);
+    } else if (n) {
+        to[0] = (char)w, to[n / 2] = (char)(w >> 8), to[n - 1] = (char)(w >> 16);
+    }
+}
+
+/* s with `turn(word, a, b)` of its words, the last of which has bytes of the one before where they don't come out even.
+ * `turn` treats a byte the same wherever it is, and gives as many characters. */
+static inline __attribute__((always_inline)) V by_words(Str *s, uint64_t (*turn)(uint64_t, uint64_t, uint64_t), uint64_t a, uint64_t b) {
+    const char *p = s->p;
+    size_t n = s->len, step = n < 8 ? n : 8, last = n - step, i = 0;
+    for (uint64_t w; w = some(p + i, step), turn(w, a, b) == w; i = i + 8 < last ? i + 8 : last)
+        if (i == last) return itself(s);
+    Str *to = v2_str_alloc(n);
+    if (i) memcpy(to->p, p, i);
+    for (; i < last; i += 8) {
+        uint64_t x = turn(v2_word(p + i), a, b);
+        memcpy(to->p + i, &x, 8);
+    }
+    put_some(to->p + last, turn(some(p + last, step), a, b), step);
+    to->chars = s->chars;
+    return v2_str(to);
+}
+
+/* Eight ASCII characters, the letters from `first` ('a' or 'A') on in the other case. */
+static inline uint64_t other_case(uint64_t w, uint64_t first, uint64_t none) {
+    (void)none;
+    return w ^ (((w + ONES * (128 - first)) & ~(w + ONES * (102 - first)) & V2_HIGH) >> 2);
+}
+
+/* `from` and `turn` hold a byte eight times: where w has the first, the second is what makes it the new one. */
+static inline uint64_t swapped(uint64_t w, uint64_t from, uint64_t turn) {
+    uint64_t d = w ^ from;                                  /* 0 in each byte that is the old one */
+    d = ~(((d & ~V2_HIGH) + ~V2_HIGH) | d | ~V2_HIGH) >> 7; /* 1 there, 0 in the others */
+    return w ^ (((d << 8) - d) & turn);                     /* 255 there */
+}
 
 /* -- str ----------------------------------------------------------------------------------------- */
 
@@ -64,15 +174,8 @@ void v2_case(const char *s, size_t n, int upper, Buf *out);
 
 static int case_map(V *self, V *out, int upper) {
     Str *s = (Str *)self->o;
-    if (v2_str_chars(s) == (int64_t)s->len) {
-        Str *to = v2_str_alloc(s->len);
-        char first = upper ? 'a' : 'A';
-        for (size_t i = 0; i < s->len; i++) {
-            unsigned char c = (unsigned char)s->p[i];
-            to->p[i] = (char)(c ^ ((unsigned char)(c - first) < 26) << 5);
-        }
-        to->chars = s->chars;
-        v2_put(out, v2_str(to));
+    if (v2_chars(s) == (int64_t)s->len) {
+        v2_put(out, by_words(s, other_case, upper ? 'a' : 'A', 0));
         return 0;
     }
     Buf b = {0};
@@ -100,7 +203,7 @@ int v2m_str_trim(V *self, V *a, int site, V *out) {
     const char *p = s->p;
     size_t n = s->len;
     v2_trim(&p, &n);
-    v2_put(out, substr(p, n));
+    v2_put(out, n == s->len ? itself(s) : substr(p, n));
     return 0;
 }
 
@@ -118,8 +221,8 @@ int v2m_str_split(V *self, V *a, int site, V *out) {
             while (i < s->len && (k = space_at(s->p + i, s->len - i))) i += k;
             if (i >= s->len) break;
             size_t start = i;
-            while (i < s->len && !space_at(s->p + i, s->len - i)) i++;
-            v2_list_push(l, substr(s->p + start, i - start));
+            i = next_space(s, i);
+            add_part(l, s->p + start, i - start);
         }
         v2_put(out, v2_obj(T_LIST, l));
         return 0;
@@ -128,12 +231,20 @@ int v2m_str_split(V *self, V *a, int site, V *out) {
     for (;;) {
         const char *hit = next_hit(s, start, sep);
         if (!hit) break;
-        v2_list_push(l, substr(s->p + start, (size_t)(hit - (s->p + start))));
+        add_part(l, s->p + start, (size_t)(hit - (s->p + start)));
         start = (size_t)(hit - s->p) + sep->len;
     }
-    v2_list_push(l, substr(s->p + start, s->len - start));
+    add_part(l, s->p + start, s->len - start);
     v2_put(out, v2_obj(T_LIST, l));
     return 0;
+}
+
+/* The next line of s, which has one more: it->i is where it begins, it->n its index. */
+Str *v2_next_line(const Str *s, Iter *it) {
+    size_t i = it->i, end = next_break(s, i);
+    it->i = end + (end + 1 < s->len && s->p[end] == '\r' && s->p[end + 1] == '\n' ? 2 : 1);
+    it->n++;
+    return part(s->p + i, end - i);
 }
 
 int v2m_str_lines(V *self, V *a, int site, V *out) {
@@ -141,17 +252,11 @@ int v2m_str_lines(V *self, V *a, int site, V *out) {
     (void)site;
     Str *s = (Str *)self->o;
     List *l = v2_list_new(0);
-    size_t start = 0, i = 0;
-    while (i < s->len) {
-        if (s->p[i] == '\n' || s->p[i] == '\r') {
-            v2_list_push(l, substr(s->p + start, i - start));
-            i += s->p[i] == '\r' && i + 1 < s->len && s->p[i + 1] == '\n' ? 2 : 1;
-            start = i;
-        } else {
-            i++;
-        }
+    for (Iter it = {0}; it.i < s->len;) {
+        Str *line = v2_next_line(s, &it);
+        V *to = v2_room(l);
+        V2_LIT(*to, T_STR, line);
     }
-    if (start < s->len) v2_list_push(l, substr(s->p + start, s->len - start));
     v2_put(out, v2_obj(T_LIST, l));
     return 0;
 }
@@ -161,33 +266,29 @@ int v2m_str_replace(V *self, V *a, int site, V *out) {
     Str *s = (Str *)self->o, *old, *new;
     if (v2_arg_str(a[0], "str.replace", "old", &old) || v2_arg_str(a[1], "str.replace", "new", &new)) return 1;
     if (!old->len) return v2_fail("ValueError", "str.replace() argument 'old' must not be empty");
+    if (old->len == 1 && new->len == 1) {
+        v2_put(out, by_words(s, swapped, ONES * (unsigned char)old->p[0], ONES * (unsigned char)(old->p[0] ^ new->p[0])));
+        return 0;
+    }
     size_t start = 0;
-    const char *hit;
+    const char *hit = next_hit(s, 0, old);
+    if (!hit) {
+        v2_put(out, itself(s));
+        return 0;
+    }
     if (old->len == new->len) {
         Str *to = v2_str_new(s->p, s->len);
-        if (old->len == 1) {
-            const uint64_t ones = 0x0101010101010101, low = ones * 0x7f;
-            uint64_t from = ones * (unsigned char)old->p[0], turn = ones * (unsigned char)(old->p[0] ^ new->p[0]);
-            size_t i = 0;
-            for (; i + 8 <= to->len; i += 8) {
-                uint64_t x, d;
-                memcpy(&x, to->p + i, 8);
-                d = x ^ from;                             /* 0 in each byte that is the old one */
-                d = ~(((d & low) + low) | d | low) >> 7;  /* 1 there, 0 in the others */
-                x ^= ((d << 8) - d) & turn;               /* 255 there */
-                memcpy(to->p + i, &x, 8);
-            }
-            for (; i < to->len; i++)
-                if (to->p[i] == old->p[0]) to->p[i] = new->p[0];
-            v2_put(out, v2_str(to));
-            return 0;
+        for (; hit; hit = next_hit(s, start, old)) {
+            start = (size_t)(hit - s->p) + old->len;
+            v2_bytes(to->p + (hit - s->p), new->p, new->len);
         }
-        for (; (hit = next_hit(s, start, old)); start = (size_t)(hit - s->p) + old->len) memcpy(to->p + (hit - s->p), new->p, new->len);
+        if (v2_chars(new) != v2_chars(old)) to->chars = -1;
         v2_put(out, v2_str(to));
         return 0;
     }
     Buf b = {0};
-    while ((hit = next_hit(s, start, old))) {
+    v2_buf_room(&b, s->len + new->len);
+    for (; hit; hit = next_hit(s, start, old)) {
         v2_buf_add(&b, s->p + start, (size_t)(hit - (s->p + start)));
         v2_buf_add(&b, new->p, new->len);
         start = (size_t)(hit - s->p) + old->len;

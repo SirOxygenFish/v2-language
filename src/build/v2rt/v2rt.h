@@ -496,19 +496,39 @@ size_t v2_str_byte(Str *s, int64_t ch); /* the byte offset of character ch */
 Str *v2_str_cstr(const char *p);
 int64_t v2_str_chars(Str *s);
 static inline int64_t v2_chars(Str *s) { return s->chars >= 0 ? s->chars : v2_str_chars(s); }
-/* n bytes, most often few: a call of memcpy is most of what copying a short text costs. */
-static inline void v2_bytes(char *to, const char *from, size_t n) {
-#define V2_ENDS(T) ({ T x, y; memcpy(&x, from, sizeof x); memcpy(&y, from + n - sizeof y, sizeof y); memcpy(to, &x, sizeof x); memcpy(to + n - sizeof y, &y, sizeof y); })
-    if (n > 32) memcpy(to, from, n);
-    else if (n > 16) V2_ENDS(unsigned __int128);
-    else if (n >= 8) V2_ENDS(uint64_t);
-    else if (n >= 4) V2_ENDS(uint32_t);
-    else if (n) {
-        char a = from[0], b = from[n / 2], c = from[n - 1];
-        to[0] = a, to[n / 2] = b, to[n - 1] = c;
+static inline uint64_t v2_word(const char *p) {
+    uint64_t w;
+    memcpy(&w, p, 8);
+    return w;
+}
+static inline uint64_t v2_half(const char *p) {
+    uint32_t w;
+    memcpy(&w, p, 4);
+    return w;
+}
+/* n bytes, most often few: a call of memcpy is most of what copying a short text costs. The bits that any of them has, or
+ * all bits where they are more than 32: what v2_counted takes. */
+static inline uint64_t v2_bytes(char *to, const char *from, size_t n) {
+#define V2_ENDS(T) ({ T x, y; memcpy(&x, from, sizeof x); memcpy(&y, from + n - sizeof y, sizeof y); memcpy(to, &x, sizeof x); memcpy(to + n - sizeof y, &y, sizeof y); x | y; })
+    if (n > 32) {
+        memcpy(to, from, n);
+        return UINT64_MAX;
     }
+    if (n > 16) {
+        unsigned __int128 all = V2_ENDS(unsigned __int128);
+        return (uint64_t)(all | all >> 64);
+    }
+    if (n >= 8) return V2_ENDS(uint64_t);
+    if (n >= 4) return V2_ENDS(uint32_t);
+    if (!n) return 0;
+    unsigned char a = from[0], b = from[n / 2], c = from[n - 1];
+    to[0] = a, to[n / 2] = b, to[n - 1] = c;
+    return a | b | c;
 #undef V2_ENDS
 }
+#define V2_HIGH 0x8080808080808080u /* the bit of each byte that no ASCII character has */
+/* The `chars` of a text of n bytes that have these bits: all are ASCII, or they aren't counted yet. */
+static inline int64_t v2_counted(uint64_t bits, size_t n) { return bits & V2_HIGH ? -1 : (int64_t)n; }
 /* The texts of one ASCII character are the same objects everywhere, each made at the first of it. */
 typedef struct {
     Str s;
@@ -539,7 +559,7 @@ static inline void v2_str_add(V *x, Str *r) {
     s->len = end;
     if (s->h.small) s->h.at = 0; /* (its hash) */
 }
-V v2_str(Str *s);
+static inline V v2_str(Str *s) { return v2_obj(T_STR, s); }
 Bytes *v2_bytes_new(const uint8_t *p, size_t n);
 List *v2_list_from(const V *x, size_t n); /* a new one of these */
 List *v2_list_part(const List *l, size_t at, size_t n); /* n items of l, from at on; of its form */
@@ -1276,6 +1296,7 @@ int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const ch
 /* 1 while there is one: with two variables *a is the index (a dict's key) and *b the item (its value); with one, *b alone */
 int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b);
 Str *v2_next_char_far(const Str *s, Iter *it);
+Str *v2_next_line(const Str *s, Iter *it);
 /* The next character of s, which has one more: it->i is its byte, it->n its index. */
 static inline Str *v2_next_char(const Str *s, Iter *it) {
     unsigned char b = (unsigned char)s->p[it->i];
