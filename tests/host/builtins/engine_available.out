@@ -1,2 +1,6 @@
 false false false false
 TypeError: has_lang() argument 'name' must be a str, got int
+TypeError: has_lang() argument 'name' must be a str, got list
+TypeError: has_lang() argument 'name' must be a str, got list
+TypeError: has_lang() argument 'name' must be a str, got dict
+TypeError: has_lang() argument 'name' must be a str, got list

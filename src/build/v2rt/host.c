@@ -150,7 +150,7 @@ static void put_value(Buf *b, V v, Objs *open) {
         if (v.t == T_LIST) {
             List *l = (List *)v.o;
             put_list(b, l, l->len);
-            for (size_t i = 0; i < l->len; i++) put_value(b, l->items[i], open);
+            for (size_t i = 0; i < l->len; i++) put_value(b, v2_it(l, i), open);
         } else {
             Dict *d = (Dict *)v.o;
             put_u8(b, X_DICT);

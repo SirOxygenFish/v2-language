@@ -1,7 +1,10 @@
 // has_lang(name): false for an unknown tag (perl is no language unless declared), never an error (INTERNALS 7.3).
+// Anything but a str is: also a list of numbers, which a built program keeps as such (23.3).
 print(has_lang("perl"), has_lang("PY"), has_lang(""), has_lang("cobol"))
-try {
-    has_lang(1)
-} catch e {
-    print(e.type + ": " + e.message)
+for f in [() => has_lang(1), () => has_lang([4, 5]), () => has_lang([1.5]), () => has_lang({a: [true, false]}), () => [[4]].map(has_lang)] {
+    try {
+        f()
+    } catch e {
+        print(e.type + ": " + e.message)
+    }
 }
