@@ -1,0 +1,51 @@
+// requires: rust
+// DOCS 11.2: Rust's other spellings of text and lists. A `&str` result, with or without a lifetime,
+// is copied; `&String` and `&Vec<T>` take what `String` and `Vec<T>` do; a function's own lifetimes
+// are read past. What claims V2's text for the whole program is still refused, by `*` too.
+@rust text {
+    fn first_word(s: &str) -> &str { s.split(' ').next().unwrap_or("") }
+    fn longest<'a>(x: &'a str, y: &'a str) -> &'a str { if x.len() > y.len() { x } else { y } }
+    fn either<'a, 'b: 'a>(first: bool, x: &'a String, y: &'b str) -> &'a str { if first { x } else { y } }
+    fn parity(n: i32) -> &'static str { if n % 2 == 0 { "even" } else { "odd" } }
+    fn letters(s: &String) -> usize { s.chars().count() }
+    fn holed(s: &str) -> &str { if s.is_empty() { "a\0b" } else { s } }
+    @export { first_word, longest, either, parity, letters, holed }
+}
+@rust lists {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Pt { pub x: i32, pub y: i32 }
+    fn total(v: &Vec<i64>) -> i64 { v.iter().sum() }
+    fn xs<'a>(v: &'a Vec<Pt>, more: &'a [Pt], by: &'a Pt) -> Vec<i32> { v.iter().chain(more).map(|p| p.x + by.x).collect() }
+    fn bytes(v: &Vec<u8>) -> usize { v.len() }
+    fn keep(v: &'static Vec<i64>) -> i64 { v[0] }
+    fn forever<'a: 'static>(s: &'a str) -> &'a str { s }
+    fn push(v: &mut Vec<i64>) { v.push(1) }
+    @export { * }
+}
+import { first_word, longest, either, parity, letters, holed } from text
+import { total, xs, bytes } from lists
+print(first_word("hello world"), longest("ab", "abc"), either(true, "x", "y"), either(false, "x", "y"), parity(2), parity(3))
+print(letters("żółw"), letters(""), [first_word("")])
+let points = [{x: 1, y: 2}, {x: 3, y: 4}]
+print(total([1, 2, 3]), total([]), xs(points, points, {x: 10, y: 0}), points)
+func show(f) {
+    try {
+        print(f())
+    } catch e {
+        print(e.type + ": " + e.message)
+    }
+}
+show(() => holed(""))
+show(() => holed("whole"))
+show(() => letters(null))
+show(() => total(null))
+show(() => total([1, "2"]))
+try {
+    bytes([255, 256])
+} catch e {
+    print(e.type, "item 1: 256 does not fit" in e.message)
+}
+show(() => { import { keep } from lists })
+show(() => { import { forever } from lists })
+show(() => { import { push } from lists })

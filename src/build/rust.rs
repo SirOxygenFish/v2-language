@@ -386,15 +386,15 @@ fn item_type(toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>) -> Result<
 }
 
 /// A type's tokens as 15.3's table reads them: `Ok(None)` for one it doesn't have, `Err` with why
-/// one can't be taken (`type Span, which needs #[repr(C)]`). `result`: a reference or a callback
-/// is a parameter type only, nothing or `()` a result only.
+/// one can't be taken (`type Span, which needs #[repr(C)]`). `result`: a reference (but `&str`) or a
+/// callback is a parameter type only, nothing or `()` a result only.
 fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>, result: bool) -> Result<Option<Kind>, String> {
     let ty: Vec<usize> = ty.iter().copied().filter(|&x| toks[x].kind != K::Lifetime).collect();
     let kinds: Vec<K<'_>> = ty.iter().map(|&x| toks[x].kind).collect();
     Ok(Some(match kinds.as_slice() {
         [] | [K::Punct('('), K::Punct(')')] if result => Kind::Void,
-        [K::Ident("String")] => Kind::Text { mutable: false },
-        [K::Punct('&'), K::Ident("str")] if !result => Kind::Text { mutable: false },
+        [K::Ident("String")] | [K::Punct('&'), K::Ident("str")] => Kind::Text { mutable: false },
+        [K::Punct('&'), K::Ident("String")] if !result => Kind::Text { mutable: false },
         [K::Ident(w)] => match scalar(w) {
             Some(t) => Kind::Scalar(t),
             None => Kind::Struct(structs.layout(toks, w, 0)?),
@@ -402,6 +402,7 @@ fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>,
         [K::Punct('&'), K::Punct('['), .., K::Punct(']')] if !result => Kind::Slice { item: item_type(toks, &ty[2..ty.len() - 1], structs)?, mutable: false },
         [K::Punct('&'), K::Ident("mut"), K::Punct('['), .., K::Punct(']')] if !result => Kind::Slice { item: item_type(toks, &ty[3..ty.len() - 1], structs)?, mutable: true },
         [K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] => Kind::Slice { item: item_type(toks, &ty[2..ty.len() - 1], structs)?, mutable: false },
+        [K::Punct('&'), K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] if !result => Kind::Slice { item: item_type(toks, &ty[3..ty.len() - 1], structs)?, mutable: false },
         [K::Punct('&'), K::Ident(w)] if !result && scalar(w).is_none() => Kind::Ptr(structs.layout(toks, w, 0)?, false),
         [K::Punct('&'), K::Ident("mut"), K::Ident(w)] if !result && scalar(w).is_none() && *w != "str" => Kind::Ptr(structs.layout(toks, w, 0)?, true),
         _ if !result && kinds.windows(2).any(|w| w == [K::Ident("fn"), K::Punct('(')]) => {
@@ -463,9 +464,17 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
         }
         k += 1;
     }
-    let open = fn_at + 2;
+    let mut open = fn_at + 2;
+    let forever = |x: usize| toks[x].kind == K::Lifetime && &body[toks[x].lo..toks[x].hi] == "'static";
+    if matches!(item.get(open).map(|&x| toks[x].kind), Some(K::Punct('<'))) {
+        // `fn f<'a>(…)`: the types are read past its lifetimes, unless one has to be `'static`. `fn f<T>(…)`: generics.
+        let end = matching(toks, item, open, ("<", ">")).unwrap_or(item.len());
+        if !item[open + 1..end].iter().all(|&x| matches!(toks[x].kind, K::Lifetime | K::Punct(',' | ':' | '+')) && !forever(x)) {
+            return def(Err("its signature cannot be read".into()), None);
+        }
+        open = end + 1;
+    }
     if !matches!(item.get(open).map(|&x| toks[x].kind), Some(K::Punct('('))) {
-        // `fn f<T>(…)`: generics.
         return def(Err("its signature cannot be read".into()), None);
     }
     let close = matching(toks, item, open, ("(", ")")).unwrap_or(item.len());
@@ -497,7 +506,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
         // V2's string, or its copy of a list or a dict, lives only during the call, so a parameter
         // that claims it for longer (a `&'static str`, which the function could keep) can't be
         // given one (15.3).
-        if ty.iter().any(|&x| toks[x].kind == K::Lifetime && &body[toks[x].lo..toks[x].hi] != "'_") {
+        if ty.iter().any(|&x| forever(x)) {
             let kept = match kind {
                 Ok(Some(Kind::Text { .. })) => Some(("string", "&str".to_string())),
                 Ok(Some(Kind::Slice { .. })) => Some(("list", without_lifetimes(&spelling))),
@@ -656,7 +665,12 @@ fn shim(name: &str, sig: &Sig) -> String {
                     "        let __v2_p{n} = {} as *const ::std::os::raw::c_char;\n        let __v2_s{n} = match unsafe {{ ::std::ffi::CStr::from_ptr(__v2_p{n}) }}.to_str() {{ ::std::result::Result::Ok(__v2_x) => __v2_x, ::std::result::Result::Err(_) => return ::std::result::Result::Err((\"V2:ConvertError\", ::std::string::String::from(\"argument {n} is not valid UTF-8\"))) }};\n",
                     read("p")
                 ));
-                args.push(if &*p.spelling == "String" { format!("::std::borrow::ToOwned::to_owned(__v2_s{n})") } else { format!("__v2_s{n}") });
+                // A `&String` is one to a `String` that lives as long as V2's text.
+                let by_ref = p.spelling.starts_with('&');
+                if p.spelling.ends_with("String") {
+                    setup.push_str(&format!("        let __v2_s{n} = {}::std::borrow::ToOwned::to_owned(__v2_s{n});\n", if by_ref { "&" } else { "" }));
+                }
+                args.push(format!("__v2_s{n}"));
                 continue;
             }
             CType::Int { signed: true, .. } => setup.push_str(&format!("        let __v2_a{n} = {} as {};\n", read("i"), p.spelling)),
@@ -752,10 +766,13 @@ fn rich_arg(p: &Param, k: usize, n: usize) -> Option<String> {
     let slot = format!("unsafe {{ (*__v2_a.add({k})).p }}");
     let s = &*p.spelling;
     Some(if p.slice {
-        let item = if s.starts_with("Vec") { inside(s, '<', '>') } else { inside(s, '[', ']') };
+        // `Vec<T>` or `&Vec<T>`, else a slice.
+        let vec = s.contains('<');
+        let item = if vec { inside(s, '<', '>') } else { inside(s, '[', ']') };
         let head = format!("        let __v2_h{n} = {slot} as *const usize;\n");
-        let body = if s.starts_with("Vec") {
-            format!("let __v2_a{n}: ::std::vec::Vec<{item}> = unsafe {{ let __v2_d = *__v2_h{n} as *const {item}; (0..*__v2_h{n}.add(1)).map(|__v2_i| ::std::ptr::read(__v2_d.add(__v2_i))).collect() }};")
+        let body = if vec {
+            let by_ref = if s.starts_with('&') { format!(" let __v2_a{n} = &__v2_a{n};") } else { String::new() };
+            format!("let __v2_a{n}: ::std::vec::Vec<{item}> = unsafe {{ let __v2_d = *__v2_h{n} as *const {item}; (0..*__v2_h{n}.add(1)).map(|__v2_i| ::std::ptr::read(__v2_d.add(__v2_i))).collect() }};{by_ref}")
         } else if matches!(p.c, CTy::Ptr { konst: false, .. }) {
             format!("let __v2_a{n} = unsafe {{ ::std::slice::from_raw_parts_mut(*__v2_h{n} as *mut {item}, *__v2_h{n}.add(1)) }};")
         } else {
@@ -852,7 +869,18 @@ mod tests {
         assert_eq!((s.params[0].ty, s.params[0].non_null, s.ret), (CType::Str, true, CType::OwnedStr));
         assert_eq!(one("fn f(s: &mut str) {}").unsupported.as_deref(), Some("parameter 1 has unsupported type &mut str"));
         assert_eq!(one("fn f(s: &'static str) {}").unsupported.as_deref(), Some("parameter 1 has type &'static str, but V2's string lives only during the call: take &str"));
-        assert_eq!(one("fn f() -> &'static str { \"\" }").unsupported.as_deref(), Some("the result has unsupported type &'static str"));
+        // Lifetimes are read past, but for a parameter's `'static`; `&str` results are copied; `&String` and `&Vec<T>` are
+        // references to V2's copies.
+        for ok in ["fn f() -> &'static str { \"\" }", "fn f<'a, 'b: 'a>(x: &'a str, y: &'b String) -> &'a str { x }", "fn f<'a>(x: &'a Vec<i64>) -> i64 { x[0] }"] {
+            let d = one(ok);
+            assert!(d.head.is_ok() && d.unsupported.is_none(), "{ok}: {:?}", d.unsupported);
+        }
+        assert_eq!(one("fn f(s: &'static String) {}").unsupported.as_deref(), Some("parameter 1 has type &'static String, but V2's string lives only during the call: take &str"));
+        assert_eq!(one("fn f(v: &'static Vec<i64>) {}").unsupported.as_deref(), Some("parameter 1 has type &'static Vec<i64>, but V2's list lives only during the call: take &Vec<i64>"));
+        assert_eq!(one("fn f() -> &'static String { todo!() }").unsupported.as_deref(), Some("the result has unsupported type &'static String"));
+        assert_eq!(one("fn f(s: &mut String) {}").unsupported.as_deref(), Some("parameter 1 has unsupported type &mut String"));
+        assert!(one("fn f<'a: 'static>(x: &'a str) {}").head.is_err());
+        assert!(one("fn f<'a, T>(x: &'a T) {}").head.is_err());
         assert_eq!(one("fn f(v: Vec<i32>, n: i128) {}").unsupported.as_deref(), Some("parameter 2 has unsupported type i128"));
         assert!(one("fn f<T>(x: T) {}").head.is_err());
         assert!(one("unsafe fn f() {}").head.is_err());

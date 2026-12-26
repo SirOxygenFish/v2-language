@@ -1856,12 +1856,12 @@ V2 reads each exported function's signature from the source. Supported types:
 | integers  | `char`, `short`, `int`, `long`, `long long`, `unsigned …`, `int8_t`…`uint64_t`, `size_t` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize`, `c_int`, `c_long`, … | `int`, `int8`…`int64`, `uint`…`uint64`, `uintptr`, `byte`, `rune` | `int` |
 | floats    | `float`, `double`                                         | `f32`, `f64`              | `f32`, `f64`              | `float32`, `float64`      | `float` (an `int` argument is converted) |
 | bool      | `bool`                                                    | `bool`                    | `bool`                    | `bool`                    | `bool`   |
-| text in   | `const char*`, `std::string`, `std::string_view`          | `&str`, `String`          | `[]const u8`              | `string`                  | `str`    |
-| text out  | `const char*`, `char*`, `std::string`                     | `String`                  | `[]const u8`              | `string`                  | `str`    |
+| text in   | `const char*`, `std::string`, `std::string_view`          | `&str`, `String`, `&String` | `[]const u8`              | `string`                  | `str`    |
+| text out  | `const char*`, `char*`, `std::string`                     | `String`, `&str`          | `[]const u8`              | `string`                  | `str`    |
 | bytes in  | `const void*`, `const unsigned char*`, `const std::vector<unsigned char>&` (or `char`) | `&[u8]`, `Vec<u8>` | —    | `[]byte` (a copy)         | `bytes`  |
 | bytes out | `std::vector<unsigned char>` (or `char`)                  | `Vec<u8>`                 | —                         | `[]byte`                  | `bytes`  |
 | nothing   | `void`                                                    | `()` / no return type     | `void`                    | no result                 | `null`   |
-| lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`); `std::vector<T>` | `&[T]`, `&mut [T]`, `Vec<T>` | `[]const T`, `[]T`  | `[]T`                     | `list` |
+| lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`); `std::vector<T>` | `&[T]`, `&mut [T]`, `Vec<T>`, `&Vec<T>` | `[]const T`, `[]T`  | `[]T`                     | `list` |
 | dicts     | a struct, by value, by pointer or by C++ reference        | a `#[repr(C)]` struct `S`, `&S`, `&mut S` | an `extern struct` `S`, `*const S`, `*S` | a struct type `S`, `*S` | `dict` |
 | callbacks | a function pointer (`int (*f)(int)`), `std::function<int(int)>` | `extern "C" fn(i64) -> i64` | `*const fn (i64) callconv(.c) i64` | `func(int64) int64`   | function |
 | pointers  | any other pointer (`void*`, `FILE*`)                      | —                         | —                         | —                         | native pointer |
@@ -2007,8 +2007,9 @@ signature that calls it.
 **Who frees returned strings:** a returned `const char*` must point to memory that stays valid (a
 literal or a static buffer); V2 copies it. A returned `char*` must be a literal, a static buffer, or
 from `malloc`; V2 copies it, and frees one from `malloc`: return a text that a library keeps for
-itself (`strerror`'s) as `const char*`. A Rust `String`, a C++ `std::string` and Go's strings and
-slices are handled for you. A Zig slice (text or a list) is copied and never freed: return a literal,
+itself (`strerror`'s) as `const char*`. A Rust `String` or `&str`, a C++ `std::string` and Go's strings and
+slices are handled for you. A Zig slice (text or a list) is copied
+and never freed: return a literal,
 static data or memory you keep.
 
 **`null` and named arguments:** a `const char*` parameter accepts `null` (passed as `NULL`), and so

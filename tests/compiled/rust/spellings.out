@@ -1,0 +1,12 @@
+hello abc x y even odd
+4 0 [""]
+6 0 [11, 13, 11, 13] [{"x": 1, "y": 2}, {"x": 3, "y": 4}]
+ConvertError: the returned string has a NUL byte at index 1
+whole
+ConvertError: argument 1 ('s', &String) of 'letters': null is not a string
+ConvertError: argument 1 ('v', &Vec<i64>) of 'total': expected a list, got null
+ConvertError: argument 1 ('v', &Vec<i64>) of 'total': item 1: expected an int, got str
+ConvertError true
+ImportError: 'keep' was left out of @export { * } in block 'lists': parameter 1 has type &'static Vec<i64>, but V2's list lives only during the call: take &Vec<i64>
+ImportError: 'forever' was left out of @export { * } in block 'lists': its signature cannot be read
+ImportError: 'push' was left out of @export { * } in block 'lists': parameter 1 has unsupported type &mut Vec<i64>
