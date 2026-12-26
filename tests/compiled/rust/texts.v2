@@ -1,0 +1,89 @@
+// requires: rust
+// DOCS 11.2, INTERNALS 15.3, 15.4: lists of text, in as slices or Vecs of String or &str, never
+// copied back, and out as Vecs of either; empty lists and empty texts; what an item can't be; and
+// the memory of a result, which the block's own allocator gets back as it gave it.
+@rust t {
+    #![deny(warnings)]
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
+    struct Counted;
+    static LIVE: AtomicIsize = AtomicIsize::new(0);
+    unsafe impl GlobalAlloc for Counted {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 { LIVE.fetch_add(l.size() as isize, SeqCst); System.alloc(l) }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) { LIVE.fetch_sub(l.size() as isize, SeqCst); System.dealloc(p, l) }
+    }
+    #[global_allocator]
+    static COUNTED: Counted = Counted;
+    fn live() -> isize { LIVE.load(SeqCst) }
+
+    fn split(s: &str) -> Vec<String> { s.split(' ').map(|w| w.to_uppercase()).collect() }
+    fn words<'a>(s: &'a str) -> Vec<&'a str> { s.split(' ').collect() }
+    fn days() -> Vec<&'static str> { vec!["mon", "", "wtorek ż"] }
+    fn none() -> Vec<String> { Vec::new() }
+    fn lines(path: &str) -> std::io::Result<Vec<String>> {
+        Ok(std::fs::read_to_string(path)?.lines().map(String::from).collect())
+    }
+    fn cut() -> Vec<&'static str> { vec!["a", "b\0c"] }
+    fn join(xs: &[String], sep: &str) -> String { xs.join(sep) }
+    fn concat(xs: &[&str]) -> String { xs.concat() }
+    fn last(mut xs: Vec<String>) -> String { xs.pop().unwrap_or_else(|| "none".to_string()) }
+    fn first<'a>(xs: Vec<&'a str>) -> &'a str { xs[0] }
+    fn letters(xs: &Vec<String>) -> usize { xs.iter().map(|x| x.chars().count()).sum() }
+    fn squares(n: i64) -> Vec<i64> { (0..n).map(|x| x * x).collect() }
+    @export { * }
+}
+import { live, split, words, days, none, lines, cut, join, concat, last, first, letters, squares } from t
+print(split("a żółw"), words("one  two"), days(), none(), squares(4))
+let xs = ["a", "", "ż"]
+print(join(xs, "-"), concat(xs), last(xs), first(xs), letters(xs), xs)
+print(join([], "-") == "", concat([]) == "", last([]), letters([]))
+func said(f) {
+    try {
+        print(f())
+    } catch e {
+        print(e.type + ": " + e.message)
+    }
+}
+said(() => lines("/no/such/file"))
+said(cut)
+said(() => first([]))
+said(() => join(["a", null], ""))
+said(() => concat([5]))
+said(() => last(["a", "b\0c"]))
+said(() => letters(null))
+said(() => letters("abc"))
+extern "c" {
+    void* calloc(size_t n, size_t size);
+    void* memset(void* p, int c, size_t n);
+    void free(void* p);
+}
+let odd = calloc(3, 1)
+memset(odd, 255, 2)
+said(() => join(["a", odd], ""))
+free(odd)
+@rust no {
+    fn sort(xs: &mut [String]) { xs.sort(); }
+    fn keep(xs: &[&'static str]) -> usize { xs.len() }
+    fn each(f: extern "C" fn(&str)) { f("a") }
+    @export { * }
+}
+said(() => {
+    import { sort } from no
+})
+said(() => {
+    import { keep } from no
+})
+said(() => {
+    import { each } from no
+})
+let before = live()
+for i in 0..100 {
+    split("a b c")
+    squares(3)
+    join(split("d e"), "")
+}
+try {
+    cut()
+} catch {
+}
+print(live() - before)

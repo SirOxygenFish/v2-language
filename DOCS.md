@@ -1838,7 +1838,7 @@ print(shout("hi"))              // HI!
 
 You don't write `extern "C"`, `#[no_mangle]`, Zig's `export` or any other export boilerplate: V2
 generates a small C-compatible wrapper for each exported function. The wrapper also catches C++
-exceptions, Zig errors, and the errors and panics of Rust and Go, and turns them into a `ForeignError`
+exceptions, Zig errors and Rust's and Go's errors and panics and turns them into a `ForeignError`
 instead of crashing your program.
 
 **Files next to the script.** The `.v2` file's folder is an include directory for C and C++, so
@@ -1923,9 +1923,11 @@ print(points)                               // [{"x": 11.0, "y": 1.0}, {"x": 12.
   doesn't follow) is a native pointer where the function takes or gives a pointer to it; a function
   that needs its value can't be exported, nor one with a pointer to a type of C's own that a macro
   redefines (`#define float double`). Rust takes structs marked `#[repr(C)]` (not `packed` or
-  `align`), whose fields are numbers, `bool`, arrays `[T; N]` or such structs. Zig takes
-  `extern struct`s whose fields are numbers, `bool`, arrays `[N]T` or such structs; Go, the block's
-  struct types whose fields are numbers, `bool`, arrays `[N]T` or such structs (no embedded fields).
+  `align`), whose fields are numbers, `bool`, arrays `[T; N]` or such structs; the items of a Rust
+  list are numbers, `bool`, such structs or text (`&[&str]`, `&[String]`, `Vec<String>`, but not
+  `&mut [String]`). Zig takes `extern struct`s whose fields are numbers, `bool`, arrays `[N]T` or
+  such structs; Go, the block's struct types whose fields are numbers, `bool`, arrays `[N]T` or such
+  structs (no embedded fields).
 - A C++ `T&` takes what a `T*` takes, but `null`; `const T&` of a number takes the number. The items
   of a `std::vector` are numbers, `bool`, pointers, structs or `std::string`s; one taken as
   `std::vector<T>&` must keep its length, and one of strings is taken as `const` or by value. A C++
@@ -2002,7 +2004,7 @@ try {
 }
 ```
 
-For anything else (a map, or outside C and C++ a list of strings), pass JSON text as a string and
+For anything else (a map, or in Zig and Go a list of strings), pass JSON text as a string and
 parse it on the other side, or export a function with a simpler signature. For a method, a generic
 function, a function in a module, or a signature that V2 can't read (heavy macros, templates,
 overloads), export a small wrapper function with a plain signature that calls it.
@@ -2140,9 +2142,9 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
 - Unions, the other types of C++'s library (`std::map`, `std::optional`, `std::pair`), a callback
   that takes a C++ reference or `std::string`, Rust `Option` (as a result too: return a `Result`, as
   `.ok_or("not found")` makes, or a value that means none), Zig optionals, Go maps, interfaces and
-  channels, tuples, generic types (Zig's `anytype` and `comptime` parameters) and, in Rust, Zig and
-  Go, enums and strings inside lists or structs (C and C++ take `const char*` there) are not
-  supported as parameters; use JSON text.
+  channels, tuples, generic types (Zig's `anytype` and `comptime` parameters), in Rust, Zig and Go
+  enums and strings inside structs (C and C++ take `const char*` there), and in Zig and Go strings
+  inside lists are not supported as parameters; use JSON text.
 
 ---
 

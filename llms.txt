@@ -446,13 +446,12 @@ print(answer)                                // 42
   Overloads, templates and member functions need a plain wrapper function to be exported.
 - Rust exports take `i8`…`u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `&str`, `String` and
   `&String` (not `null`), and return those (not `&String`) or `()`; also lists as `&[T]`, `&Vec<T>`,
-  `&mut [T]` (copied back) and `Vec<T>` (a result too), dicts as `#[repr(C)]` structs, `&S`,
-  `&mut S`, and callbacks as `extern "C" fn(i64) -> i64`. A result may be a `Result` of them (not an
-  `Option`): an `Err` is a `ForeignError` (`lang` `"rust"`, `foreign_type` its type as `"String"` or
-  `"io::Error"`, message its text), and so is a panic (`"panic"`, at its line); the library keeps
-  working.
-  `// crate: rand = "0.8"` lines (as in Cargo.toml; `{ path = "./mylib" }` too) build the block with
-  cargo. A Rust program block may define helper functions without `main`.
+  `&mut [T]` (copied back; not of text) and `Vec<T>` (a result too), dicts as `#[repr(C)]` structs,
+  `&S`, `&mut S`, and callbacks as `extern "C" fn(i64) -> i64`. A result may be a `Result` of them
+  (not an `Option`): an `Err` is a `ForeignError` (`lang` `"rust"`, `foreign_type` its type, as
+  `"String"` or `"io::Error"`, message its text), and so is a panic (`"panic"`, at its line); the
+  library keeps working. `// crate: rand = "0.8"` lines (as in Cargo.toml; `{ path = "./mylib" }`
+  too) build the block with cargo. A Rust program block may define helper functions without `main`.
 - Zig exports (`zig build-lib`, `-O ReleaseSafe`, linking libc) take `i8`…`u64`, `isize`, `usize`,
   `c_int`…, `f32`, `f64`, `bool`, `[]const u8` (text, not `null`), lists as `[]const T` and `[]T`
   (copied back), dicts as `extern struct`s, `*const S`, `*S`, callbacks as `*const fn (i64)
@@ -482,9 +481,9 @@ print(answer)                                // 42
   NULL), `char*` out (from `malloc`, and V2 frees it, or a literal or static buffer), `void`; and
   `extern`'s: structs as dicts, pointers to numbers or structs as lists or dicts (copied back unless
   `const`), function pointers as callbacks, other pointers as native pointers, using the block's own
-  typedefs and structs. In C and C++ `const char* const*` takes a list of strings. Anything else (a
-  union, a map): pass JSON text. `@export { * }` takes every function it can and an import of one it
-  left out says why.
+  typedefs and structs. In C and C++ `const char* const*` takes a list of strings (Zig and Go have
+  no such type). Anything else (a union, a map): pass JSON text. `@export { * }` takes every function
+  it can and an import of one it left out says why.
 - `static` variables keep their values between calls. Compile errors are a `BuildError` at the `.v2`
   line (`e.data.diagnostics`); a program's non-zero exit is `ExitError`.
 - `[lang.c] flags` add compiler flags (`./` paths are relative to the `v2.toml`); in `[lang.rust]`

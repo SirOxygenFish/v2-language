@@ -386,6 +386,19 @@ fn item_type(toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>) -> Result<
     }
 }
 
+/// A list's item, where it isn't copied back: as `item_type`, or text (V2's C strings, 15.4).
+fn listed(toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>) -> Result<CTy, String> {
+    match ty.iter().map(|&x| toks[x].kind).collect::<Vec<_>>().as_slice() {
+        [K::Ident("String")] | [K::Punct('&'), K::Ident("str")] => Ok(CTy::from_ctype(CType::Str)),
+        _ => item_type(toks, ty, structs),
+    }
+}
+
+/// Whether a list's items are text.
+fn of_texts(list: &CTy) -> bool {
+    matches!(list, CTy::Ptr { to, .. } if to.is_text_pointer())
+}
+
 /// A type's tokens as 15.3's table reads them: `Ok(None)` for one it doesn't have, `Err` with why
 /// one can't be taken (`type Span: put #[repr(C)] above it`). `result`: a reference (but `&str`) or a
 /// callback is a parameter type only, nothing or `()` a result only.
@@ -400,10 +413,10 @@ fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>,
             Some(t) => Kind::Scalar(t),
             None => Kind::Struct(structs.layout(toks, w, 0)?),
         },
-        [K::Punct('&'), K::Punct('['), .., K::Punct(']')] if !result => Kind::Slice { item: item_type(toks, &ty[2..ty.len() - 1], structs)?, mutable: false },
+        [K::Punct('&'), K::Punct('['), .., K::Punct(']')] if !result => Kind::Slice { item: listed(toks, &ty[2..ty.len() - 1], structs)?, mutable: false },
         [K::Punct('&'), K::Ident("mut"), K::Punct('['), .., K::Punct(']')] if !result => Kind::Slice { item: item_type(toks, &ty[3..ty.len() - 1], structs)?, mutable: true },
-        [K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] => Kind::Slice { item: item_type(toks, &ty[2..ty.len() - 1], structs)?, mutable: false },
-        [K::Punct('&'), K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] if !result => Kind::Slice { item: item_type(toks, &ty[3..ty.len() - 1], structs)?, mutable: false },
+        [K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] => Kind::Slice { item: listed(toks, &ty[2..ty.len() - 1], structs)?, mutable: false },
+        [K::Punct('&'), K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] if !result => Kind::Slice { item: listed(toks, &ty[3..ty.len() - 1], structs)?, mutable: false },
         // (V2's result slot has no null for a number, 15.4.)
         [K::Ident("Option"), K::Punct('<'), ..] if result => {
             return Err(format!("type {}: return a Result (.ok_or(\"not found\") makes one), or a value that means none", text(body, toks, &ty)));
@@ -602,6 +615,35 @@ mod v2 {
     ::std::thread_local! {
         pub static IN_SHIM: ::std::cell::Cell<bool> = ::std::cell::Cell::new(false);
         pub static PANIC_LINE: ::std::cell::Cell<u32> = ::std::cell::Cell::new(0);
+        static TEXTS: ::std::cell::RefCell<::std::vec::Vec<::std::ffi::CString>> = ::std::cell::RefCell::new(::std::vec::Vec::new());
+    }
+    /// The texts of a list from V2, as its two words `{data, length}`; `which` names the argument.
+    pub fn texts<'a, T: ::std::convert::From<&'a str>>(list: *const ::std::ffi::c_void, which: &str) -> ::std::result::Result<::std::vec::Vec<T>, (&'static str, ::std::string::String)> {
+        let list = list as *const usize;
+        let (data, length) = unsafe { (*list as *const *const ::std::os::raw::c_char, *list.add(1)) };
+        let text = |i: usize| {
+            let p = unsafe { *data.add(i) };
+            let why = if p.is_null() {
+                "null is not a string"
+            } else if let ::std::result::Result::Ok(s) = unsafe { ::std::ffi::CStr::from_ptr(p) }.to_str() {
+                return ::std::result::Result::Ok(T::from(s));
+            } else {
+                "it is not valid UTF-8"
+            };
+            ::std::result::Result::Err(("V2:ConvertError", ::std::format!("{}: item {}: {}", which, i, why)))
+        };
+        (0..length).map(text).collect()
+    }
+    /// A list of texts for V2, as C strings; they live until V2 has read them (`free_texts`).
+    pub fn give_texts<T: ::std::convert::AsRef<str>>(list: ::std::vec::Vec<T>) -> ::std::result::Result<::std::vec::Vec<*const ::std::os::raw::c_char>, (&'static str, ::std::string::String)> {
+        let texts: ::std::result::Result<::std::vec::Vec<_>, _> = list.iter().map(|s| ::std::ffi::CString::new(s.as_ref())).collect();
+        let texts = texts.map_err(|_| ("V2:ConvertError", ::std::string::String::from("a returned string has a NUL byte")))?;
+        let given = texts.iter().map(|s| s.as_ptr()).collect();
+        TEXTS.with(|t| t.replace(texts));
+        ::std::result::Result::Ok(given)
+    }
+    pub fn free_texts() {
+        TEXTS.with(|t| t.replace(::std::vec::Vec::new()));
     }
     pub fn call(name: &str, args_json: &str) -> ::std::result::Result<::std::string::String, ::std::string::String> {
         let api = API.load(::std::sync::atomic::Ordering::SeqCst);
@@ -712,7 +754,7 @@ fn shim(name: &str, sig: &Sig) -> String {
         let n = k + 1;
         let read = |field: &str| format!("unsafe {{ (*__v2_a.add({k})).{field} }}");
         // 15.4's rich parameters, spelled from the type as written.
-        if let Some(setup_line) = rich_arg(p, k, n) {
+        if let Some(setup_line) = rich_arg(p, k, n, &crate::ffi::call::which_arg(sig, k)) {
             setup.push_str(&setup_line);
             args.push(format!("__v2_a{n}"));
             continue;
@@ -749,6 +791,9 @@ fn shim(name: &str, sig: &Sig) -> String {
             "        let __v2_k: {value} = match {call} {{\n            ::std::result::Result::Ok(__v2_k) => __v2_k,\n            ::std::result::Result::Err(__v2_e) => {{\n                use crate::v2::*;\n                set_err(__v2_err, {error}, 0, &(&Shown(&__v2_e)).__v2_text());\n                return ::std::result::Result::Ok(());\n            }}\n        }};\n"
         ));
         (call, ret_type) = ("__v2_k".to_string(), value);
+    }
+    if of_texts(&sig.ret_c) {
+        (call, ret_type) = (format!("v2::give_texts({call})?"), "Vec<*const ::std::os::raw::c_char>");
     }
     let store = |field: &str, cast: &str| format!("        let __v2_v = {call};\n        unsafe {{ (*__v2_ret).{field} = __v2_v{cast}; }}\n        ::std::result::Result::Ok(())\n");
     let value = match sig.ret {
@@ -828,11 +873,15 @@ fn inside(spelling: &str, open: char, close: char) -> &str {
 
 /// A rich parameter's line in the shim (15.4), or `None` for one of 15.3's table: a slice from
 /// V2's two words `{data, len}`, a struct read from V2's copy, a reference to it, a callback's
-/// pointer transmuted.
-fn rich_arg(p: &Param, k: usize, n: usize) -> Option<String> {
+/// pointer transmuted. `which` names the argument in an error of the shim's own.
+fn rich_arg(p: &Param, k: usize, n: usize, which: &str) -> Option<String> {
     let slot = format!("(*__v2_a.add({k})).p");
     let s = &*p.spelling;
-    Some(if p.slice {
+    Some(if p.slice && of_texts(&p.c) {
+        let item = if s.contains("String") { "::std::string::String" } else { "&str" };
+        let by_ref = if s.starts_with('&') { "&" } else { "" };
+        format!("        let __v2_a{n}: ::std::vec::Vec<{item}> = v2::texts(unsafe {{ {slot} }}, {which:?})?;\n        let __v2_a{n} = {by_ref}__v2_a{n};\n")
+    } else if p.slice {
         // `Vec<T>` or `&Vec<T>`, else a slice.
         let vec = s.contains('<');
         let item = if vec { inside(s, '<', '>') } else { inside(s, '[', ']') };
@@ -866,6 +915,7 @@ fn rich_arg(p: &Param, k: usize, n: usize) -> Option<String> {
 /// `__v2_free_bytes` (15.4): a `Vec` result's memory, given back once V2 has read it.
 const FREE_BYTES: &str = r#"#[no_mangle]
 pub extern "C" fn __v2_free_bytes(__v2_p: *mut u8, __v2_size: usize, __v2_align: usize) {
+    v2::free_texts();
     if __v2_size != 0 {
         unsafe { ::std::alloc::dealloc(__v2_p, ::std::alloc::Layout::from_size_align_unchecked(__v2_size, __v2_align)); }
     }
@@ -998,7 +1048,7 @@ mod tests {
             assert_eq!((d.unsupported, s.ret, &*s.ret_spelling), (None, ty, read), "{ret}");
         }
         for (ret, why) in [
-            ("Result<Vec<String>, String>", "the result has unsupported type Vec<String>"),
+            ("Result<Vec<char>, String>", "the result has unsupported type Vec<char>"),
             ("MyResult<i64>", "the result has unsupported type MyResult<i64>"),
             ("fn() -> Result<i64, String>", "the result has unsupported type fn() -> Result<i64, String>"),
             ("Option<i64>", "the result has type Option<i64>: return a Result (.ok_or(\"not found\") makes one), or a value that means none"),
@@ -1016,7 +1066,7 @@ mod tests {
     #[test]
     fn rich_types() {
         // 15.3: slices, Vec, #[repr(C)] structs (in any order), references to them, callbacks.
-        let body = "fn f(a: &[f64], b: &mut [Pt], c: Vec<u8>, d: Pt, e: &Pt, g: &mut Pt, h: extern \"C\" fn(i64, Pt) -> i64) -> Vec<Pt> { todo!() }\n#[derive(Clone, Copy)]\n#[repr(C)]\npub struct Pt { pub x: i32, inner: [u8; 3], w: Wide }\n#[repr(C)] struct Wide { v: f64 }\nstruct Plain { x: i32 }\nfn g(p: Plain) {}\nfn h(x: &[String]) {}\nfn k(f: fn(i64) -> i64) {}\nfn m(f: extern \"C\" fn(&str)) {}\nfn n() -> &'static [u8] { &[] }\n";
+        let body = "fn f(a: &[f64], b: &mut [Pt], c: Vec<u8>, d: Pt, e: &Pt, g: &mut Pt, h: extern \"C\" fn(i64, Pt) -> i64) -> Vec<Pt> { todo!() }\n#[derive(Clone, Copy)]\n#[repr(C)]\npub struct Pt { pub x: i32, inner: [u8; 3], w: Wide }\n#[repr(C)] struct Wide { v: f64 }\nstruct Plain { x: i32 }\nfn g(p: Plain) {}\nfn h(x: &mut [String]) {}\nfn k(f: fn(i64) -> i64) {}\nfn m(f: extern \"C\" fn(&str)) {}\nfn n() -> &'static [u8] { &[] }\n";
         let defs = definitions(body);
         let f = defs[0].head.as_ref().unwrap();
         assert!(defs[0].unsupported.is_none(), "{:?}", defs[0].unsupported);
@@ -1032,7 +1082,7 @@ mod tests {
         assert!(f.ret_slice && matches!(&f.ret_c, CTy::Ptr { to, .. } if matches!(**to, CTy::Struct(_))));
         let why = |name: &str| defs.iter().find(|d| d.name == name).unwrap().unsupported.clone().unwrap();
         assert_eq!(why("g"), "parameter 1 has type Plain: put #[repr(C)] above it");
-        assert_eq!(why("h"), "parameter 1 has unsupported type &[String]");
+        assert_eq!(why("h"), "parameter 1 has unsupported type &mut [String]");
         assert_eq!(why("k"), "parameter 1: a callback must be an extern \"C\" fn");
         assert!(why("m").starts_with("parameter 1: a callback's parameter type &str"), "{}", why("m"));
         assert_eq!(why("n"), "the result has unsupported type &'static [u8]");
