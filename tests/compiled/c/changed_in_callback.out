@@ -1,19 +1,19 @@
 push [2, 5]
 pop [2, 1]
-insert [2, 1, 2, 2]
-store [2, 1, 2]
+insert [2, 0, 1, 2]
+store [2, 5, 2]
 throw no [2, 5]
 const [0, 5, 2, 5]
-pair {"a": 2, "b": 2, "c": 5}
+pair {"a": 2, "b": 5, "c": 5}
 const pair {"a": 1, "b": 5}
 by value {"a": 1, "b": 5}
 const inside {"in": {"a": 1, "b": 5}, "n": 2} {"a": 1, "b": 5}
-inside {"in": {"a": 2, "b": 2}, "n": 2} {"a": 2, "b": 2}
+inside {"in": {"a": 2, "b": 5}, "n": 2} {"a": 2, "b": 5}
 replaced {"in": {"a": 3, "b": 9}, "n": 2} {"a": 3, "b": 9}
 nested [2, 3, 4] [10]
 argument 1 ('xs', uint64_t*) of 'over': after the call, item 1: 18446744073709551615 does not fit in a V2 int [100, 2, 33]
 argument 1 ('w', struct wide*) of 'over_dict': after the call, field 'big': 18446744073709551615 does not fit in a V2 int {"n": 77, "big": 2}
-taken out {"a": 2, "b": 2}
+taken out {"a": 2}
 ring 70 50
 ConvertError argument 1 ('n', const struct node*) of 'count': field 'next': field 'next': cannot send a dict that contains itself
 256
@@ -21,3 +21,7 @@ ConvertError argument 1 ('n', const struct node*) of 'count': value nested deepe
 argument 1 ('b', struct box*) of 'in_dict': after the call, field 'big': 18446744073709551615 does not fit in a V2 int {"xs": [9, 2], "big": 0}
 argument 1 ('b', uint64_t**) of 'in_list': after the call, item 1: item 1: 18446744073709551615 does not fit in a V2 int [[7, 2], [8, 4], [5, 6]]
 {"7": "ConvertError"}
+[7, 3, 9]
+[2, 4, 6]
+{"a": 5, "b": 6.5}
+[3, 4]

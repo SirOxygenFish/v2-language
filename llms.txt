@@ -513,7 +513,7 @@ c.free(p)
   `const unsigned char*` take `bytes` or a `str`. Positional arguments only.
 - Structs: declare them in the body (`struct div_t { int quot; int rem; };`, `typedef` too); by
   value they are dicts with exactly their fields. A pointer to a known type takes a list (or a dict
-  for a struct): copied in, and C's values copied back after the call unless `const`, so
+  for a struct): copied in, and what C changed copied back after the call unless `const`, so
   `let db = [null]; sq.sqlite3_open(path, db)` leaves the pointer in `db[0]` (a list of lists
   for `int**` too), and `{}` is a struct of zeros for C to fill. A pointer C returns to a known type
   reads and writes as `p.field` and `p[i]` (a struct may point at itself); a `char*` read so is a

@@ -17,7 +17,7 @@ use std::rc::{Rc, Weak};
 
 use indexmap::IndexMap;
 
-use crate::ffi::mem::WRITTEN;
+use crate::ffi::mem::{Given, WRITTEN};
 use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::parallel::Reader;
@@ -348,6 +348,8 @@ const X_WROTE: u8 = 14;
 /// sent: its id there, then the items or fields that C's values gave it, which the compiled code
 /// copies into that one (12.2); a null when they gave none (a `const` pointer, a call that failed).
 const X_SAME: u8 = 15;
+/// Among the items after an `X_SAME`: one that C left alone.
+const X_KEPT: u8 = 16;
 
 const HOST_FUNC: u8 = 1;
 const HOST_CALLABLE: u8 = 2;
@@ -360,7 +362,7 @@ const HOST_NATIVE: u8 = 4;
 #[derive(Default)]
 struct Same {
     sent: HashMap<usize, (u64, Value)>,
-    written: IndexMap<usize, Value>,
+    written: IndexMap<usize, Given>,
 }
 
 struct Enc<'a> {
@@ -397,8 +399,21 @@ impl Enc<'_> {
         if let Some(id) = id {
             self.b.push(X_SAME);
             self.u64(id);
-            let given = self.same.written.swap_remove(&addr).unwrap_or(Value::Null);
-            self.value(&given);
+            match self.same.written.swap_remove(&addr) {
+                Some(Given::Items(items)) => {
+                    self.b.push(X_LIST);
+                    self.u64(0); // (nothing refers to it)
+                    self.u64(items.len() as u64);
+                    for v in &items {
+                        match v {
+                            Some(v) => self.value(v),
+                            None => self.b.push(X_KEPT),
+                        }
+                    }
+                }
+                Some(Given::Fields(fields)) => self.value(&Value::dict(fields)),
+                None => self.b.push(X_NULL),
+            }
         }
         id.is_some()
     }

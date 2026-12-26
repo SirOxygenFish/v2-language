@@ -2207,7 +2207,7 @@ print(c.div(17, 5))               // {"quot": 3, "rem": 2}
 ### 12.2 Pointers: out-parameters and arrays
 
 For a pointer to a type V2 knows (a number, a pointer, a struct), you can pass a **list**: V2 copies
-its items into a C array for the call, and C's values back into the list after it, unless the
+its items into a C array for the call, and what C changed back into the list after it, unless the
 pointer is `const`. One item makes an out-parameter, several an array; a dict passed for a pointer
 to a struct is updated the same way, and so are lists and dicts passed for pointers inside them (a
 list of lists for `int**`). A struct or array held by value inside them (an item of a list for

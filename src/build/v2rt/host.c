@@ -19,7 +19,7 @@ static const V2Host *host;
 
 /* -- values as bytes ---------------------------------------------------------------------------- */
 
-enum { X_NULL, X_FALSE, X_TRUE, X_INT, X_FLOAT, X_STR, X_BYTES, X_LIST, X_DICT, X_ERROR, X_FN, X_HOST, X_REF, X_PLACED, X_WROTE, X_SAME };
+enum { X_NULL, X_FALSE, X_TRUE, X_INT, X_FLOAT, X_STR, X_BYTES, X_LIST, X_DICT, X_ERROR, X_FN, X_HOST, X_REF, X_PLACED, X_WROTE, X_SAME, X_KEPT };
 
 /* The deepest a value crosses: below it a list or dict goes as null. Past every limit of where
  * values go (256 levels to a worker, 1000 as JSON), so the run's own error is raised first, and
@@ -238,6 +238,7 @@ static void refill(Obj *mine, V fresh) {
         List *a = (List *)mine, *b = (List *)fresh.o;
         for (size_t i = 0; i < b->len && i < a->len; i++) {
             V x = b->items[i];
+            if (x.t == T_EMPTY) continue; /* C left it alone */
             v2_inc(x);
             v2_stored(mine, x.t);
             V old = a->items[i];
@@ -307,6 +308,7 @@ static V rd_value(Rd *r) {
         return fresh;
     }
     case X_NULL: return V2_NULLV;
+    case X_KEPT: return (V){.t = T_EMPTY};
     case X_FALSE: return v2_bool(0);
     case X_TRUE: return v2_bool(1);
     case X_INT: return v2_int((int64_t)get_u64(&r->p));

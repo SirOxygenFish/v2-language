@@ -1,7 +1,7 @@
 // requires: c
-// DOCS 11.2, INTERNALS 16.8: a callback changes a list or dict that the function has a copy of. C's
-// values go back over the items the list still has; through a `const` pointer or into a struct passed
-// by value nothing goes back, so the callback's change stays (built programs lost it).
+// DOCS 11.2, INTERNALS 16.8: a callback changes a list or dict that the function has a copy of. What
+// C changed goes back over the items the list still has; where C left a number alone the callback's
+// change stays, as it does through a `const` pointer or for a struct passed by value.
 @c lib {
     #include <stdint.h>
     typedef struct { int64_t a, b; } pair;
@@ -122,7 +122,7 @@ let box = {xs: [1, 2], big: 0}
 try { in_dict(box) } catch e { print(e.message, box) }
 let rows = [[1, 2], [3, 4], [5, 6]]
 try { in_list(rows) } catch e { print(e.message, rows) }
-// One list in several places has the values of the last one, also where the call failed (a built program took any).
+// One list in several places has the last one's changes, also where the call failed (a built program took any).
 @c places {
     #include <stdint.h>
     struct rows { int** rows; uint64_t big; };
@@ -136,3 +136,25 @@ for i in 0..10 {
     try { in_rows({rows: [row, row, row, row, row, row, row, row], big: 0}) } catch e { last[str(row[0])] = e.type }
 }
 print(last)
+// One list given twice has what C changed in either copy; where both did, the last one's.
+@c two_ways {
+    typedef struct { int a; double b; } both;
+    void ends(int* first, int* last, int n) { first[0] = 7; last[n - 1] = 9; last[1] += 1; first[1] += 5; }
+    void add_to(int* from, int* to, int n) { for (int i = 0; i < n; i++) to[i] += from[i]; }
+    void fields(both* p, both* q) { p->a = 5; q->b = 6.5; }
+    void inside(int** rows) { rows[0][0] = 3; rows[1][1] = 4; }
+    @export { ends, add_to, fields, inside }
+}
+import { ends, add_to, fields, inside } from two_ways
+let same = [1, 2, 3]
+ends(same, same, 3)
+print(same)
+same = [1, 2, 3]
+add_to(same, same, 3)
+print(same)
+p = {a: 1, b: 2}
+fields(p, p)
+print(p)
+same = [1, 2]
+inside([same, same])
+print(same)
