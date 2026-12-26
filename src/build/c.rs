@@ -18,8 +18,6 @@ pub struct Def {
     pub rich: bool,
     pub is_static: bool,
     pub is_inline: bool,
-    /// An earlier part of the same `#if` opens its `{` too, under another name: C may not have this one.
-    pub other: bool,
     /// The body line of its name: where an error of its code with no line of its own (a C++
     /// exception) is reported (15.4).
     pub line: u32,
@@ -56,7 +54,8 @@ impl Ifs {
 }
 
 /// Every top-level function definition of `body`, in order (15.3). `unlike`: the types that the
-/// compiler has otherwise than the text says, and functions (`f()`) with one that has no name (15.4).
+/// compiler has otherwise than the text says, functions (`f()`) with one that has no name, and those whose wrapper
+/// doesn't compile, with the reason after it (15.4).
 pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> {
     let toks = cdecl::without_linkage(cdecl::tokenize_in(body, dialect == Dialect::Cpp));
     let mut defs = Vec::new();
@@ -79,12 +78,7 @@ pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> 
             _ if open.1 > 0 => {}
             CT::Punct(';' | '}') if open.0 == 0 => head = None,
             CT::Punct('{') if open.0 == 0 => {
-                let def = head.take().and_then(|start| definition(body, &toks[start..i], dialect, unlike));
-                // Of the heads that the parts of an `#if` give one body, the first of each name counts.
-                let other = ifs.0.iter().any(|[at, after]| at != after);
-                if let Some(def) = def.filter(|new| !other || defs.iter().all(|d: &Def| d.name != new.name)) {
-                    defs.push(Def { other, ..def });
-                }
+                defs.extend(head.take().and_then(|start| definition(body, &toks[start..i], dialect, unlike)));
                 open.1 = 1;
             }
             kind => {
@@ -143,10 +137,14 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect, unlike: &[String])
         }
         i += 1;
     }
-    let mut depth = 0usize;
+    let (mut depth, mut angle) = (0usize, 0usize);
     let mut open = None;
     for (k, t) in kept.iter().enumerate() {
         match t.kind {
+            // `std::function<int(int)> f(…)`: the first `(` outside.
+            CT::Punct('<') if dialect == Dialect::Cpp && open.is_none() => angle += 1,
+            CT::Punct('>') if open.is_none() => angle = angle.saturating_sub(1),
+            _ if angle > 0 => {}
             CT::Punct('(') => {
                 if depth == 0 && open.is_none() {
                     open = Some(k);
@@ -179,12 +177,12 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect, unlike: &[String])
     let words = |w: &[&str]| kept[..open].iter().any(|t| matches!(t.kind, CT::Ident(x) if w.contains(&x)));
     let text = &body[head[0].lo..head[head.len() - 1].hi];
     let line = body[..kept[open - 1].lo].matches('\n').count() as u32 + 1;
-    let mut def = Def { name: name.to_string(), head: Err(String::new()), unsupported: None, rich: false, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]), other: false, line };
+    let mut def = Def { name: name.to_string(), head: Err(String::new()), unsupported: None, rich: false, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]), line };
     if head.iter().any(|t| t.kind == CT::Preproc) {
         return Some(def);
     }
-    if unlike.iter().any(|u| u.strip_suffix("()") == Some(name)) {
-        def.unsupported = Some(format!("one of its types: {}", cdecl::UNLIKE));
+    if let Some(why) = unlike.iter().find_map(|u| u.strip_prefix(name)?.strip_prefix("()")) {
+        def.unsupported = Some(if why.is_empty() { format!("one of its types: {}", cdecl::UNLIKE) } else { why.to_string() });
         return Some(def);
     }
     // 15.3's table first, so a plain head keeps its plain shim; otherwise 16.8's types, with the
@@ -240,9 +238,6 @@ pub fn star_skip(defs: &[&Def]) -> Option<String> {
     let first = defs[0];
     if first.name == "main" {
         return Some("it is main".into());
-    }
-    if first.other {
-        return Some("another part of an #if gives it another name".into());
     }
     if defs.iter().any(|d| d.is_static) {
         return Some("it is static".into());

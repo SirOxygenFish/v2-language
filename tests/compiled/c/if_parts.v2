@@ -1,6 +1,6 @@
 // requires: c
-// INTERNALS 15.3: V2 reads all parts of an #if, and heads in several parts may open one body. The first of each name
-// counts; `*` leaves out one with another name, which C may not have.
+// INTERNALS 15.3: V2 reads all parts of an #if, and heads in several parts may open one body. `*` exports those that C
+// has, whichever part they stand in.
 @c names ```
 #ifndef _WIN32
 int add(int a, int b) {
@@ -14,21 +14,19 @@ int twice(int n) { return 2 * n; }
 ```
 import { add, twice } from names
 print(add(2, 3), twice(4))
-try { import { add_win } from names } catch e { print(e.type + ": " + e.message) }
-// A thread's function, as portable code has it: the part C builds is the first.
-@c thread ```
-#include <stddef.h>
-#ifndef _WIN32
-void* run(void* arg) {
+try { import { add_win } from names } catch e { print(e.type + ": " + e.message.split(" wrapper")[0]) }
+@c turned ```
+#ifdef _WIN32
+int add_win(int a, int b) {
 #else
-DWORD WINAPI run(LPVOID arg) {
+int add(int a, int b) {
 #endif
-    return arg;
+    return a + b;
 }
 @export { * }
 ```
-import { run } from thread
-print(run(null))
+import { add as plus } from turned
+print(plus(3, 4))
 // One named in a list is taken, whichever part it stands in.
 @c listed ```
 #ifdef _WIN32
@@ -42,3 +40,28 @@ int add(int a, int b) {
 ```
 import { add as sum } from listed
 print(sum(4, 5))
+// Heads of one name must be the same for V2, which doesn't know the part that C has. What stands after them is read all the same.
+@c heads ```
+#ifdef USE_64
+long long next(long long x) {
+#else
+int next(int x) {
+#endif
+    return x + 1;
+}
+#ifdef _WIN32
+DWORD WINAPI run(LPVOID arg) {
+#else
+void* run(void* arg) {
+#endif
+    return arg;
+}
+struct grid { int v; };
+typedef int myint;
+struct grid grid_of(myint n) { struct grid g = { n }; return g; }
+@export { * }
+```
+import { grid_of } from heads
+print(grid_of(7))
+try { import { next } from heads } catch e { print(e.type + ": " + e.message) }
+try { import { run } from heads } catch e { print(e.type + ": " + e.message) }

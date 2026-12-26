@@ -448,7 +448,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
         _ => return None,
     };
     let line = toks[item[fn_at + 1]].line;
-    let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline: false, other: false, line });
+    let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline: false, line });
     // Qualifiers: `pub`, `pub(…)`, `const`, `extern "C"`; anything else (`unsafe`, `async`) makes
     // the head unreadable.
     let mut k = 0;

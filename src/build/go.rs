@@ -382,7 +382,7 @@ fn function(body: &str, st: &mut Structs<'_, '_>, at: usize) -> (Option<Def>, us
     }
     let name = name.to_string();
     let line = toks[at + 1].line;
-    let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline: false, other: false, line });
+    let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline: false, line });
     // Generics: `func f[T any](…)`.
     if kind(at + 2) != Some(K::Punct('(')) {
         return (def(Err("its signature cannot be read".into()), None), next);

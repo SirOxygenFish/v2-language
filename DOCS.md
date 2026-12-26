@@ -2006,9 +2006,10 @@ signature that calls it.
 
 **Who frees returned strings:** a returned `const char*` must point to memory that stays valid (a
 literal or a static buffer); V2 copies it. A returned `char*` must be a literal, a static buffer, or
-from `malloc`; V2 copies it, and frees one from `malloc`. A Rust `String`, a C++ `std::string` and
-Go's strings and slices are handled for you. A Zig slice (text or a list) is copied and never freed:
-return a literal, static data or memory you keep.
+from `malloc`; V2 copies it, and frees one from `malloc`: return a text that a library keeps for
+itself (`strerror`'s) as `const char*`. A Rust `String`, a C++ `std::string` and Go's strings and
+slices are handled for you. A Zig slice (text or a list) is copied and never freed: return a literal,
+static data or memory you keep.
 
 **`null` and named arguments:** a `const char*` parameter accepts `null` (passed as `NULL`), and so
 does a C pointer; `std::string`, `std::vector`, `&str`, `String`, Rust slices, `Vec` and references

@@ -1,0 +1,16 @@
+// requires: c
+// DOCS 11.2: a char* result may be a literal, a static buffer (one that each thread has its own of too) or from malloc.
+@c lib {
+    #include <arpa/inet.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <string.h>
+    char* literal(int n) { return n ? "one" : "none"; }
+    char* buffer(int n) { static char text[16]; snprintf(text, sizeof text, "b%d", n); return text; }
+    char* thread_buffer(int n) { static _Thread_local char text[16]; snprintf(text, sizeof text, "t%d", n); return text; }
+    char* address(unsigned a) { struct in_addr x = { htonl(a) }; return inet_ntoa(x); }
+    char* made(int n) { char* text = malloc(16); snprintf(text, 16, "m%d", n); return text; }
+    @export { literal, buffer, thread_buffer, address, made }
+}
+import { literal, buffer, thread_buffer, address, made } from lib
+for i in 0..3 { print(literal(i), buffer(i), thread_buffer(i), address(2130706433 + i), made(i)) }

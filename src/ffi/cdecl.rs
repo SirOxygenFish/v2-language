@@ -524,7 +524,7 @@ impl<'a> P<'a> {
                 continue;
             }
             let line = &src[t.lo..t.hi];
-            let (word, here) = (line[1..].trim_start(), toks.len());
+            let (word, mut here) = (line[1..].trim_start(), toks.len());
             if word.starts_with("include") {
                 cuts.push(here);
             }
@@ -535,12 +535,23 @@ impl<'a> P<'a> {
             } else if let Some((name, n)) = number_macro(word) {
                 tables.enumerators.insert(name.into(), n);
             }
-            // Each part of an `#if` that has something of the text in it, from where to where.
-            if word.starts_with("el") || word.starts_with("endif") {
-                cuts.extend(ifs.pop().filter(|&from| from < here).into_iter().flat_map(|from| [from, here]));
+            // Each part of an `#if` that has something of the text in it, from where to where. Of the parts of a block's
+            // that each open or close a brace of what follows, the first counts (the compiler checks what V2 reads).
+            let (mut uneven, ends) = (false, word.starts_with("el") || word.starts_with("endif"));
+            if let Some((from, before)) = ends.then(|| ifs.pop()).flatten() {
+                let braces = |c: char| toks[from..].iter().filter(|t| t.kind == CT::Punct(c)).count();
+                uneven = mode != Mode::Extern && braces('{') != braces('}');
+                if uneven && before {
+                    toks.truncate(from);
+                    here = from;
+                }
+                uneven |= before;
+                if from < here {
+                    cuts.extend([from, here]);
+                }
             }
             if word.starts_with("el") || word.starts_with("if") {
-                ifs.push(here);
+                ifs.push((here, uneven));
             }
             let Some(args) = pragma_pack(line) else { continue };
             let number = args.iter().find_map(|a| int_literal(a));
@@ -924,6 +935,10 @@ impl<'a> P<'a> {
                             }
                             _ => None,
                         };
+                        // In C++ the tag is the type's name from here on, between its own braces too.
+                        if let Some(tag) = tag.filter(|_| self.cpp && kind == "struct") {
+                            self.later(tag);
+                        }
                         spelled.push(w);
                         let hi = self.toks[self.pos.saturating_sub(1)].hi;
                         // A head by itself defines no type: `:` and `{` are refused below.
@@ -971,6 +986,7 @@ impl<'a> P<'a> {
                             return Err(self.err_tok(self.pos, several(&format!("type '{w}'"))));
                         }
                         None if self.cpp && self.tables.structs.contains_key(w) => Base::Named(CTy::Struct(self.tables.structs[w].clone())),
+                        None if self.cpp && self.tables.later.contains_key(w) && !self.tables.refused.contains_key(format!("struct {w}").as_str()) => Base::Tag("struct", w.into()),
                         None if self.cpp && matches!(self.tables.enums.get(w), Some(Some(_))) => Base::Named(self.tables.enums[w].clone().expect("matched")),
                         None if self.tables.library.contains_key(w) || self.std_type(w).is_some() => {
                             let (b, text) = match self.tables.library.get(w) {
@@ -1570,7 +1586,12 @@ impl<'a> P<'a> {
                     t if t.too_large() => return Err(CdeclError::new(format!("field '{field}' is too large for V2 to lay out"), lo, hi)),
                     t if t.size_align().is_none() => {
                         let what = spell(&specs, &base, t);
-                        return Err(CdeclError::new(format!("field '{field}' has type {what}, which V2 can't lay out: declare its fields first, or make the field a pointer"), specs.lo, specs.hi));
+                        let instead = match specs.base {
+                            Base::CppString => "make it a const char*",
+                            Base::CppVector(_) => "make it a pointer to the items, and their number another field",
+                            _ => "declare its fields first, or make the field a pointer",
+                        };
+                        return Err(CdeclError::new(format!("field '{field}' has type {what}, which V2 can't lay out: {instead}"), specs.lo, specs.hi));
                     }
                     t if t.size_align().is_some_and(|(size, _)| size == 0) => {
                         let what = spell(&specs, &base, t);
@@ -1809,14 +1830,15 @@ impl<'a> P<'a> {
             Base::Tag("struct", n) => match self.tables.structs.get(n) {
                 Some(def) => CTy::Struct(def.clone()),
                 // Its fields may come later in the text, as for a struct that points at itself.
-                None => {
-                    let l = self.tables.later.entry(n.clone()).or_insert_with(|| Rc::new(Later { name: format!("struct {n}").into(), def: Default::default() }));
-                    CTy::Later(l.clone())
-                }
+                None => CTy::Later(self.later(n)),
             },
             Base::Tag(kind, n) => CTy::Opaque(format!("{kind} {n}").into()),
             Base::CppString | Base::CppVector(_) => CTy::Opaque(specs.spelling.clone().into()),
         }
+    }
+
+    fn later(&mut self, tag: &str) -> Rc<Later> {
+        self.tables.later.entry(tag.into()).or_insert_with(|| Rc::new(Later { name: format!("struct {tag}").into(), def: Default::default() })).clone()
     }
 
     /// `__attribute__((…))`, `__declspec(…)`, C++'s `[[…]]` and qualifiers after a declarator, and

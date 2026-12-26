@@ -343,7 +343,7 @@ fn function(body: &str, st: &mut Structs<'_, '_>, item: &[usize]) -> Option<Def>
     let line = toks[item[fn_at + 1]].line;
     // `*` leaves an `inline fn` out, as C's `inline` (15.2).
     let is_inline = (0..fn_at).any(|k| at(k) == K::Ident("inline"));
-    let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline, other: false, line });
+    let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline, line });
     let unreadable = || def(Err("its signature cannot be read".into()), None);
     // Qualifiers: `pub`, `export`, `inline`, `noinline`.
     if (0..fn_at).any(|k| !matches!(at(k), K::Ident("pub" | "export" | "inline" | "noinline"))) {

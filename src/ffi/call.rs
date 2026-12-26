@@ -1,7 +1,7 @@
 //! The libffi call path (INTERNALS 16.5-16.7).
 
 use std::cell::OnceCell;
-use std::ffi::{c_void, CStr};
+use std::ffi::{c_int, c_void, CStr};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -542,18 +542,33 @@ unsafe fn word_result(ret: Word, c: &Compiled, sig: &Sig) -> Exec<Value> {
         CType::F32 | CType::F64 => Value::Float(ret.d),
         CType::Str => str_result(ret.p as *mut c_void, &sig.name)?,
         // Copied, then given back to the library's own `free`, also when it isn't UTF-8; but not a literal or a static
-        // buffer, which C functions return as `char*` too: that stands in a loaded library.
+        // buffer, which C functions return as `char*` too.
         CType::OwnedStr => {
             let p = ret.p as *mut c_void;
             let r = str_result(p, &sig.name);
-            let mut info: libc::Dl_info = std::mem::zeroed();
-            if !p.is_null() && libc::dladdr(p, &mut info) == 0 {
+            if !p.is_null() && !in_a_library(p) {
                 (c.free)(p.cast());
             }
             r?
         }
         CType::Ptr | CType::Struct => pointer_result(ret.p as usize, sig),
     })
+}
+
+/// Whether `p` stands in a loaded library: in its text or data, or in what it has for this thread (`_Thread_local`, as
+/// `inet_ntoa`'s buffer).
+fn in_a_library(p: *mut c_void) -> bool {
+    unsafe extern "C" fn threads_own(info: *mut libc::dl_phdr_info, _: usize, p: *mut c_void) -> c_int {
+        // SAFETY: the loader's description of a library, for this call.
+        let (info, headers) = unsafe { (&*info, std::slice::from_raw_parts((*info).dlpi_phdr, (*info).dlpi_phnum.into())) };
+        let size = headers.iter().find(|h| h.p_type == libc::PT_TLS).map_or(0, |h| h.p_memsz as usize);
+        c_int::from(!info.dlpi_tls_data.is_null() && (p as usize).wrapping_sub(info.dlpi_tls_data as usize) < size)
+    }
+    // SAFETY: both only look at addresses.
+    unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        libc::dladdr(p, &mut info) != 0 || libc::dl_iterate_phdr(Some(threads_own), p) != 0
+    }
 }
 
 /// An `extern` function, through libffi with the `Cif` its declaration gives (16.7).

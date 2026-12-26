@@ -418,8 +418,9 @@ template <class V> static inline void __v2_back(const V& v, const void* p, const
         *v2_err = __v2_error("V2:ConvertError", longer);
         return;
     }
-    typename V::value_type* d = *static_cast<typename V::value_type* const*>(p);
-    for (size_t i = 0; i < v.size(); i++) d[i] = v[i];
+    typedef typename V::value_type T;
+    T* d = *static_cast<T* const*>(p);
+    for (size_t i = 0; i < v.size(); i++) ::new ((void*)(d + i)) T(v[i]);
 }
 static inline void* __v2_room(size_t n, size_t size, const void* p) {
     void* d = n ? std::malloc(size) : nullptr;
@@ -430,18 +431,23 @@ static inline void* __v2_room(size_t n, size_t size, const void* p) {
 }
 template <class T> static inline void __v2_give(const std::vector<T>& v, const void* p, char**) {
     T* d = static_cast<T*>(__v2_room(v.size(), v.size() * sizeof(T), p));
-    for (size_t i = 0; i < v.size(); i++) d[i] = v[i];
+    for (size_t i = 0; i < v.size(); i++) ::new ((void*)(d + i)) T(v[i]);
 }
 "#;
 
 /// `__v2_give` for strings: the pointers and then the texts, in one block.
 const CPP_STRINGS_GIVEN: &str = r#"static inline void __v2_give(const std::vector<std::string>& v, const void* p, char** v2_err) {
     size_t size = v.size() * sizeof(char*);
-    for (const std::string& s : v) size += s.size() + 1;
+    for (const std::string& s : v) {
+        if (s.find('\0') != std::string::npos) {
+            *v2_err = __v2_error("V2:ConvertError", "a returned string has a NUL byte");
+            return;
+        }
+        size += s.size() + 1;
+    }
     char** d = static_cast<char**>(__v2_room(v.size(), size, p));
     char* at = reinterpret_cast<char*>(d + v.size());
     for (size_t i = 0; i < v.size(); i++) {
-        if (v[i].find('\0') != std::string::npos) *v2_err = __v2_error("V2:ConvertError", "a returned string has a NUL byte");
         d[i] = static_cast<char*>(std::memcpy(at, v[i].c_str(), v[i].size() + 1));
         at += v[i].size() + 1;
     }
@@ -467,7 +473,7 @@ fn items(p: &Param, k: usize) -> String {
 /// The shims' arguments: each from its `v2_slot` (15.4), as the lowered type; a rich one
 /// (15.3) cast to its own type, spelled from its declaration: a pointer from the slot, a struct
 /// from the memory it points at, a C++ reference to what it points at.
-fn slot_args(sig: &Sig) -> Vec<String> {
+fn slot_args(sig: &Sig, cpp: bool) -> Vec<String> {
     sig.params
         .iter()
         .enumerate()
@@ -476,7 +482,8 @@ fn slot_args(sig: &Sig) -> Vec<String> {
             _ if p.slice => items(p, k),
             (CType::Ptr, Some(d)) if p.spelling.ends_with('&') && d.ends_with("* @") => format!("*({})(void*)v2_a[{k}].p", d.replace('@', "")),
             (CType::Ptr, Some(d)) => format!("({})(void*)v2_a[{k}].p", d.replace('@', "")),
-            (CType::Struct, Some(d)) => format!("*({})(void*)v2_a[{k}].p", d.replace('@', "(*)")),
+            // (Moved in C++, where a struct may have no copies.)
+            (CType::Struct, Some(d)) => format!("{}*({})(void*)v2_a[{k}].p", if cpp { format!("({})", d.replace('@', "&&")) } else { String::new() }, d.replace('@', "(*)")),
             // A number of a rich head as its own type: a C++ enum takes no int (15.4).
             (CType::Int { .. } | CType::F32 | CType::F64 | CType::Bool, Some(d)) => format!("({})({})", d.replace('@', ""), slot_value(p.ty, k)),
             _ => slot_value(p.ty, k),
@@ -504,7 +511,7 @@ fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
     let cpp = !owned.is_empty();
     match sig.ret {
         // A struct into the buffer V2 put in the result slot; a pointer as it is (15.4).
-        CType::Struct if cpp => format!("auto v2_res = {call};\n    std::memcpy((void*)v2_r->p, &v2_res, sizeof v2_res);"),
+        CType::Struct if cpp => format!("const auto& v2_res = {call};\n    std::memcpy((void*)v2_r->p, (const void*)&v2_res, sizeof v2_res);"),
         CType::Struct => format!("__typeof__({call}) v2_res = {call};\n    memcpy((void*)v2_r->p, &v2_res, sizeof v2_res);"),
         CType::Ptr if sig.ret_slice => format!("__v2_give({call}, v2_r->p, v2_err);"),
         CType::Ptr => format!("v2_r->p = (const void*)({call});"),
@@ -512,6 +519,7 @@ fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
         CType::Int { signed: true, .. } => format!("v2_r->i = (int64_t){call};"),
         CType::Int { signed: false, .. } => format!("v2_r->u = (uint64_t){call};"),
         CType::F32 | CType::F64 => format!("v2_r->d = (double){call};"),
+        CType::Bool if cpp => format!("v2_r->i = (bool)({call}) ? 1 : 0;"),
         CType::Bool => format!("v2_r->i = {call} ? 1 : 0;"),
         CType::OwnedStr if !owned.is_empty() => format!("v2_r->p = {owned}({call}, v2_err);"),
         _ => format!("v2_r->p = {call};"),
@@ -554,7 +562,7 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
     }
     if !sig.ret_slice {
         todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| checked(sig.ret, &sig.ret_spelling)));
-    } else if !sig.ret_spelling.ends_with("string>") {
+    } else if !vector_type(&sig.ret_spelling).ends_with("string>") {
         let v = vector_type(&sig.ret_spelling);
         todo.push((&sig.ret_c, whole.clone(), v.to_string(), format!("(*({v}::value_type**)0)")));
     }
@@ -626,13 +634,38 @@ impl Generated {
         let errors = output.lines().filter_map(super::parse_gcc_line).filter(|(.., severity, _)| severity.ends_with("error"));
         errors.map(|(generated, n, ..)| self.check(n).filter(|_| generated)).collect::<Option<_>>().unwrap_or_default()
     }
+
+    /// The exports whose wrappers don't compile, each with the compiler's reason: an error on a line of one, or in a
+    /// header that one led to, which gcc says before that error (`__v2_gen:82:19:   required from here`) and clang after it.
+    pub fn refused<'o>(&self, output: &'o str) -> Vec<(usize, &'o str)> {
+        let (mut found, mut led, mut error) = (Vec::new(), None, None);
+        for line in output.lines() {
+            let wrapper = line.strip_prefix("__v2_gen:").and_then(|l| l.split(':').next()?.parse().ok()).and_then(|n: u32| {
+                self.shim_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n) && self.check(n).is_none()).map(|&(.., i)| i)
+            });
+            match (wrapper, line.split_once("error: ")) {
+                (Some(i), Some((_, why))) => found.push((i, why)),
+                (None, Some((at, why))) if !at.starts_with("__v2_") => match led.take() {
+                    Some(i) => found.push((i, why)),
+                    None => error = Some(why),
+                },
+                (Some(i), None) => match error.take() {
+                    Some(why) => found.push((i, why)),
+                    None => led = Some(i),
+                },
+                _ => {}
+            }
+        }
+        found
+    }
 }
 
 /// A C shim (15.4): one signature for every export, `void __v2x_f(const v2_slot* v2_a, v2_slot*
 /// v2_r, char** v2_err)`, so V2 calls it without libffi; the arguments come out of their slots
 /// as the lowered types, and the result goes into `*v2_r`.
 fn c_shim(name: &str, sig: &Sig) -> String {
-    let call = format!("{name}({})", slot_args(sig).join(", "));
+    // (`&`: an older C would take a name that another part of an `#if` has for a function to come.)
+    let call = format!("(&{name})({})", slot_args(sig, false).join(", "));
     let store = store_result(sig, &call, "");
     format!("V2_EXTERN_C V2_EXPORT void __v2x_{name}(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {{\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    {store}\n}}\n")
 }
@@ -644,7 +677,7 @@ fn c_shim(name: &str, sig: &Sig) -> String {
 /// slot's text, and `*v2_r` stays the zero V2 gave it. A `std::vector<T>&` is a local, whose items
 /// go back into V2's copy after the call.
 fn cpp_shim(name: &str, sig: &Sig) -> String {
-    let call = format!("{name}({})", slot_args(sig).join(", "));
+    let call = format!("{name}({})", slot_args(sig, true).join(", "));
     let mut store = store_result(sig, &call, "__v2_owned");
     for (k, p) in sig.params.iter().enumerate().filter(|(_, p)| written_back(p)) {
         let which = crate::ffi::call::which_arg(sig, k);
@@ -678,7 +711,7 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool
     }
     let shim_lines = append(&mut gen, exports.iter().zip(checks).enumerate().map(|(i, ((name, sig), checks))| (i, checks + &shim(name, sig))));
     if !unlike.is_empty() {
-        let _ = writeln!(gen, "V2_EXTERN_C V2_EXPORT const char __v2_unlike[] = \"{}\";", unlike.join("\\n"));
+        let _ = writeln!(gen, "V2_EXTERN_C V2_EXPORT const char __v2_unlike[] = \"{}\";", unlike.join("\n").replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"));
     }
     gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_init(const v2_host_api* api) {\n    v2__api = api;\n}\n");
     gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_free(char* p) {\n    free(p);\n}\n");
@@ -773,14 +806,14 @@ mod tests {
         assert!(g.source.starts_with("#include \"v2.h\"\n#line 1 \"__v2_body\"\ndouble hypot3"));
         // One signature for every shim (15.4): the arguments come out of their slots as the
         // lowered types, the result goes into `*v2_r`.
-        assert!(g.source.contains("# 1 \"__v2_gen\" 3\nV2_EXTERN_C V2_EXPORT void __v2x_hypot3(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    v2_r->d = (double)hypot3(v2_a[0].d, v2_a[1].d, v2_a[2].d);\n}\n"), "{}", g.source);
-        assert!(g.source.contains("V2_EXPORT void __v2x_hello(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    hello();\n}\n"));
+        assert!(g.source.contains("# 1 \"__v2_gen\" 3\nV2_EXTERN_C V2_EXPORT void __v2x_hypot3(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    v2_r->d = (double)(&hypot3)(v2_a[0].d, v2_a[1].d, v2_a[2].d);\n}\n"), "{}", g.source);
+        assert!(g.source.contains("V2_EXPORT void __v2x_hello(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    (&hello)();\n}\n"));
         assert_eq!(g.shim_lines, [(1, 6, 0), (7, 12, 1)]);
         // Each type's way in and out.
         let int = |size, signed| CType::Int { size, signed };
         let mixed = sig("m", int(4, false), &[int(1, true), int(8, false), CType::F32, CType::Bool, CType::Str]);
         let unit = library("", &[("m", &mixed)], &[], false, &[]);
-        assert!(unit.source.contains("    v2_r->u = (uint64_t)m((int8_t)v2_a[0].i, (uint64_t)v2_a[1].u, (float)v2_a[2].d, (v2_a[3].i != 0), (const char*)v2_a[4].p);\n"), "{}", unit.source);
+        assert!(unit.source.contains("    v2_r->u = (uint64_t)(&m)((int8_t)v2_a[0].i, (uint64_t)v2_a[1].u, (float)v2_a[2].d, (v2_a[3].i != 0), (const char*)v2_a[4].p);\n"), "{}", unit.source);
         assert!(v2_h(&[]).contains("typedef union v2_slot {\n    int64_t i;\n    uint64_t u;\n    double d;\n    const void* p;\n} v2_slot;\n"));
         assert!(!g.prelude.contains("hypot3(double x"), "the body isn't part of the prelude");
         // Position-independent: the same body gives the same prelude.
@@ -833,6 +866,15 @@ mod tests {
         assert_eq!(g.unlike(&(said(word, "error") + &said(wrap, "error"))), []);
         assert_eq!(g.unlike(&(said(word, "error") + "__v2_body:1:1: error: expected ';'\n")), []);
         assert_eq!(g.unlike("ld: cannot find -lnosuch\n"), []);
+        // And whose wrappers it refused, with the reason: on a line of theirs, or in a header, where gcc says before the
+        // error what led there and clang after it.
+        assert_eq!(g.refused(&(said(word, "error") + &said(wrap, "warning") + &said(wrap, "error"))), [(0, "size of array is negative")]);
+        let (g_, plain) = (line("__v2x_g"), line("__v2x_plain"));
+        let gcc = format!("/usr/a.h: In instantiation of 'x':\n__v2_gen:{g_}:19:   required from here\n   72 | y\n/usr/a.h:5:7: error: use of deleted function\n");
+        let clang = format!("/usr/a.h:5:7: error: call to deleted constructor\n__v2_gen:{plain}:9: note: in instantiation of 'x' requested here\n");
+        assert_eq!(g.refused(&(gcc.clone() + &clang)), [(1, "use of deleted function"), (2, "call to deleted constructor")]);
+        assert_eq!(g.refused(&(clang + &gcc)), [(2, "call to deleted constructor"), (1, "use of deleted function")]);
+        assert_eq!(g.refused("__v2_body:1:1: error: expected ';'\n/usr/a.h:5:7: error: no\n"), []);
         // C++ asks a callback for its types (`__v2_part`), only where there is one.
         let cpp = |head: &str| {
             let defs = super::super::c::definitions(&format!("struct s {{ int n; }};\n{head} {{ }}"), crate::ffi::cdecl::Dialect::Cpp, &[]);

@@ -1,0 +1,62 @@
+// requires: cpp
+// DOCS 6.1: `*` exports every function that V2 can convert the signature of. Structs without copies, or that can't be
+// assigned, are no obstacle; what only the compiler can refuse is left out, and an import says why.
+@cpp a {
+    #include <functional>
+    #include <string>
+    #include <vector>
+    struct Config { int level = 3; Config() = default; Config(const Config&) = delete; };
+    Config& config() { static Config c; return c; }
+    struct Moved { int v; Moved() = default; Moved(Moved&&) = default; Moved(const Moved&) = delete; };
+    int take(Moved m) { return m.v; }
+    struct Fixed { const int id; int v; };
+    void bump(std::vector<Fixed>& fs) { for (Fixed& f : fs) f.v++; }
+    enum class Open : bool { no, yes };
+    Open other(Open o) { return o == Open::yes ? Open::no : Open::yes; }
+    const std::vector<std::string>& names() { static std::vector<std::string> n{"one", "two"}; return n; }
+    enum class Suit : char { clubs, hearts };
+    std::vector<Suit> hand() { return {Suit::hearts, Suit::clubs}; }
+    // In C++ a struct's name is a type inside it too.
+    struct Node { int v; Node* next; };
+    int sum(const Node* n) { int s = 0; for (; n; n = n->next) s += n->v; return s; }
+
+    struct Handed { int v; Handed() = default; explicit Handed(const Handed&) = default; };
+    int given(Handed h) { return h.v; }
+    int call(std::function<int()>* f) { return (*f)(); }
+    struct Kept { int v; Kept(const Kept&) = delete; };
+    int all(const std::vector<Kept>& ks) { return ks.size(); }
+    std::function<int(int)> adder(int x) { return [x](int y) { return x + y; }; }
+    @export { * }
+}
+import { config, take, bump, other, names, hand, sum } from a
+print(config(), take({v: 5}), other(true), names(), hand(), sum({v: 1, next: {v: 2, next: null}}))
+let fs = [{id: 1, v: 10}, {id: 2, v: 20}]
+bump(fs)
+print(fs)
+func why(e) { print(e.message.split(" wrapper")[0]) }
+try { import { given } from a } catch e { why(e) }
+try { import { call } from a } catch e { why(e) }
+try { import { all } from a } catch e { why(e) }
+try { import { adder } from a } catch e { why(e) }
+// One that is named is an error.
+try {
+    @cpp b {
+        struct Handed { int v; Handed() = default; explicit Handed(const Handed&) = default; };
+        int twice(int x) { return 2 * x; }
+        int given(Handed h) { return h.v; }
+        @export { twice, given }
+    }
+} catch e { print(e.type, e.message.split(": ")[0:2]) }
+// Its items are strs, and never null.
+@cpp texts {
+    #include <string>
+    #include <vector>
+    size_t letters(const std::vector<std::string>& v) { size_t n = 0; for (auto& s : v) n += s.size(); return n; }
+    std::vector<std::string> cut(int n) { return std::vector<std::string>(n, std::string("a\0b", 3)); }
+    @export { letters, cut }
+}
+import { letters, cut } from texts
+for xs in [["ab", "c"], ["ab", null], [b"ab"]] {
+    try { print(letters(xs)) } catch e { print(e.type, e.message) }
+}
+try { cut(2) } catch e { print(e.type, e.message) }

@@ -770,6 +770,11 @@ impl Interp {
             if more.is_empty() {
                 more = functions.into_iter().filter(new).map(String::from).collect();
             }
+            // `*` leaves out the functions whose wrappers don't compile (15.2).
+            if let Some(star) = b.directives.exports.as_ref().and_then(|e| e.star).filter(|_| more.is_empty()) {
+                more = gen.refused(&output).into_iter().filter(|&(i, _)| exports[i].2 == star).map(|(i, why)| format!("{}()in its generated wrapper: {why}", exports[i].0)).collect();
+                more.dedup_by(|b, a| b.split_once("()").map(|x| x.0) == a.split_once("()").map(|x| x.0));
+            }
             if more.is_empty() {
                 let spans: Vec<(Rc<str>, Span)> = exports.iter().map(|(n, _, s, _)| (n.clone(), *s)).collect();
                 return Err(self.build_error(b, lang, &gen, &spans, &output, status));
