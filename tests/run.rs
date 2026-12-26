@@ -1808,6 +1808,19 @@ fn a_go_write_to_a_closed_stdout_ends_the_run_as_v2s_own_does() {
 }
 
 #[test]
+fn a_go_library_cut_short_is_built_again() {
+    // INTERNALS 15.8: as every other cached block.
+    needs!("go");
+    let home = home_with(&[("one.v2", "@go first {\n    func one() int64 { return 1 }\n    @export { one }\n}\nimport { one } from first\nprint(one())\n")]);
+    let run = || run_in_home(&home.0, &["one.v2"], &[]);
+    assert_eq!(run(), (Some(0), "1\n".into(), String::new()));
+    let built = files_under(&home.0.join(".v2/cache/build"));
+    let lib = built.iter().map(|(p, _, _)| p).find(|p| p.extension().is_some_and(|e| e == "so")).unwrap();
+    std::fs::write(lib, &std::fs::read(lib).unwrap()[..4000]).unwrap();
+    assert_eq!(run(), (Some(0), "1\n".into(), String::new()));
+}
+
+#[test]
 fn a_go_block_read_after_the_go_library_is_built_says_so() {
     // INTERNALS 15.4: the run's Go library holds the Go blocks of the files read by then; one in a
     // file made during the run can't join it (Go loads once per process).
@@ -7388,23 +7401,36 @@ fn a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt() {
     std::fs::remove_file(&prog).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["prog.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "program gone: {stderr}");
-    // Emptied, execvp would run it as an empty script of /bin/sh: no output, exit 0.
-    let good = std::fs::read(&prog).unwrap();
-    for cut in [0usize, 4000] {
-        std::fs::write(&prog, &good[..cut]).unwrap();
-        let (code, stdout, stderr) = run_in_home(&home.0, &["prog.v2"], &[]);
-        assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "program cut to {cut} bytes: {stderr}");
-    }
-    // An object of `v2 build`'s runtime: the C compiler failed on it at every build.
+    // Emptied, execvp would run it as an empty script of /bin/sh: no output, exit 0. One of zeros can't start.
+    let damaged = |file: &Path, works: &dyn Fn(&str)| {
+        let good = std::fs::read(file).unwrap();
+        for (what, bad) in [("emptied", &[][..]), ("cut short", &good[..4000]), ("zeroed", &vec![0; good.len()])] {
+            std::fs::write(file, bad).unwrap();
+            works(&format!("{} {what}", file.display()));
+        }
+    };
+    damaged(&prog, &|what| assert_eq!(run_in_home(&home.0, &["prog.v2"], &[]), (Some(0), "42\n".into(), String::new()), "{what}"));
+    // The program of a `build:` language.
+    std::fs::write(home.0.join("own.v2"), "lang own { build: \"cc -x c {file} -o {out}\", ext: \"c\" }\nprint(@own { int puts(const char*); int main(void) { puts(\"43\"); } })\n").unwrap();
+    let had = files_under(&build);
+    let own = || run_in_home(&home.0, &["own.v2"], &[]);
+    assert_eq!(own(), (Some(0), "43\n".into(), String::new()));
+    let file = files_under(&build).into_iter().map(|(p, _, _)| p).find(|p| p.ends_with("prog") && had.iter().all(|h| h.0 != *p)).unwrap();
+    damaged(&file, &|what| assert_eq!(own(), (Some(0), "43\n".into(), String::new()), "{what}"));
+    // An object of `v2 build`'s runtime: the C compiler failed on it at every build. And the block's program, which the
+    // built one puts there.
     let built = || build_in(&home.0, &home.0, &["prog.v2"]);
     assert_eq!(built().0, Some(0));
+    let other = TempHome::new();
+    let run = || run_packed(&home.0.join("prog"), Some(&other.0), &[], &[]);
+    assert_eq!(run(), (Some(0), "42\n".into(), String::new()));
+    let file = files_under(&other.0.join(".v2/cache/build")).into_iter().map(|(p, _, _)| p).find(|p| p.ends_with("prog")).unwrap();
+    damaged(&file, &|what| assert_eq!(run(), (Some(0), "42\n".into(), String::new()), "{what}"));
     let object = files_under(&build).into_iter().map(|(p, _, _)| p).find(|p| p.ends_with("value.o")).unwrap();
-    let good = std::fs::read(&object).unwrap();
-    for cut in [0usize, 4000] {
-        std::fs::write(&object, &good[..cut]).unwrap();
+    damaged(&object, &|what| {
         let (code, stdout, stderr) = built();
-        assert_eq!((code, stdout.as_str()), (Some(0), "built prog (1 file)\n"), "value.o cut to {cut} bytes: {stderr}");
-    }
+        assert_eq!((code, stdout.as_str()), (Some(0), "built prog (1 file)\n"), "{what}: {stderr}");
+    });
 }
 
 #[test]

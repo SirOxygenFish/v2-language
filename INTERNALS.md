@@ -673,7 +673,7 @@ c: `-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -IDIR -X
 
 ### 15.8 Loading, binding and calling
 
-A cached file cut short, or emptied (`cache::held` looks at its ELF headers; `execvp` would run an empty program as a script of `/bin/sh`), is evicted before it is used and built again. A damaged image or a missing `__v2*` symbol: evict, rebuild once; then `LibraryError: not found in the library of block 'fast' (path): __v2x_f`. Never unloaded. The Go library loads with SIGINT, SIGTERM, SIGHUP, SIGQUIT blocked.
+A cached file cut short, emptied or zeroed, as a power cut can leave it (`cache::held` looks at its ELF headers; `execvp` would run an empty program as a script of `/bin/sh`), is evicted before it is used and built again. A damaged image or a missing `__v2*` symbol: evict, rebuild once; then `LibraryError: not found in the library of block 'fast' (path): __v2x_f`. Never unloaded. The Go library loads with SIGINT, SIGTERM, SIGHUP, SIGQUIT blocked.
 
 ### 15.9 Reverse calls (`host_call`)
 

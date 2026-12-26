@@ -131,7 +131,7 @@ impl Cached {
         if !std::fs::symlink_metadata(&self.exe).is_ok_and(|m| m.is_file() && m.uid() == crate::config::user_id()) {
             return;
         }
-        // Cut short (15.8): the script runs, and builds it again.
+        // Damaged (15.8): the script runs, and builds it again.
         if !super::cache::elf_complete(&self.exe) {
             let _ = std::fs::remove_file(&self.exe);
             return;

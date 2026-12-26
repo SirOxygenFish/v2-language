@@ -271,14 +271,17 @@ pub fn held(root: &Path, k: &str, artifact: &str) -> Option<PathBuf> {
 /// Whether an ELF file holds every byte its headers point at: a cached library cut short (a
 /// crash or a sync tool mid-write) would make `dlopen` fail with `cannot read file data`, or map
 /// pages past the end and die of SIGBUS, and an emptied program would run as an empty script of
-/// `/bin/sh` (`execvp`). Not ELF but not empty, or not 64-bit little-endian: `true`, and `dlopen`
-/// or the kernel says what it is.
+/// `/bin/sh` (`execvp`). A file of zeros, which a power cut can leave: `false`. Another that isn't
+/// ELF, or not 64-bit little-endian: `true`, and `dlopen` or the kernel says what it is.
 pub fn elf_complete(path: &Path) -> bool {
     use std::os::unix::fs::FileExt;
     let Ok(file) = std::fs::File::open(path) else { return true };
     let len = file.metadata().map_or(0, |m| m.len());
     let mut head = [0u8; 64];
     let n = file.read_at(&mut head, 0).unwrap_or(0);
+    if head[..n].iter().all(|&b| b == 0) {
+        return false;
+    }
     if !b"\x7fELF".starts_with(&head[..n.min(4)]) {
         return true;
     }

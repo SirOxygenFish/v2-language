@@ -2682,7 +2682,7 @@ V2 made from your program: that is a bug in V2, so please report it.
   the program or corrupt memory; V2 checks the values it converts, but cannot check what native
   code does.
 - Compiled-block caches live in your user folder, not in the project, so a downloaded project
-  cannot ship a pre-built library that V2 would load.
+  cannot put a finished build in the place of what a block's source makes.
 - Languages inherit your environment variables and working directory.
 - V2 never pastes V2 values into foreign source code; block args and call arguments are always
   passed as data.
