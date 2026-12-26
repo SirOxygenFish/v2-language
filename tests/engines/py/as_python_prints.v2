@@ -1,0 +1,72 @@
+// requires: py
+// exit: 1
+// stderr: ForeignError: ConfigError: bad port
+// stderr: caused by: ForeignError: ValueError: invalid literal for int() with base 10: '80a'
+// stderr: at port (as_python_prints.v2:15, in @py conf)
+// What Python itself prints with an error comes with it (DOCS 3.9, INTERNALS 9.6): the error that was being handled, a
+// group's first error, its notes, and the name that was meant.
+@py conf {
+    import sys
+    class ConfigError(Exception):
+        pass
+    def port(text, hide=False):
+        try:
+            if hide: raise KeyError(text)
+            return int(text)
+        except KeyError:
+            raise ConfigError("hidden") from None
+        except ValueError:
+            raise ConfigError("bad port")
+    def slip():
+        try:
+            len(3)
+        except TypeError as e:
+            print(e.mesage)
+    def group():
+        raise ExceptionGroup("two failed", [ValueError("the first"), KeyError("the second")])
+    def named(cause):
+        raise ExceptionGroup("named", [ValueError("the first")]) from cause("the cause")
+    def noted():
+        e = ValueError("bad row")
+        e.add_note("in rows.csv")
+        e.add_note("at line 3")
+        raise e
+    def total_of(total):
+        return totl + 1
+    def dump(rows):
+        return json.dumps(rows)
+    def unknown():
+        return zzqqx9
+    def own_text():
+        raise AttributeError("no such field")
+    has = [sys.version_info >= (3, 11), sys.version_info >= (3, 12)]
+    @export { port, slip, group, named, noted, total_of, dump, unknown, own_text, has }
+}
+import { port, slip, group, named, noted, total_of, dump, unknown, own_text, has } from conf
+func fails(f) {
+    try { f() } catch e { return e }
+}
+let e = fails(() => port("80a"))
+print(e.message, "|", e.cause.foreign_type, "|", e.cause.message, "|", e.cause.line, "|", e.cause.cause)
+// `from None` says there is nothing behind it.
+print(fails(() => port("80a", hide: true)).cause)
+// The slip inside an `except` and the error it hid.
+e = fails(slip)
+print(e.message.split(". ")[0], "|", e.cause.message)
+// Groups and notes are Python 3.11's.
+if has[0] {
+    e = fails(group)
+    print(e.message, "|", e.cause.foreign_type, "|", e.cause.message, "|", e.cause.cause)
+    print(fails(() => named(@py { KeyError })).cause.message)
+    print(fails(noted).message == "bad row\nin rows.csv\nat line 3")
+} else {
+    print("two failed (2 sub-exceptions) | ValueError | the first | null\n'the cause'\ntrue")
+}
+// The names Python means are 3.12's; a name nothing is like has none, nor has a text of the program's own.
+let meant = [fails(() => total_of(1)).message, fails(() => dump([1])).message, fails(() => @py { "a".uper() }).message]
+print(meant == (has[1]
+    ? ["name 'totl' is not defined. Did you mean: 'total'?", "name 'json' is not defined. Did you forget to import 'json'?",
+        "'str' object has no attribute 'uper'. Did you mean: 'upper'?"]
+    : ["name 'totl' is not defined", "name 'json' is not defined", "'str' object has no attribute 'uper'"]))
+print(fails(unknown).message, "|", fails(own_text).message)
+port("80a")

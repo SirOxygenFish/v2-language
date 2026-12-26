@@ -1099,7 +1099,7 @@ if __name__ == "__main__":
             return out
         try:
             # A SyntaxError's location is in its frame, not repeated in the message.
-            message = e.msg if isinstance(e, SyntaxError) and isinstance(e.msg, str) else str(e)
+            message = e.msg if isinstance(e, SyntaxError) and isinstance(e.msg, str) else as_printed(e)
         except Exception:
             message = "<unprintable %s>" % type(e).__name__
         if isinstance(e, SystemExit):
@@ -1108,8 +1108,14 @@ if __name__ == "__main__":
             message = "sys.exit(%s) can't end V2's Python worker; raise an error instead, or end the program with V2's exit(%s)" % (arg, arg)
         out = {"type": "ForeignError", "message": well_formed(message), "foreign_type": type(e).__name__,
                "trace": trace}
-        if e.__cause__ is not None and depth < MAX_CAUSES:
-            out["cause"] = serialize(e.__cause__, depth + 1)
+        # Also what Python prints without a `raise ... from`: a group's first error, else the one that was being handled.
+        cause = e.__cause__
+        if cause is None and isinstance(e, getattr(builtins, "BaseExceptionGroup", ())):
+            cause = e.exceptions[0]
+        if cause is None and not e.__suppress_context__:
+            cause = e.__context__
+        if cause is not None and depth < MAX_CAUSES:
+            out["cause"] = serialize(cause, depth + 1)
         data = own_data(e)
         if data:
             out["data"] = data
@@ -1117,6 +1123,19 @@ if __name__ == "__main__":
         if hint:
             out["hint"] = hint
         return out
+
+    def as_printed(e):
+        """str(e) with what Python prints after it: `Did you mean: 'total'?` (3.12+), then the notes (3.11+)."""
+        text = str(e)
+        if isinstance(e, (NameError, AttributeError, ImportError)):
+            try:
+                import traceback  # only on this error path
+
+                text = str(traceback.TracebackException(type(e), e, e.__traceback__, limit=0))
+            except Exception:
+                pass
+        notes = getattr(e, "__notes__", None)
+        return "\n".join([text] + [n for n in notes if isinstance(n, str)]) if isinstance(notes, list) else text
 
     def library_hint(e):
         """A system library a package needs, missing (9.6): an ImportError, or an OSError raised
@@ -1436,7 +1455,7 @@ if __name__ == "__main__":
             try:
                 return unit_attr(self._unit, self._name)
             except Fail as e:
-                raise NameError(e.message)
+                raise NameError(e.message) from None
 
         def __call__(self, /, *args, **kwargs):
             return self._current()(*args, **kwargs)

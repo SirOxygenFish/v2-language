@@ -625,7 +625,7 @@ Embedded (`include_str!`, `src/adapters/mod.rs`), written create-new, 0600, to `
 
 ### 14.3 py.py
 
-Under `if __name__ == "__main__":`. Imports its stdlib before project folders join `sys.path`, without `inspect` and `traceback` (8 ms); then `gc.freeze()`, so no collection goes over what start-up loaded, the ones at Python's end included; SIGINT ignored.
+Under `if __name__ == "__main__":`. Imports its stdlib before project folders join `sys.path`, without `inspect` and `traceback` (8 ms); then `gc.freeze()`, so no collection goes over what start-up loaded, the ones at Python's end included; SIGINT ignored. An error's `cause` is its `__cause__`, else a group's first exception, else its `__context__` unless suppressed; its `message` ends as Python prints it, with `Did you mean: …?` (3.12+, from `traceback`, imported then) and the notes (3.11+), a line each.
 
 ### 14.4 js.js
 

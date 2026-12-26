@@ -1,0 +1,8 @@
+bad port | ValueError | invalid literal for int() with base 10: '80a' | 15 | null
+null
+'TypeError' object has no attribute 'mesage' | object of type 'int' has no len()
+two failed (2 sub-exceptions) | ValueError | the first | null
+'the cause'
+true
+true
+name 'zzqqx9' is not defined | no such field

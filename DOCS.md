@@ -639,7 +639,7 @@ try {
 | `e.data`       | optional extra value; for a foreign exception, a dict of its own simple fields (Node's `code`, as `"ENOENT"`; an `OSError`'s `errno` and `filename`; the `n` of `sys.exit(n)` or `process.exit(n)` in a block, as `exit_code`), or `null` |
 | `e.lang`       | `null` for V2 errors, or the language tag (`"py"`, `"js"`, …)     |
 | `e.foreign_type` | the foreign exception class, e.g. `"ZeroDivisionError"`         |
-| `e.cause`      | the error this one was raised from (a foreign exception's cause, e.g. Python `raise … from …`, JS `cause`), or `null`; `error()` can't set it |
+| `e.cause`      | the error this one was raised from (a foreign exception's cause: Python's `raise … from …`, else the exception it was handling, or a group's first one; JS `cause`), or `null`; `error()` can't set it |
 | `e.hint`       | what to do about it, when V2 knows (what an uncaught one prints after `hint:`), or `null` |
 
 Built-in error types: `Error`, `TypeError`, `ValueError`, `KeyError`, `IndexError`, `NameError`,
