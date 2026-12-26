@@ -136,7 +136,7 @@ impl<'de> serde::Deserialize<'de> for Parsed {
 pub struct Keys {
     kept: RefCell<Vec<Option<Rc<str>>>>,
     /// How many items the last list had, and how many entries the last dict, by their depth (0 for
-    /// more than 15): the next one there gets room for as many.
+    /// more than 15): the next one there gets room for as many, and gives it back if most of it stays empty.
     items: [Cell<u8>; 8],
     entries: [Cell<u8>; 8],
     /// A float read may be an integer outside i64 (`Parsed`).
@@ -218,9 +218,15 @@ impl<'de> Visitor<'de> for Make<'_> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
         let item = self.deeper()?;
         let last = &self.keys.items[item.left % 8];
-        let mut items = Vec::with_capacity(last.get().into());
+        let mut items = Vec::new();
         while let Some(v) = a.next_element_seed(item)? {
+            if items.is_empty() {
+                items.reserve_exact(last.get().into());
+            }
             items.push(v);
+        }
+        if items.len() * 2 < items.capacity() {
+            items.shrink_to_fit();
         }
         last.set(few(items.len()));
         Ok(Value::list(items))
@@ -228,15 +234,19 @@ impl<'de> Visitor<'de> for Make<'_> {
     fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
         let item = self.deeper()?;
         let last = &self.keys.entries[item.left % 8];
-        let mut out = DictMap::with_capacity(last.get().into());
+        let mut out = DictMap::new();
         // A key seen again keeps its first place with the last value (`DictMap::insert`).
         while let Some(k) = a.next_key_seed(Key(self.keys))? {
             if self.wire && &*k == "$v2" {
                 return Err(serde::de::Error::custom("a tag"));
             }
             let v = a.next_value_seed(item)?;
+            if out.is_empty() {
+                out = DictMap::with_capacity(last.get().into());
+            }
             out.insert(k, v);
         }
+        out.fit();
         last.set(few(out.len()));
         Ok(Value::dict(out))
     }

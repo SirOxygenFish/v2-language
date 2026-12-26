@@ -499,6 +499,13 @@ impl DictMap {
         DictMap { slots: Vec::with_capacity(n), ..DictMap::default() }
     }
 
+    /// Gives back the room for slots if most of it is empty.
+    pub fn fit(&mut self) {
+        if self.slots.len() * 2 < self.slots.capacity() {
+            self.slots.shrink_to_fit();
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }
@@ -1109,6 +1116,22 @@ mod tests {
         assert_eq!(Rc::<str>::from(&s), Rc::from("abcdef"));
         // Grown or not, the text alone decides `==` and order.
         assert!(Str::from("abcdef") == s && Str::from("abcdeg") > s && Str::from("abc") < s);
+    }
+
+    /// 10.1: a list or dict from JSON gets the room the last one that deep needed, and keeps none it has no use for.
+    #[test]
+    fn json_rows_get_the_room_they_need() {
+        let rooms = |rows: &str| -> Vec<usize> {
+            let Ok(Value::List(all)) = crate::codec::json::parse(&format!("[{rows}]")) else { panic!("{rows}") };
+            let all = all.borrow();
+            all.iter().map(|v| if let Value::List(l) = v { l.borrow().capacity() } else if let Value::Dict(d) = v { d.borrow().slots.capacity() } else { panic!("{rows}") }).collect()
+        };
+        // Alike: exactly their size, but for the first.
+        assert_eq!(rooms("[1,2,3,4,5],[1,2,3,4,5],[1,2,3,4,5]")[1..], [5, 5]);
+        assert_eq!(rooms(r#"{"a":1,"b":2,"c":3},{"a":1,"b":2,"c":3},{"a":1,"b":2,"c":3}"#)[1..], [3, 3]);
+        // Short after long: what they need, and nothing when they are empty (after which one grows as any does, by doubling).
+        assert_eq!(rooms("[1,2,3,4,5,6,7,8,9],[],[1,2,3,4,5,6,7,8,9],[1,2]"), [16, 0, 16, 2]);
+        assert_eq!(rooms(r#"{"a":1,"b":2,"c":3,"d":4,"e":5},{},{"a":1,"b":2,"c":3,"d":4,"e":5},{"a":1}"#), [8, 0, 8, 1]);
     }
 
     /// Removals, keys put back and the compactions behind them keep a `DictMap` in step with a
