@@ -454,8 +454,8 @@ void v2_str_grow(V *x, Str *r) {
     v2_decref_obj(&r->h);
 }
 
-/* s += piece (5.1): in place when the slot's string is held by nothing else. A counted string
- * stays counted, so len() of one that grows is never a walk over it (5.4). */
+/* s += piece (5.1): in place when the slot's string is held by nothing else. One that grows is counted when it is asked
+ * for that (a short text is made counted), and stays counted from then on, so len() of it isn't a walk each time (5.4). */
 void v2_str_append(V *slot, const char *p, size_t n) {
     Str *s = (Str *)slot->o;
     if (s->h.rc == 1) {
@@ -466,6 +466,7 @@ void v2_str_append(V *slot, const char *p, size_t n) {
             memcpy(q, s->p, s->len);
             s->p = q;
             s->cap = cap;
+            s->chars = -1;
             v2_held += cap;
         } else if (need > s->cap) {
             size_t cap = s->cap * 2;
@@ -484,7 +485,6 @@ void v2_str_append(V *slot, const char *p, size_t n) {
     Str *t = v2_str_alloc(s->len + n);
     memcpy(t->p, s->p, s->len);
     memcpy(t->p + s->len, p, n);
-    if (s->chars >= 0) t->chars = s->chars + utf8_chars(p, n);
     uint8_t konst = slot->konst;
     v2_rel(slot);
     *slot = v2_str(t);
