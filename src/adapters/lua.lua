@@ -1313,6 +1313,10 @@ HANDLERS.load = function(m)
       elseif type(name) == "string" and not listed[name] then
         listed[name] = true
         local v = rawget(env, name)
+        if v == nil and type(value) == "table" then   -- `return M`, as a module's file ends: M's function
+          v = rawget(value, name)
+          env[name] = v
+        end
         if v == nil then
           missing[#missing + 1] = quote(name)
         else

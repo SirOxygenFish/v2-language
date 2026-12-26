@@ -1,0 +1,72 @@
+// requires: js ts lua
+// Blocks written as module files are: a listed name that isn't a variable of the block is one of what a Lua block
+// returns, or of module.exports (DOCS 6.1, INTERNALS 12.4, 14.6).
+@lua text {
+    local M = {}
+    function M.trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+    function M.starts(s, p) return s:sub(1, #p) == p end
+    M.VERSION = "0.1"
+    M.strict = false
+    function shout(s) return s:upper() end
+    M.shout = function() return "not this one: a global comes first" end
+    @export { trim, starts, VERSION, strict, shout }
+    return M
+}
+@js math {
+    const own = (x) => x * 100;
+    module.exports = {
+        add(a, b) { return a + b; },
+        sub: (a, b) => a - b,
+        twice(x) { return this.add(x, x); },
+        own: () => "not this one: a variable comes first",
+        LIMIT: 5,
+        Temp: class { constructor(c) { this.c = c; } static zero() { return new this(0); } },
+    };
+    @export { add, sub, twice, own, LIMIT, Temp }
+}
+@ts more {
+    exports.inc = (x: number): number => x + 1;
+    @export { inc }
+}
+@js user {
+    @import { twice, Temp } from math
+    @import { trim } from text
+    const all = () => [twice(4), new Temp(5).c, trim(" x ")];
+    module.exports = { all };
+    @export { all }
+}
+import { trim, starts, VERSION, strict, shout } from text
+import { add, sub, twice, own, LIMIT, Temp } from math
+import { inc } from more
+import { all } from user
+print(trim("  a b "), starts("abc", "ab"), VERSION, strict, shout("x"))
+print(add(1, 2), sub(5, 3), twice(4), own(2), LIMIT, Temp(7).c, Temp.zero().c, inc(1))
+print(all())
+// A name that isn't there either is missing, whatever the block returns or exports.
+func fails(f) {
+    try { f() } catch e { print(e.type, e.message) }
+}
+fails(() => {
+    @lua no_starts {
+        return { trim = 1 }
+        @export { trim, starts }
+    }
+})
+fails(() => {
+    @lua no_table {
+        return 5
+        @export { trim }
+    }
+})
+fails(() => {
+    @js no_sub {
+        module.exports = { add: 1 };
+        @export { add, sub }
+    }
+})
+fails(() => {
+    @js nothing {
+        module.exports = null;
+        @export { add }
+    }
+})

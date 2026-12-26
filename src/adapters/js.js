@@ -1512,7 +1512,7 @@ function unitAttr(u, name) {
     return r;
   }
   try {
-    return [exportLookup(u, name), undefined];
+    return [exportLookup(u, name), u.get.get(name).self];
   } catch (e) {
     if (e && e.name === 'ReferenceError') throw new Fail('NameError', `'${name}' is no longer defined`);
     throw e;
@@ -1625,11 +1625,15 @@ function exportReply(unit, before, requested) {
     try {
       v = exportLookup(unit, n);
     } catch (e) {
-      if (e && e.name === 'ReferenceError') {
+      if (!(e && e.name === 'ReferenceError')) throw e;
+      // `module.exports = { n }`, as a CommonJS file exports it: called on that object, as a module's (13.5).
+      const self = unit.ctx.module?.exports ?? {};
+      if (!Object.hasOwn(self, n)) {
         missing.push(n);
         continue;
       }
-      throw e;
+      unit.get.set(n, Object.assign(() => self[n], { self }));
+      v = self[n];
     }
     seen.add(n);
     exports.push(exportEntry(n, v));

@@ -261,8 +261,8 @@ print(sort_by(people, p => p.age).map(p => p.name))
 
 - `@export { a, b }` on its own line inside a block; `@export { * }` exports every function (and
   Python class) the block defines, not names starting with `_` or imported names; a JS `const`,
-  `let` or `class` (`const f = x => …` too) must be listed by name. Constants can be exported from
-  py/js/ts/lua blocks (copied when the block loads).
+  `let` or `class` (`const f = x => …` too) must be listed by name, and one in `module.exports` can
+  be. Constants can be exported from py/js/ts/lua blocks (copied when the block loads).
 - `import { name [as alias], … } from SELECTOR`, where SELECTOR is `stats` (a label), `@py` (all
   py blocks), `@py.stats`, `py.statistics` (a Python module, dotted names work), `js.lodash` (an npm
   package or Node built-in; quote odd names: `js."date-fns"`, `js."./helpers.js"`), or `v2` (this
@@ -367,10 +367,10 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
 ```
 
 - Lua 5.4+, found as `lua5.5`, `lua5.4` or `lua`.
-- Each block has its own globals over Lua's; `@export` names globals, not `local`s. `nil` is null
-  (`V2.null` inside lists and dicts); a table with keys 1..n is a list, one with string keys a dict,
-  `{}` an empty list (`V2.dict()` an empty dict); a string that isn't UTF-8 is a `ConvertError`
-  (`V2.bytes(s)` sends bytes).
+- Each block has its own globals over Lua's; `@export` names globals, or fields of the table the block
+  returns (`return M`), not `local`s. `nil` is null (`V2.null` inside lists and dicts); a table with
+  keys 1..n is a list, one with string keys a dict, `{}` an empty list (`V2.dict()` an empty dict); a
+  string that isn't UTF-8 is a `ConvertError` (`V2.bytes(s)` sends bytes).
 - Functions, coroutines, userdata, tables with a metatable, tables holding functions by name and
   tables with any other keys (`{1, 2, x = 3}`) come back as handles: `h.x`, `h[k]` (Lua's keys: a
   list's first item is `h[1]`), `len(h)` (`#`), `str(h)`. `h.m(a)` is `h:m(a)` when `m` was written

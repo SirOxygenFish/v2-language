@@ -550,7 +550,7 @@ Each unit is a fresh module (`__v2_<unit>`, no dot), parsed with `line − 1` bl
 
 ### 12.4 JavaScript load
 
-Each unit is its own `vm` context, `require` rooted at the `.v2` file. Exports are read by getters that see `let`/`const`/`class`; `@export { * }` takes new function properties without `_` names.
+Each unit is its own `vm` context, `require` rooted at the `.v2` file. Exports are read by getters that see `let`/`const`/`class`, a name that is none of these from `module.exports`, with that object as `this`; `@export { * }` takes new function properties without `_` names.
 
 ### 12.5 TypeScript
 
@@ -637,7 +637,7 @@ May port any of the three files (17.6); map lines with a `line - 1` offset; `col
 
 ### 14.6 lua.lua
 
-Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first, its `)` on the code's last line (else, after a comment, on the next), so an error in the expression is on its own line. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
+Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first, its `)` on the code's last line (else, after a comment, on the next), so an error in the expression is on its own line. A listed export that is no global is a field of the table the block returns, and becomes a global. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
 
 ## 15. Compiled blocks: the build bridge
 

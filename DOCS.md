@@ -1165,7 +1165,8 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
   (`@lua { 1 + 2 }`), else what the block returns (`@lua { local t = {} … return t }`).
 - Block args and the names a block imports are variables of the block. Each block has globals of
   its own, over Lua's (`print`, `string`, …): a definition block's stay for its functions, and an
-  action block starts afresh each time it runs. `@export` names globals of the block, not `local`s.
+  action block starts afresh each time it runs. `@export` names globals of the block, or fields of the
+  table it returns (`return M`), not `local`s.
 - `nil` is `null`; inside lists and dicts it is `V2.null`, as a Lua table can't hold `nil`.
   Integers and floats keep their kind (`1.0` stays a float). A string that isn't UTF-8 is a
   `ConvertError`: for bytes, wrap it, `V2.bytes(s)`. A table whose keys are 1..n is a list, one
@@ -1285,6 +1286,8 @@ Inside a block, on its own line:
   (`dayjs.extend` after `import { "default" as dayjs } from js.dayjs`). They belong to the object
   the name had when its first member was used: a block that binds the name to something else later
   changes what a call reaches, not what its members are.
+- A listed name that isn't a variable of the block is taken from the table a `lua` block returns
+  (`return M`, as a module's file ends), or from `module.exports` in a `js` or `ts` block.
 - Every exported name is checked when the block loads; a missing name is an `ImportError`.
 - A name that isn't a valid V2 name (JavaScript's `$x`) can be written in quotes: `@export { "$x" }`,
   and V2 code imports it in quotes too, with a V2 name after `as`: `import { "$x" as dx } from …`.
