@@ -1,0 +1,12 @@
+2 2 2
+98 98 --- -128 0
+{"sep": ",", "n": 44}
+{"sep": 59, "n": 44}
+ConvertError argument 2 ('c', char) of 'count': expected an int or a str of one ASCII character, got str
+ConvertError argument 2 ('c', char) of 'count': expected an int or a str of one ASCII character, got str
+ConvertError argument 2 ('c', char) of 'count': expected an int or a str of one ASCII character, got str
+ConvertError argument 2 ('c', char) of 'count': expected an int or a str of one ASCII character, got null
+ConvertError argument 2 ('c', char) of 'count': 300 does not fit in char (-128..127)
+ConvertError argument 2 ('csv', Csv) of 'fields': field 'sep': expected an int or a str of one ASCII character, got str
+ConvertError argument 1 ('c', signed char) of 'code': expected an int, got str
+ConvertError argument 2 ('d', unsigned char) of 'code': expected an int, got str

@@ -261,6 +261,16 @@ pub(crate) fn int_range(size: u8, signed: bool) -> (i128, i128) {
     }
 }
 
+/// What an integer `ty` gets for `v`: an int, and for a plain `char` also a text of one ASCII character (`","`).
+pub(super) fn int_for(v: &Value, ty: &CTy) -> Result<i64, String> {
+    let char_too = matches!(ty, CTy::Int { plain_char: true, .. });
+    match v {
+        Value::Int(n) => Ok(*n),
+        Value::Str(s) if char_too && s.len() == 1 => Ok(s.as_bytes()[0].into()),
+        _ => Err(format!("expected an int{}, got {}", if char_too { " or a str of one ASCII character" } else { "" }, v.type_name())),
+    }
+}
+
 /// Write `v` as a `ty` at `p` (16.8). `keep` is the call's when the memory is the call's own (an
 /// argument): only then can a `str` or a list go in a pointer, as copies alive until it returns.
 pub(crate) fn write(p: *mut u8, ty: &CTy, v: &Value, keep: Option<&mut Keep>) -> Result<(), String> {
@@ -273,7 +283,7 @@ pub(crate) fn write(p: *mut u8, ty: &CTy, v: &Value, keep: Option<&mut Keep>) ->
                 other => return Err(format!("expected a bool, got {}", other.type_name())),
             },
             CTy::Int { size, signed, .. } => {
-                let Value::Int(n) = *v else { return Err(format!("expected an int, got {}", v.type_name())) };
+                let n = int_for(v, ty)?;
                 let (lo, hi) = int_range(*size, *signed);
                 if i128::from(n) < lo || i128::from(n) > hi {
                     return Err(format!("{n} does not fit in {} ({lo}..{hi})", ty.spelling()));

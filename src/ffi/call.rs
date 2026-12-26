@@ -317,7 +317,10 @@ fn rich_result(sig: &Sig) -> bool {
 fn convert(p: &Param, v: &Value, strings: &mut Vec<Vec<u8>>) -> Result<Slot, String> {
     match p.ty {
         CType::Int { size, signed } => {
-            let Value::Int(n) = *v else { return Err(format!("expected an int, got {}", v.type_name())) };
+            let n = match *v {
+                Value::Int(n) => n,
+                _ => super::mem::int_for(v, p.c.get())?,
+            };
             let (lo, hi) = int_range(size, signed);
             if i128::from(n) < lo || i128::from(n) > hi {
                 return Err(format!("{n} does not fit in {} ({lo}..{hi})", p.spelling));

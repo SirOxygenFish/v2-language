@@ -1853,7 +1853,7 @@ V2 reads each exported function's signature from the source. Supported types:
 
 | Kind      | C / C++                                                   | Rust                      | Zig                       | Go                        | V2 value |
 | --------- | --------------------------------------------------------- | ------------------------- | ------------------------- | ------------------------- | -------- |
-| integers  | `char`, `short`, `int`, `long`, `long long`, `unsigned …`, `int8_t`…`uint64_t`, `size_t` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize`, `c_int`, `c_long`, … | `int`, `int8`…`int64`, `uint`…`uint64`, `uintptr`, `byte`, `rune` | `int` |
+| integers  | `char`, `short`, `int`, `long`, `long long`, `unsigned …`, `int8_t`…`uint64_t`, `size_t` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize`, `c_int`, `c_long`, … | `int`, `int8`…`int64`, `uint`…`uint64`, `uintptr`, `byte`, `rune` | `int`; a C `char` also takes a `str` of one ASCII character (`","`) |
 | floats    | `float`, `double`                                         | `f32`, `f64`              | `f32`, `f64`              | `float32`, `float64`      | `float` (an `int` argument is converted) |
 | bool      | `bool`                                                    | `bool`                    | `bool`                    | `bool`                    | `bool`   |
 | text in   | `const char*`, `std::string`, `std::string_view`          | `&str`, `String`, `&String` | `[]const u8`              | `string`                  | `str`    |

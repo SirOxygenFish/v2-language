@@ -1,0 +1,36 @@
+// requires: c
+// DOCS 11.2: a C `char` takes an int, or a str of one ASCII character; a result is an int. `signed char` and `unsigned
+// char` are numbers.
+@c text {
+    #include <stdlib.h>
+    #include <string.h>
+    typedef struct { char sep; int n; } Csv;
+    int count(const char* s, char c) { int n = 0; for (; *s; s++) n += *s == c; return n; }
+    int fields(const char* s, Csv csv) { return count(s, csv.sep) + 1 + csv.n; }
+    char next(char c) { return c + 1; }
+    char* repeat(char c, int n) { char* s = malloc(n + 1); memset(s, c, n); s[n] = 0; return s; }
+    int code(signed char c, unsigned char d) { return c + d; }
+    void use(Csv* csv) { csv->n = csv->sep; }
+    void turn(Csv* csv) { csv->sep = ';'; }
+    @export { count, fields, next, repeat, code, use, turn }
+}
+import { count, fields, next, repeat, code, use, turn } from text
+print(count("a,b,c", ","), count("a,b,c", 44), fields("a;b", {sep: ";", n: 0}))
+print(next("a"), next(97), repeat("-", 3), next("\u{7f}"), count("a", "\u{0}"))
+// What C left alone stays as it was given; what it changed is a number.
+let csv = {sep: ",", n: 0}
+use(csv)
+print(csv)
+turn(csv)
+print(csv)
+func why(f) {
+    try { print(f()) } catch e { print(e.type, e.message) }
+}
+why(() => count("a", ",,"))
+why(() => count("a", ""))
+why(() => count("a", "é"))
+why(() => count("a", null))
+why(() => count("a", 300))
+why(() => fields("a", {sep: "ab", n: 0}))
+why(() => code("a", 1))
+why(() => code(1, "a"))
