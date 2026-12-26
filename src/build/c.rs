@@ -18,6 +18,8 @@ pub struct Def {
     pub rich: bool,
     pub is_static: bool,
     pub is_inline: bool,
+    /// An earlier part of the same `#if` opens its `{` too, under another name: C may not have this one.
+    pub other: bool,
     /// The body line of its name: where an error of its code with no line of its own (a C++
     /// exception) is reported (15.4).
     pub line: u32,
@@ -29,6 +31,30 @@ const STATEMENTS: &[&str] = &["if", "else", "for", "while", "do", "switch", "ret
 /// Attribute groups and calling conventions, left out when judging a head (15.3).
 const ATTRIBUTE_CALLS: &[&str] = &["__declspec", "__attribute__", "alignas", "_Alignas"];
 
+/// For each open `#if` of a body, which isn't preprocessed: the parentheses and braces that were open at it, which its
+/// other parts start with too, and those that are open after it, which a part that changed them says.
+#[derive(Default)]
+struct Ifs(Vec<[(usize, usize); 2]>);
+
+impl Ifs {
+    /// A preprocessor line, without its `#`.
+    fn line(&mut self, line: &str, open: &mut (usize, usize)) {
+        let line = line.trim_start();
+        let end = line.starts_with("endif");
+        if line.starts_with("if") {
+            self.0.push([*open; 2]);
+        } else if let Some([at, after]) = self.0.last_mut().filter(|_| end || line.starts_with("el")) {
+            if *open != *at {
+                *after = *open;
+            }
+            *open = if end { *after } else { *at };
+        }
+        if end {
+            self.0.pop();
+        }
+    }
+}
+
 /// Every top-level function definition of `body`, in order (15.3). `unlike`: the types that the
 /// compiler has otherwise than the text says, and functions (`f()`) with one that has no name (15.4).
 pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> {
@@ -37,25 +63,11 @@ pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> 
     let mut head: Option<usize> = None;
     // How many parentheses and braces are open.
     let mut open = (0usize, 0usize);
-    // For each open `#if`: what was open at it, which its other parts start with too, and what is open after it, which
-    // a part that changed that says.
-    let mut ifs: Vec<[(usize, usize); 2]> = Vec::new();
+    let mut ifs = Ifs::default();
     for (i, t) in toks.iter().enumerate() {
         match t.kind {
             CT::Preproc => {
-                let line = body[t.lo + 1..t.hi].trim_start();
-                let end = line.starts_with("endif");
-                if line.starts_with("if") {
-                    ifs.push([open; 2]);
-                } else if let Some([at, after]) = ifs.last_mut().filter(|_| end || line.starts_with("el")) {
-                    if open != *at {
-                        *after = open;
-                    }
-                    open = if end { *after } else { *at };
-                }
-                if end {
-                    ifs.pop();
-                }
+                ifs.line(&body[t.lo + 1..t.hi], &mut open);
                 // (One in a parameter list is the head's own: V2 can't tell which parameters C builds.)
                 if open.0 == 0 {
                     head = None;
@@ -67,7 +79,12 @@ pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> 
             _ if open.1 > 0 => {}
             CT::Punct(';' | '}') if open.0 == 0 => head = None,
             CT::Punct('{') if open.0 == 0 => {
-                defs.extend(head.take().and_then(|start| definition(body, &toks[start..i], dialect, unlike)));
+                let def = head.take().and_then(|start| definition(body, &toks[start..i], dialect, unlike));
+                // Of the heads that the parts of an `#if` give one body, the first of each name counts.
+                let other = ifs.0.iter().any(|[at, after]| at != after);
+                if let Some(def) = def.filter(|new| !other || defs.iter().all(|d: &Def| d.name != new.name)) {
+                    defs.push(Def { other, ..def });
+                }
                 open.1 = 1;
             }
             kind => {
@@ -86,16 +103,17 @@ pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> 
 /// Whether a body names a `main` at depth 0 (15.5): one that isn't among the definitions too, an old-style
 /// `int main(argc, argv) int argc; { … }` or one whose `{` comes from a macro.
 pub fn names_main(body: &str, dialect: Dialect) -> bool {
-    let (mut depth, mut before) = (0usize, None);
+    let (mut open, mut ifs, mut before) = ((0usize, 0usize), Ifs::default(), None);
     cdecl::tokenize_in(body, dialect == Dialect::Cpp).windows(2).any(|t| {
         match t[0].kind {
-            CT::Punct('(' | '{') => depth += 1,
-            CT::Punct(')' | '}') => depth = depth.saturating_sub(1),
+            CT::Preproc => ifs.line(&body[t[0].lo + 1..t[0].hi], &mut open),
+            CT::Punct('(' | '{') => open.0 += 1,
+            CT::Punct(')' | '}') => open.0 = open.0.saturating_sub(1),
             _ => {}
         }
         // (`app.main()`, `app->main()` and `App::main()` call another.)
         let member = matches!(before.replace(t[0].kind), Some(CT::ColonColon | CT::Punct('.' | '>')));
-        depth == 0 && !member && t[0].kind == CT::Ident("main") && t[1].kind == CT::Punct('(')
+        open.0 == 0 && !member && t[0].kind == CT::Ident("main") && t[1].kind == CT::Punct('(')
     })
 }
 
@@ -161,7 +179,7 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect, unlike: &[String])
     let words = |w: &[&str]| kept[..open].iter().any(|t| matches!(t.kind, CT::Ident(x) if w.contains(&x)));
     let text = &body[head[0].lo..head[head.len() - 1].hi];
     let line = body[..kept[open - 1].lo].matches('\n').count() as u32 + 1;
-    let mut def = Def { name: name.to_string(), head: Err(String::new()), unsupported: None, rich: false, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]), line };
+    let mut def = Def { name: name.to_string(), head: Err(String::new()), unsupported: None, rich: false, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]), other: false, line };
     if head.iter().any(|t| t.kind == CT::Preproc) {
         return Some(def);
     }
@@ -222,6 +240,9 @@ pub fn star_skip(defs: &[&Def]) -> Option<String> {
     let first = defs[0];
     if first.name == "main" {
         return Some("it is main".into());
+    }
+    if first.other {
+        return Some("another part of an #if gives it another name".into());
     }
     if defs.iter().any(|d| d.is_static) {
         return Some("it is static".into());

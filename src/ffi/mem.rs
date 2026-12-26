@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{c_void, CStr, CString};
 use std::rc::Rc;
 
+use indexmap::IndexMap;
+
 use super::types::{CTy, StructDef};
 use crate::codec::vep::MAX_DEPTH;
 use crate::engines::handles::HandleRef;
@@ -30,8 +32,8 @@ pub(crate) struct Keep {
 
 thread_local! {
     /// What C's values gave each list and dict that they went back into (its first items, or its
-    /// fields), by address, while a built program's call asks (23.6).
-    pub(crate) static WRITTEN: RefCell<Option<HashMap<usize, Value>>> = const { RefCell::new(None) };
+    /// fields), by address, in the order they did, while a built program's call asks (23.6).
+    pub(crate) static WRITTEN: RefCell<Option<IndexMap<usize, Value>>> = const { RefCell::new(None) };
 }
 
 /// A list (`count` items of `elem`) or a dict (`count` 1, `elem` its struct) copied in.

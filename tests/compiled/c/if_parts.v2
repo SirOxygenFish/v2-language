@@ -1,0 +1,44 @@
+// requires: c
+// INTERNALS 15.3: V2 reads all parts of an #if, and heads in several parts may open one body. The first of each name
+// counts; `*` leaves out one with another name, which C may not have.
+@c names ```
+#ifndef _WIN32
+int add(int a, int b) {
+#else
+int add_win(int a, int b) {
+#endif
+    return a + b;
+}
+int twice(int n) { return 2 * n; }
+@export { * }
+```
+import { add, twice } from names
+print(add(2, 3), twice(4))
+try { import { add_win } from names } catch e { print(e.type + ": " + e.message) }
+// A thread's function, as portable code has it: the part C builds is the first.
+@c thread ```
+#include <stddef.h>
+#ifndef _WIN32
+void* run(void* arg) {
+#else
+DWORD WINAPI run(LPVOID arg) {
+#endif
+    return arg;
+}
+@export { * }
+```
+import { run } from thread
+print(run(null))
+// One named in a list is taken, whichever part it stands in.
+@c listed ```
+#ifdef _WIN32
+int add_win(int a, int b) {
+#else
+int add(int a, int b) {
+#endif
+    return a + b;
+}
+@export { add }
+```
+import { add as sum } from listed
+print(sum(4, 5))

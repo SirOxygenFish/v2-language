@@ -528,7 +528,7 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
     let whole = format!("{}()", sig.name);
     // Gives the type at `at` a name, so that the expressions stay short along a chain of structs; that name's.
     let mut check = |name: &str, key: String, holds: String, at: &str| {
-        if !seen.insert(format!("{key} {holds}")) {
+        if !seen.insert(format!("{name} {key} {holds}")) {
             return None;
         }
         let n = seen.len();
@@ -553,7 +553,7 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
         todo.extend(p.decl.as_ref().map(|d| (&p.c, named(&p.spelling), d.replace('@', "").trim().to_string(), format!("(*({})0)", d.replace('@', "(*)")))));
     }
     if !sig.ret_slice {
-        todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| matches!(sig.ret, CType::Int { .. }) || checked(sig.ret, &sig.ret_spelling)));
+        todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| checked(sig.ret, &sig.ret_spelling)));
     } else if !sig.ret_spelling.ends_with("string>") {
         let v = vector_type(&sig.ret_spelling);
         todo.push((&sig.ret_c, whole.clone(), v.to_string(), format!("(*({v}::value_type**)0)")));
@@ -813,16 +813,17 @@ mod tests {
 
     #[test]
     fn the_compiler_checks_the_types_v2_read() {
-        let body = "typedef int word;\nstruct s { word n; double at[2]; };\nint f(const struct s* p, word* w) { }\nstruct s g(int (*c)(struct s* v)) { }\nint plain(int* xs, char* text) { }\n";
+        let body = "typedef int word;\nstruct s { word n; double at[2]; };\nint f(const struct s* p, word* w) { }\nstruct s g(int (*c)(struct s* v)) { }\nint plain(int* xs, char* text) { }\nint again(int* xs) { }\n";
         let defs = super::super::c::definitions(body, crate::ffi::cdecl::Dialect::C, &[]);
         let sigs: Vec<(&str, &Sig)> = defs.iter().map(|d| (&*d.name, d.head.as_ref().unwrap())).collect();
         let g = library(body, &sigs, &[], false, &[]);
         let tail = g.source.rsplit_once(TAIL).unwrap().1;
         // One line each for a typedef, a struct, its fields and their items (once), and for a callback's result, whose
-        // name V2 doesn't keep. C's own types count only where they are pointed at or an int result.
+        // name V2 doesn't keep. C's own types count only where they are pointed at, and for each function: one compiler run
+        // names them all.
         let checks: Vec<&str> = tail.lines().filter_map(|l| l.strip_prefix("typedef __typeof__")?.rsplit_once("/* ")?.1.strip_suffix(" */")).collect();
-        assert_eq!(checks, ["f() for f()", "word for f()", "struct s for f()", "struct s for f()", "struct s for f()", "struct s for f()", "g() for g()", "plain() for plain()", "plain() for plain()"], "{tail}");
-        assert!(tail.contains("sizeof(*(__v2t3*)0) == 24 && __builtin_offsetof(__typeof__(*(__v2t3*)0), n) == 0 && sizeof((*(__v2t3*)0).n) == 4 && __builtin_offsetof(__typeof__(*(__v2t3*)0), at) == 8 && sizeof((*(__v2t3*)0).at) == 16 ? 1 : -1]"), "{tail}");
+        assert_eq!(checks, ["word for f()", "struct s for f()", "struct s for f()", "struct s for f()", "struct s for f()", "g() for g()", "plain() for plain()", "plain() for plain()", "again() for again()"], "{tail}");
+        assert!(tail.contains("sizeof(*(__v2t2*)0) == 24 && __builtin_offsetof(__typeof__(*(__v2t2*)0), n) == 0 && sizeof((*(__v2t2*)0).n) == 4 && __builtin_offsetof(__typeof__(*(__v2t2*)0), at) == 8 && sizeof((*(__v2t2*)0).at) == 16 ? 1 : -1]"), "{tail}");
         // What the compiler refused says which types those are, unless something else is wrong too.
         let line = |what: &str| tail.lines().position(|l| l.contains(what)).unwrap() + 1;
         let (word, s, wrap) = (line("/* word for"), line("/* struct s for"), line("__v2x_f"));

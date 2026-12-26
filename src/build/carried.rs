@@ -15,6 +15,8 @@ use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
+use indexmap::IndexMap;
+
 use crate::ffi::mem::WRITTEN;
 use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
@@ -358,7 +360,7 @@ const HOST_NATIVE: u8 = 4;
 #[derive(Default)]
 struct Same {
     sent: HashMap<usize, (u64, Value)>,
-    written: HashMap<usize, Value>,
+    written: IndexMap<usize, Value>,
 }
 
 struct Enc<'a> {
@@ -395,7 +397,7 @@ impl Enc<'_> {
         if let Some(id) = id {
             self.b.push(X_SAME);
             self.u64(id);
-            let given = self.same.written.remove(&addr).unwrap_or(Value::Null);
+            let given = self.same.written.swap_remove(&addr).unwrap_or(Value::Null);
             self.value(&given);
         }
         id.is_some()
@@ -899,7 +901,7 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
                 // function gives C's values back in the lists and dicts, also when it raised
                 // (12.2, 16.8).
                 let mut given: Vec<Value> = pos.iter().map(|v| if matches!(v, Value::List(_) | Value::Dict(_)) { v.clone() } else { Value::Null }).collect();
-                let outer = WRITTEN.replace(Some(HashMap::new()));
+                let outer = WRITTEN.replace(Some(IndexMap::new()));
                 let r = it.call_value(&f, pos, named, at).map_err(|f| it.raise(f, at));
                 let written = WRITTEN.replace(outer).unwrap_or_default();
                 if !reached_native(&f) {

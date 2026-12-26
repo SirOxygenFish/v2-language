@@ -139,5 +139,26 @@ left_out(() => { import { marked } from more })
 left_out(() => { import { top } from more })
 left_out(() => { import { at } from more })
 left_out(() => { import { twice } from more })
-left_out(() => { import { big } from wide })
+func big_one() {
+    import { big } from wide
+    print(big(5))
+}
+big_one()
 left_out(() => { import { each } from wide })
+// A macro of C's own type may begin after a function, or end before the block does.
+@c after {
+    int common(int a, int b) { return b ? common(b, a % b) : a; }
+    #define int long long
+    double grown(int n) { return n * 2.0; }
+    int fact(int n) { return n < 2 ? 1 : n * fact(n - 1); }
+    #undef int
+    @export { common, grown, fact }
+}
+@c cut {
+    #define int unsigned
+    int top_of(void) { return 4000000000; }
+    @export { top_of }
+}
+import { common, grown, fact } from after
+import { top_of } from cut
+print(common(12, 18), grown(4), fact(15), top_of())

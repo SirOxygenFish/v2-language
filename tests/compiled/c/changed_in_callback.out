@@ -20,3 +20,4 @@ ConvertError argument 1 ('n', const struct node*) of 'count': field 'next': fiel
 ConvertError argument 1 ('n', const struct node*) of 'count': value nested deeper than 256 levels
 argument 1 ('b', struct box*) of 'in_dict': after the call, field 'big': 18446744073709551615 does not fit in a V2 int {"xs": [9, 2], "big": 0}
 argument 1 ('b', uint64_t**) of 'in_list': after the call, item 1: item 1: 18446744073709551615 does not fit in a V2 int [[7, 2], [8, 4], [5, 6]]
+{"7": "ConvertError"}

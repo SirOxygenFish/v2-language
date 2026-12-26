@@ -542,7 +542,8 @@ unsafe fn word_result(ret: Word, c: &Compiled, sig: &Sig) -> Exec<Value> {
     Ok(match sig.ret {
         CType::Void => Value::Null,
         CType::Bool => Value::Bool(ret.i != 0),
-        CType::Int { size, signed } => int_result(ret.u, size, signed, &sig.name)?,
+        // (Whole: the shim widened it from the type that the compiler has, which a macro can make another than V2 reads.)
+        CType::Int { signed, .. } => int_result(ret.u, 8, signed, &sig.name)?,
         CType::F32 | CType::F64 => Value::Float(ret.d),
         CType::Str => str_result(ret.p as *mut c_void, &sig.name)?,
         // Copied, then given back to the library's own `free`, also when it isn't UTF-8; but not a literal or a static

@@ -122,3 +122,17 @@ let box = {xs: [1, 2], big: 0}
 try { in_dict(box) } catch e { print(e.message, box) }
 let rows = [[1, 2], [3, 4], [5, 6]]
 try { in_list(rows) } catch e { print(e.message, rows) }
+// One list in several places has the values of the last one, also where the call failed (a built program took any).
+@c places {
+    #include <stdint.h>
+    struct rows { int** rows; uint64_t big; };
+    void in_rows(struct rows* r) { for (int i = 0; i < 8; i++) r->rows[i][0] = i; r->big = UINT64_MAX; }
+    @export { in_rows }
+}
+import { in_rows } from places
+let last = {}
+for i in 0..10 {
+    let row = [0]
+    try { in_rows({rows: [row, row, row, row, row, row, row, row], big: 0}) } catch e { last[str(row[0])] = e.type }
+}
+print(last)
