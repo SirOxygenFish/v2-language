@@ -176,7 +176,7 @@ fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32) -> V
             l => l,
         }
         .to_string();
-        let message = j.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string();
+        let mut message = j.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string();
         // rustc's closing summaries repeat what came before.
         if ["aborting due to", "Some errors have detailed explanations", "For more information about"].iter().any(|p| message.starts_with(p)) {
             continue;
@@ -201,12 +201,22 @@ fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32) -> V
             _ => Place::Other,
         };
         let other = matches!(place, Place::Other);
+        let children = || j.get("children").and_then(|c| c.as_array()).into_iter().flatten();
+        let text = |c: &serde_json::Value| c.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string();
+        // What the message leaves out: which types don't match, a name's `use` or its spelling.
+        if let Some(label) = span.and_then(|s| s.get("label")).and_then(|l| l.as_str()).filter(|l| l.starts_with("expected ") && !message.contains(l)) {
+            message = format!("{message}: {label}");
+        }
+        for c in children().filter(|c| ["similar name", "importing"].iter().any(|w| text(c).contains(w))).take(1) {
+            if let Some(new) = c.pointer("/spans/0/suggested_replacement").and_then(|r| r.as_str()) {
+                message = format!("{message} — {}: {}", text(c), new.trim());
+            }
+        }
         out.push((place, severity, message));
         // A linker's failure carries its reason in a note (`rust-lld: error: undefined symbol:
         // …`, `cannot find -lfoo`): those lines are kept too.
         if other {
-            let children = j.get("children").and_then(|c| c.as_array()).into_iter().flatten();
-            for line in children.filter_map(|c| c.get("message").and_then(|m| m.as_str())).flat_map(str::lines) {
+            for line in children().map(text).collect::<Vec<_>>().iter().flat_map(|t| t.lines()) {
                 let line = line.trim().trim_start_matches("= note: ").trim();
                 if line.contains("error:") || line.contains("undefined") || line.contains("cannot find") {
                     out.push((Place::Other, "note".to_string(), line.to_string()));
@@ -1856,6 +1866,17 @@ mod tests {
             let found = rustc_diagnostics(&format!("{line}\n{other}\n"), &gen, 9);
             assert_eq!(found.len(), 1, "{line}");
             assert!(matches!(found[0].0, Place::Body(3, Some(5))) && found[0].1 == "error" && found[0].2 == "cannot find value `x`");
+        }
+        // The types, a name's `use` and its spelling stand beside the message.
+        for (message, label, help, new, want) in [
+            ("mismatched types", "expected `String`, found `&str`", "try using a conversion method", ".to_string()", "mismatched types: expected `String`, found `&str`"),
+            ("cannot find value `ys` in this scope", "not found in this scope", "a local variable with a similar name exists", "xs", "cannot find value `ys` in this scope — a local variable with a similar name exists: xs"),
+            ("cannot find type `HashMap` in this scope", "not found in this scope", "consider importing this struct", "use std::collections::HashMap;\n\n", "cannot find type `HashMap` in this scope — consider importing this struct: use std::collections::HashMap;"),
+            ("expected one of `.` or `;`, found `}`", "expected one of `.` or `;`", "", "", "expected one of `.` or `;`, found `}`"),
+        ] {
+            let child = serde_json::json!({"level": "help", "message": help, "spans": [{"suggested_replacement": new}]});
+            let line = serde_json::json!({"message": message, "level": "error", "spans": [{"file_name": "lib.rs", "line_start": 3, "column_start": 5, "is_primary": true, "label": label}], "children": [child]});
+            assert_eq!(rustc_diagnostics(&line.to_string(), &gen, 9)[0].2, want);
         }
     }
 
