@@ -112,6 +112,7 @@ local OPEN = setmetatable({}, {__mode = "k"})   -- coroutine -> its calls into V
 local UNITS = {}        -- wire unit id -> {env, kinds} (definitions) or {mod, name, kinds} (modules)
 local PENDING = {}      -- unit -> weak env -> {alias -> {stub, name}}: same-session stubs to replace
 local KNOWN_SRC = {}    -- short_src of a block chunk -> .v2 path
+local EXPRESSIONS = setmetatable({}, {__mode = "k"})   -- chunk of a block that is one expression -> its {line, code}
 local RELQ = {}         -- callable ids whose stubs died
 local OUT_SEGS, OUT_N, OUT_SIZE = {}, 0, 0
 local OUT_ID = 0
@@ -934,7 +935,11 @@ local function collect_frames(level)
     end
     local file = info.source ~= ADAPTER_SOURCE and info.source:match("^[@=](.*)")
     if file and info.what ~= "C" and info.currentline and info.currentline > 0 then
-      frames[#frames + 1] = {file = file, line = info.currentline,
+      local line, expr = info.currentline, EXPRESSIONS[info.func]
+      if expr then   -- Lua gives its last step the line of the `)` below it (compile): the code's last line
+        line = math.min(line, expr.line + select(2, expr.code:match("^.*%S"):gsub("\n", "")))
+      end
+      frames[#frames + 1] = {file = file, line = line,
                              func = info.what ~= "main" and (info.name or "?") or nil}
       last, between = level, true
     end
@@ -1231,8 +1236,7 @@ local function compile(source, file, line, env)
   local chunkname = "@" .. file
   local fn = load(prefix .. "return (" .. source .. "\n)", chunkname, "t", env)
   if fn then
-    -- Lua gives the expression's last step the line of the `)`: on the code's own, unless that ends in a comment.
-    fn = load(prefix .. "return (" .. source:gsub("%s+$", "") .. ")", chunkname, "t", env) or fn
+    EXPRESSIONS[fn] = {line = line, code = source}
   else
     local err
     fn, err = load(prefix .. source, chunkname, "t", env)

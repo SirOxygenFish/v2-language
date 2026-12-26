@@ -637,7 +637,7 @@ May port any of the three files (17.6); map lines with a `line - 1` offset; `col
 
 ### 14.6 lua.lua
 
-Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first, its `)` on the code's last line (else, after a comment, on the next), so an error in the expression is on its own line. A listed export that is no global is a field of the table the block returns, and becomes a global. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
+Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first, its `)` below the code, which may end in a comment; Lua gives the expression's last step that line, so a trace says the code's last one. A listed export that is no global is a field of the table the block returns, and becomes a global. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
 
 ## 15. Compiled blocks: the build bridge
 
