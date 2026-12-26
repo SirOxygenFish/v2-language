@@ -1064,24 +1064,33 @@ pub fn read_cap() -> usize {
 
 /// Read `r` to its end into `out`; `Ok(false)` once it holds more than `cap` bytes, which are not
 /// kept, so memory stays bounded by `cap` (a device or a program that never ends). `size`: what a
-/// regular file's metadata says, so its buffer is made once.
+/// regular file's metadata says, at most `cap`, so its buffer is made once.
 pub fn read_capped(mut r: impl Read, cap: usize, size: usize, out: &mut Vec<u8>) -> std::io::Result<bool> {
-    // (Room for one byte more: the end is seen in it, or that there is more than the cap.)
-    let _ = out.try_reserve_exact(if size > 0 { size.min(cap) + 1 } else { 1 << 16 });
-    loop {
-        if out.len() == out.capacity() {
-            out.reserve_exact(out.len().max(1 << 16).min(cap + 1 - out.len()));
-        }
-        let room = out.capacity() - out.len();
-        let more = r.by_ref().take(room as u64).read_to_end(out)?;
-        if out.len() > cap {
-            out.clear();
-            return Ok(false);
-        }
-        if more < room {
+    if size > 0 {
+        // (Room for one byte more: the end is seen in it.)
+        let _ = out.try_reserve_exact(size + 1);
+        if r.by_ref().take(size as u64 + 1).read_to_end(out)? <= size {
             return Ok(true);
         }
     }
+    // Room for 64 KB in each read: of a packet (a socket's, a pipe's in packet mode) what a read has no room
+    // for is lost, and some files in /proc take only reads of whole records.
+    let mut chunk = vec![0; 1 << 16];
+    while out.len() <= cap {
+        match r.read(&mut chunk) {
+            Ok(0) => return Ok(true),
+            Ok(n) => {
+                if out.capacity() - out.len() < n {
+                    out.reserve_exact(out.len().min(cap - out.len()).max(n));
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    out.clear();
+    Ok(false)
 }
 
 /// A child's stdout that ends when the child does. A descendant that called `setsid` is out of

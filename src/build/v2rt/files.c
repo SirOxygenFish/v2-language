@@ -748,19 +748,27 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
 
 /* -- the builtins ------------------------------------------------------------------------------- */
 
-/* What comes next from fd, after what b has: 1, 0 at the end, -errno on a failure, V2_PAST_CAP when b would hold more than
- * `cap` bytes. */
-int v2_read_on(int fd, Buf *b, size_t cap) {
-    if (b->len + 1 >= b->cap) { /* (room for a NUL, and for a byte past the cap, which tells that there is more) */
-        size_t more = b->len > 65536 ? b->len : 65536, left = cap + 1 - b->len;
-        b->p = v2_realloc(b->p, b->cap = b->len + (more < left ? more : left) + 1);
-    }
+static ssize_t read_some(int fd, char *to, size_t room) {
     ssize_t r;
-    while ((r = read(fd, b->p + b->len, b->cap - b->len - 1)) < 0 && errno == EINTR) {
+    while ((r = read(fd, to, room)) < 0 && errno == EINTR) {
     }
+    return r;
+}
+
+/* What comes next from fd, after what b has: 1, 0 at the end, -errno on a failure, V2_PAST_CAP when b would hold more than
+ * `cap` bytes. Each read has room for 64 KB or a multiple of it: of a packet (a socket's, a pipe's in packet mode) what
+ * a read has no room for is lost, and some files in /proc take only reads of whole records. */
+int v2_read_on(int fd, Buf *b, size_t cap) {
+    static char little[65536]; /* (often little comes: no block of this size is made for it) */
+    int small = b->len < sizeof little;
+    if (!small && b->cap - b->len <= sizeof little) {
+        size_t left = cap + 1 - b->len, more = b->len < left ? b->len : left;
+        b->p = v2_realloc(b->p, b->cap = b->len + (more > 2 * sizeof little ? more : 2 * sizeof little) + 1);
+    }
+    ssize_t r = small ? read_some(fd, little, sizeof little) : read_some(fd, b->p + b->len, (b->cap - b->len - 1) & ~(sizeof little - 1));
     if (r <= 0) return r < 0 ? -errno : 0;
-    b->len += (size_t)r;
-    b->p[b->len] = 0;
+    if (small) v2_buf_add(b, little, (size_t)r);
+    else b->p[b->len += (size_t)r] = 0;
     return b->len > cap ? V2_PAST_CAP : 1;
 }
 
@@ -780,11 +788,19 @@ static int read_path(const char *p, size_t n, Buf *b) {
         if ((fd = open(z, O_RDONLY | O_CLOEXEC)) < 0) return errno;
         struct stat st;
         if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
-            if ((uint64_t)st.st_size > (uint64_t)cap) {
-                close(fd);
-                return V2_PAST_CAP;
+            size_t size = (size_t)st.st_size;
+            ssize_t more = 1;
+            if (size <= cap) {
+                b->p = v2_alloc(b->cap = size + 2); /* (the end is seen in the byte more) */
+                while (more > 0 && b->len <= size)
+                    if ((more = read_some(fd, b->p + b->len, size + 1 - b->len)) > 0) b->len += (size_t)more;
+                b->p[b->len] = 0;
+                r = more < 0 ? errno : 0;
             }
-            b->p = v2_alloc(b->cap = (size_t)st.st_size + 2); /* (the end is seen in the byte more) */
+            if (more <= 0 || size >= cap) {
+                close(fd);
+                return more <= 0 ? r : V2_PAST_CAP;
+            }
         }
     }
     while ((r = v2_read_on(fd, b, cap)) == 1) {

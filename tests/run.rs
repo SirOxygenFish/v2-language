@@ -6646,6 +6646,46 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
     assert_eq!(stdout, format!("{device}\n{device}\n{} | null\n", exec.trim_start_matches("IOError: ").replace("'v2'", "'yes'")));
 }
 
+/// Each read of what doesn't say its size has room for 64 KB: of a packet (a socket's, a pipe's in packet mode) what a read
+/// has no room for is lost, and a file like /proc/self/pagemap takes only reads of whole records (5.10).
+#[test]
+fn a_read_has_room_for_a_whole_packet() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let records = "try { read_file(\"/proc/self/pagemap\") } catch e { print(e.message) }\n";
+    let home = home_with(&[("count.v2", "print(len(read_file(\"/dev/stdin\")))\n"), ("records.v2", records)]);
+    for file in ["count.v2", "records.v2"] {
+        ok(run_in_home(&home.0, &["build", file], &[]));
+    }
+    for built in [false, true] {
+        let program = |name: &str| {
+            let mut cmd = program_command(&if built { home.0.join(name) } else { PathBuf::from(BIN) }, &home.0);
+            cmd.args((!built).then(|| format!("{name}.v2"))).current_dir(&home.0);
+            cmd
+        };
+        for (socket, size, count) in [(false, 64, 1), (false, 4000, 60), (true, 100, 1), (true, 30_000, 20)] {
+            let mut fds = [0; 2];
+            // SAFETY: each writes two descriptors, owned from here on.
+            let (theirs, ours) = unsafe {
+                let made = if socket { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) } else { libc::pipe2(fds.as_mut_ptr(), libc::O_DIRECT | libc::O_CLOEXEC) };
+                assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+                (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
+            };
+            let mut cmd = program("count");
+            let child = cmd.stdin(theirs).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start the program");
+            drop(cmd); // (Its end of the pair.)
+            let mut packets = std::fs::File::from(ours);
+            for _ in 0..count {
+                packets.write_all(&vec![b'x'; size]).unwrap();
+            }
+            drop(packets);
+            let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\n", size * count), "built: {built}, socket: {socket}");
+        }
+        let out = finish(program("records").env("V2_TEST_MAX_READ", "600000"));
+        assert_eq!(ok(out).0, "cannot read '/proc/self/pagemap': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block\n", "built: {built}");
+    }
+}
+
 #[test]
 fn an_uncaught_error_starts_on_a_line_of_its_own() {
     // 2.4: with stdout and stderr one pipe or file (`2>&1`), the report of an error after
