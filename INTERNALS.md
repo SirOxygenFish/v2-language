@@ -482,7 +482,7 @@ Named arguments travel in `kwargs`, only to sessions with the cap; others get `A
 
 ### 10.9 Lua
 
-`null` is `nil` alone and `V2.null` in containers; lists and dicts are tables marked `V2.list`/`V2.dict`. An unmarked table without a metatable converts as a list (keys 1..n), a dict (string keys, sorted; no function, V2's included, among the values) or `[]`; `V2.bytes`, `V2Error`s and stubs convert too; any other table is a handle, as are other functions, userdata and threads.
+`null` is `nil` alone and `V2.null` in containers: a userdata, whose reads (`x.y`, `#x`, `pairs`) are an empty table's; lists and dicts are tables marked `V2.list`/`V2.dict`. An unmarked table without a metatable converts as a list (keys 1..n), a dict (string keys, sorted; no function, V2's included, among the values) or `[]`; `V2.bytes`, `V2Error`s and stubs convert too; any other table is a handle, as are other functions, userdata and threads.
 
 ---
 

@@ -8,7 +8,8 @@ Caps: "modules", "handles" and "reverse" (no "kwargs": Lua functions take positi
 How V2 values look in Lua (DOCS 9.1, INTERNALS 10.9):
 - null is nil where a value stands alone (block args, call arguments, results, a block's value).
   Inside lists and dicts it is the sentinel V2.null, so a list keeps its length and a dict its keys.
-  nil and V2.null both go out as null. (V2.null is truthy in Lua: compare with V2.null.)
+  nil and V2.null both go out as null. (V2.null is truthy in Lua: compare with V2.null. Its type() is
+  "userdata".)
 - int <-> Lua integer, float <-> Lua float (math.type keeps the kind: 1.0 stays a float; -0.0,
   nan and inf survive). Ints beyond 2^53 use the int tag both ways.
 - str <-> Lua string. A Lua string that is not valid UTF-8 is a ConvertError when sent as a value
@@ -127,8 +128,13 @@ local BOUND = setmetatable({}, {__mode = "k"})   -- object -> (method -> bound f
 ------------------------------------------------------------------------------------------------
 -- Sentinels, markers, V2Error
 
-local NULL = setmetatable({}, {
+-- A userdata, no table: a function that copies or merges tables within tables takes it as a value. It is
+-- true in Lua, so what `d.user and d.user.name` or `ipairs(d.items or {})` reads in it is as in an empty table.
+local NULL = io.open("/dev/null")
+NULL:close()
+debug.setmetatable(NULL, {
   __name = "v2.null", __tostring = function() return "null" end, __metatable = "v2.null",
+  __index = function() end, __len = function() return 0 end, __pairs = function() return next, {} end,
   __newindex = function() error("V2.null can't be changed", 2) end,
 })
 local LIST_MT = {__v2 = "list", __name = "v2.list"}

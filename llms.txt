@@ -368,9 +368,10 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
 
 - Lua 5.4+, found as `lua5.5`, `lua5.4` or `lua`.
 - Each block has its own globals over Lua's; `@export` names globals, or fields of the table the block
-  returns (`return M`), not `local`s. `nil` is null (`V2.null` inside lists and dicts); a table with
-  keys 1..n is a list, one with string keys a dict, `{}` an empty list (`V2.dict()` an empty dict); a
-  string that isn't UTF-8 is a `ConvertError` (`V2.bytes(s)` sends bytes).
+  returns (`return M`), not `local`s. `nil` is null (`V2.null` inside lists and dicts: compare with it,
+  `d.x == V2.null`, as it counts as true); a table with keys 1..n is a list, one with string keys a
+  dict, `{}` an empty list (`V2.dict()` an empty dict); a string that isn't UTF-8 is a `ConvertError`
+  (`V2.bytes(s)` sends bytes).
 - Functions, coroutines, userdata, tables with a metatable, tables holding functions by name and
   tables with any other keys (`{1, 2, x = 3}`) come back as handles: `h.x`, `h[k]` (Lua's keys: a
   list's first item is `h[1]`), `len(h)` (`#`), `str(h)`. `h.m(a)` is `h:m(a)` when `m` was written

@@ -1,0 +1,49 @@
+// requires: lua
+// A null inside lists and dicts is V2.null (DOCS chapter 5, INTERNALS 10.9): a value of its own, no table, so the usual
+// functions that copy, merge or show tables within tables leave it as it is.
+@lua kit {
+    function clone(t)
+        if type(t) ~= "table" then return t end
+        local copy = {}
+        for k, v in pairs(t) do copy[k] = clone(v) end
+        return copy
+    end
+    function deepcopy(orig)
+        if type(orig) ~= "table" then return orig end
+        local copy = {}
+        for k, v in next, orig, nil do copy[deepcopy(k)] = deepcopy(v) end
+        return setmetatable(copy, deepcopy(getmetatable(orig)))
+    end
+    function merge(a, b)
+        for k, v in pairs(b) do
+            if type(v) == "table" and type(a[k]) == "table" then merge(a[k], v) else a[k] = v end
+        end
+        return a
+    end
+    function dump(x)
+        if type(x) ~= "table" then return tostring(x) end
+        local parts = {}
+        for i, v in ipairs(x) do parts[i] = dump(v) end
+        return "{" .. table.concat(parts, " ") .. "}"
+    end
+    @export { clone, deepcopy, merge, dump }
+}
+import { clone, deepcopy, merge, dump } from kit
+print(clone({email: null}), clone([1, null, [null]]))
+print(deepcopy({email: null, tags: ["x", null]}))
+print(merge({a: {b: 1}}, {a: null}), merge({a: null}, {a: {b: 1}}))
+print(dump([1, null, [null]]))
+// It is itself wherever it goes, and true, as every value but nil and false.
+print(@lua(d: {a: null}) { {d.a == V2.null, d.a and "true", type(d.a), tostring(d.a), rawequal(d.a, V2.null)} })
+// What is read in it is as in an empty table; writing to it is an error.
+print(@lua(d: {user: null, items: null}) {
+    local n = #d.items
+    for _ in ipairs(d.items or {}) do n = n + 1 end
+    for _ in pairs(d.items or {}) do n = n + 1 end
+    return {d.user and d.user.name or "nobody", n}
+})
+try {
+    @lua(d: {user: null}) {
+        d.user.name = "Ada"
+    }
+} catch e { print(e.message) }
