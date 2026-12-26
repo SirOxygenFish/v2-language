@@ -1,0 +1,17 @@
+-9223372036854775808 9223372036854775807 -0.0 3.0 inf true
+false true ["", "zażółć 🎉"] [null, "a"] [null]
+73 173
+2.0 [3.0, 4.0] 5.0 3 7
+ConvertError argument 1 ('x', long long) of 'whole': expected an int, got float 43 3
+ConvertError argument 1 ('x', long long) of 'whole': expected an int, got bool 44 3
+ConvertError argument 8 ('h', int) of 'eight': 3000000000 does not fit in int (-2147483648..2147483647) 45 3
+ConvertError argument 1 ('s', const std::string&) of 'text': null is not a string 46 3
+ConvertError argument 1 ('s', const std::string&) of 'text': string contains a NUL byte at index 1 47 3
+ArityError whole() takes 1 argument (0 given) 48 3
+ArityError whole() takes 1 argument (2 given) 49 3
+ConvertError argument 1 ('s', const std::string&) of 'text': expected a str, got bytes 50 3
+"1.0;""2.0;"
+ForeignError Stop: at 6 22 4
+ForeignError below 0 22 4
+6
+false null handle hay

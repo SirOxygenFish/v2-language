@@ -174,6 +174,24 @@ pub struct V2At {
     col: u32,
 }
 
+/// A value that crosses as it is (`host_plain`): a null, bool, int, float, str or host value.
+#[repr(C)]
+pub struct V2Plain {
+    /// Its `X_*` node; `X_WROTE`: it is in the buffer.
+    x: u64,
+    word: PlainWord,
+    /// A str's length.
+    n: usize,
+}
+
+#[repr(C)]
+union PlainWord {
+    i: i64,
+    f: f64,
+    p: *const u8,
+    id: u64,
+}
+
 /// What the compiled code calls. One with an `out` returns 0 with the value in `*out`, 1 with the error in
 /// `*out`, or 2 when `exit()` ran in a V2 function called meanwhile (its code in `*out`).
 #[repr(C)]
@@ -184,6 +202,7 @@ pub struct V2Host {
     import: unsafe extern "C" fn(u32, u32, *mut V2Buf) -> c_int,
     follow: unsafe extern "C" fn(u64, *const c_char, usize, V2At, *mut V2Buf) -> c_int,
     call: unsafe extern "C" fn(u64, *const c_char, usize, *const u8, usize, V2At, *mut V2Buf) -> c_int,
+    plain: unsafe extern "C" fn(u64, *const V2Plain, c_int, V2At, *mut V2Plain, *mut V2Buf) -> c_int,
     get: unsafe extern "C" fn(u64, c_int, *const u8, usize, V2At, *mut V2Buf) -> c_int,
     set: unsafe extern "C" fn(u64, c_int, *const u8, usize, V2At, *mut V2Buf) -> c_int,
     len: unsafe extern "C" fn(u64, V2At, *mut V2Buf) -> c_int,
@@ -739,7 +758,21 @@ fn take(sm: &SourceMap, buf: V2Buf) -> Value {
 /// One call from the compiled code: `f` on the interpreter, its outcome into `*out`. A panic
 /// can't unwind into C: it ends the program as a panic does anywhere (6.5).
 fn serve(out: *mut V2Buf, f: impl FnOnce(&mut Interp) -> Exec<Value>) -> c_int {
-    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    serve_to(out, f, |it, v| {
+        let bytes = if WROTE.take() {
+            let mut b = vec![X_WROTE];
+            b.extend(encode_same(&it.sm, &v, SAME.take()));
+            b
+        } else {
+            encode(&it.sm, &v)
+        };
+        give(out, &bytes);
+    })
+}
+
+/// As `serve`, with what gives the compiled code the result.
+fn serve_to(out: *mut V2Buf, f: impl FnOnce(&mut Interp) -> Exec<Value>, done: impl FnOnce(&Interp, Value)) -> c_int {
+    let status = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: set by `run`, or by `call` from the borrow it was called with; the compiled
         // code runs on this thread only, inside a call this runtime made of it, which holds no
         // other borrow across it.
@@ -747,14 +780,7 @@ fn serve(out: *mut V2Buf, f: impl FnOnce(&mut Interp) -> Exec<Value>) -> c_int {
         WROTE.set(false);
         match f(it) {
             Ok(v) => {
-                let bytes = if WROTE.take() {
-                    let mut b = vec![X_WROTE];
-                    b.extend(encode_same(&it.sm, &v, SAME.take()));
-                    b
-                } else {
-                    encode(&it.sm, &v)
-                };
-                give(out, &bytes);
+                done(it, v);
                 0
             }
             Err(Flow::Error(e)) => {
@@ -768,7 +794,7 @@ fn serve(out: *mut V2Buf, f: impl FnOnce(&mut Interp) -> Exec<Value>) -> c_int {
             Err(Flow::Return(_) | Flow::Break | Flow::Continue) => unreachable!("only a V2 body returns, breaks or continues"),
         }
     }));
-    done.unwrap_or_else(|_| crate::engines::process::exit_now(101))
+    status.unwrap_or_else(|_| crate::engines::process::exit_now(101))
 }
 
 /// The bytes of a call's argument.
@@ -919,7 +945,7 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
                 let outer = WRITTEN.replace(Some(IndexMap::new()));
                 let r = it.call_value(&f, pos, named, at).map_err(|f| it.raise(f, at));
                 let written = WRITTEN.replace(outer).unwrap_or_default();
-                if !reached_native(&f) {
+                if reached_native(&f).is_none() {
                     return r;
                 }
                 let (v, raised) = match r {
@@ -941,17 +967,62 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
     })
 }
 
-/// Whether a call of `f` reached an extern's or compiled block's function: `f` is one, or a
-/// waiting import (12.7) the call settled to one.
-fn reached_native(f: &Value) -> bool {
-    let native = |v: &Value| matches!(v, Value::Func(c) if matches!(**c, Callable::Native(_)));
-    match f {
-        Value::Func(c) => match &**c {
-            Callable::Native(_) => true,
-            Callable::Waiting { resolved, .. } => resolved.get().is_some_and(native),
-            _ => false,
+/// `f(args)` for an extern's or a compiled block's function, none of its arguments a value that needs bytes or that C
+/// could change: called at once, as in a run. -1: `f` is another function.
+unsafe extern "C" fn host_plain(id: u64, args: *const V2Plain, n: c_int, at: V2At, got: *mut V2Plain, out: *mut V2Buf) -> c_int {
+    let f = kept(id);
+    let Some(f) = reached_native(&f) else { return -1 };
+    // SAFETY: the caller's array of `n`, up to 8, each word as its node says; `got` is the caller's too.
+    let args = unsafe { std::slice::from_raw_parts(args, n as usize) };
+    let mut values: [Value; 8] = std::array::from_fn(|_| Value::Null);
+    for (v, a) in values.iter_mut().zip(args) {
+        *v = unsafe {
+            match a.x as u8 {
+                X_NULL => Value::Null,
+                X_INT => Value::Int(a.word.i),
+                X_FLOAT => Value::Float(a.word.f),
+                X_STR => Value::str(&String::from_utf8_lossy(bytes(a.word.p, a.n))),
+                X_HOST => kept(a.word.id),
+                x => Value::Bool(x == X_TRUE),
+            }
+        };
+    }
+    serve_to(
+        out,
+        |it| {
+            let at = span_at(&it.sm, at);
+            it.call_native(f, &values[..args.len()], false, at)
         },
-        _ => false,
+        |it, v| {
+            let (x, word) = match v {
+                Value::Null => (X_NULL, PlainWord { i: 0 }),
+                Value::Bool(b) => (if b { X_TRUE } else { X_FALSE }, PlainWord { i: 0 }),
+                Value::Int(i) => (X_INT, PlainWord { i }),
+                Value::Float(f) => (X_FLOAT, PlainWord { f }),
+                v => {
+                    give(out, &encode(&it.sm, &v));
+                    (X_WROTE, PlainWord { i: 0 })
+                }
+            };
+            unsafe { got.write(V2Plain { x: x.into(), word, n: 0 }) };
+        },
+    )
+}
+
+/// The extern's or compiled block's function that a call of `f` reaches: `f` is one, or a
+/// waiting import (12.7) settled to one.
+fn reached_native(f: &Value) -> Option<&crate::ffi::call::NativeFn> {
+    let Value::Func(c) = f else { return None };
+    match &**c {
+        Callable::Native(f) => Some(f),
+        Callable::Waiting { resolved, .. } => match resolved.get()? {
+            Value::Func(c) => match &**c {
+                Callable::Native(f) => Some(f),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1678,6 +1749,7 @@ pub fn run(found: Found) -> i32 {
         import: host_import,
         follow: host_follow,
         call: host_call,
+        plain: host_plain,
         get: host_get,
         set: host_set,
         len: host_len,

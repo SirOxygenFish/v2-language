@@ -1,0 +1,65 @@
+// requires: cpp
+// Numbers, bools, texts, null and native pointers go to a compiled or an extern function as they are, also from a built
+// program (INTERNALS 23.6), up to eight of them; more, and a list among them, go as every value does.
+@cpp {
+    #include <stdexcept>
+    #include <string>
+    @import { back } from v2
+    long long whole(long long x) { return x; }
+    double real(double x) { return x; }
+    bool flipped(bool x) { return !x; }
+    std::string text(const std::string& s) { return s; }
+    const char* maybe(const char* s) { return s; }
+    void nothing() {}
+    int eight(int a, bool b, double c, const char* d, int e, int f, int g, int h) { return a + b + int(c) + d[0] + e + f + g + h; }
+    int nine(int a, bool b, double c, const char* d, int e, int f, int g, int h, int i) { return eight(a, b, c, d, e, f, g, h) + i; }
+    double with_list(double* xs, int n, double by) { for (int i = 0; i < n; i++) xs[i] *= by; return by; }
+    static std::string called(const char* args) {
+        const char* r = back(args);
+        if (!r) throw std::runtime_error(v2_last_error());
+        return r;
+    }
+    std::string twice(int n) {
+        if (n < 0) throw std::out_of_range("below 0");
+        std::string first = called("[1]");
+        return first + called("[2]");
+    }
+    @export { whole, real, flipped, text, maybe, nothing, eight, nine, with_list, twice }
+}
+import { whole, real, flipped, text, maybe, nothing, eight, nine, with_list, twice } from @cpp
+extern "c" as c {
+    void* memchr(const void* p, int c, size_t n);
+    size_t strlen(const char* s);
+    int abs(int x);
+}
+func show(f) {
+    try { print(f()) } catch e { print(e.type, e.message, e.line, len(e.trace)) }
+}
+print(whole(-9223372036854775807 - 1), whole(9223372036854775807), real(-0.0), real(3), real(1e308 * 10), str(real(1e308 * 10 - 1e308 * 10)) == "nan")
+print(flipped(true), flipped(false), [text(""), text("zażółć 🎉")], [maybe(null), maybe("a")], [nothing()])
+print(eight(1, true, 2.5, "A", 1, 1, 1, 1), nine(1, true, 2.5, "A", 1, 1, 1, 1, 100))
+let xs = [1.5, 2]
+print(with_list(xs, 2, 2), xs, with_list(xs, 0, 5), c.strlen("abc"), c.abs(-7))
+show(() => whole(1.5))
+show(() => whole(true))
+show(() => eight(1, true, 2.5, "A", 1, 1, 1, 3000000000))
+show(() => text(null))
+show(() => text("a\0b"))
+show(() => whole())
+show(() => whole(1, 2))
+show(() => text(b"ab"))
+// A call of V2 from the called function, whose own calls are plain ones too; what is thrown on the way comes out.
+let calls = 0
+func back(n) {
+    calls += whole(n)
+    if calls > 5 { throw error("Stop", "at " + text(str(calls))) }
+    return "${real(n)};"
+}
+show(() => twice(0))
+show(() => twice(0))
+show(() => twice(-1))
+print(calls)
+// A pointer comes back as a handle, and goes to the next call as itself.
+let hay = maybe("hay")
+let p = c.memchr("needle", 100, 6)
+print(p == null, c.memchr("needle", 122, 6), type(p), hay)

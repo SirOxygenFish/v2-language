@@ -541,7 +541,45 @@ int v2_follow(V *o, Str *name, int site) {
     return 0;
 }
 
+/* A call of a compiled block's or an extern's function whose arguments need no bytes, most of them: -1 when it isn't
+ * one, and nothing was called. C can change nothing in what it is given. */
+static int plain_call(V f, const V *pos, int n, int site, V *out) {
+    V2Plain args[8], got;
+    if (n > 8) return -1;
+    for (int i = 0; i < n; i++) {
+        V v = pos[i];
+        V2Plain *a = &args[i];
+        switch (v.t) {
+        case T_NULL: a->x = X_NULL; break;
+        case T_BOOL: a->x = v.i ? X_TRUE : X_FALSE; break;
+        case T_INT: a->x = X_INT, a->i = v.i; break;
+        case T_FLOAT: a->x = X_FLOAT, a->f = v.f; break;
+        case T_STR: a->x = X_STR, a->p = ((Str *)v.o)->p, a->n = ((Str *)v.o)->len; break;
+        case T_FOREIGN: a->x = X_HOST, a->id = id_of(v); break;
+        default: return -1;
+        }
+    }
+    V2Buf buf = {0};
+    int outer = cross(site);
+    int status = host->plain(id_of(f), args, n, at_of(site), &got, &buf);
+    if (status || got.x == X_WROTE) {
+        if (status >= 0) return crossed(outer, status, buf, out);
+        cur_site = outer;
+        return -1;
+    }
+    cur_site = outer;
+    if (out) *out = got.x == X_INT ? v2_int(got.i) : got.x == X_FLOAT ? v2_float(got.f) : got.x == X_NULL ? V2_NULLV : v2_bool(got.x == X_TRUE);
+    return 0;
+}
+
 int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names, int nn, int site, V *out) {
+    if (!method && !nn && ((Foreign *)f.o)->func) {
+        int failed = plain_call(f, pos, n, site, out);
+        if (failed >= 0) {
+            for (int i = 0; i < n; i++) v2_rel(&pos[i]);
+            return failed;
+        }
+    }
     Buf b = {0};
     Objs open = {0};
     /* A function may be an extern's or a compiled block's: what it is given is kept for its

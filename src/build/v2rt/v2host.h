@@ -22,6 +22,18 @@ typedef struct V2At {
     uint32_t file, line, col;
 } V2At;
 
+/* A null, bool, int, float, str or host value that crosses as it is (`V2Host.plain`). */
+typedef struct V2Plain {
+    uint64_t x; /* its X_* node; X_WROTE: it is in the buffer */
+    union {
+        int64_t i;
+        double f;
+        const char *p;
+        uint64_t id;
+    };
+    size_t n; /* a str's length */
+} V2Plain;
+
 /* What the program calls. One with an `out` returns 0 with the value in *out, 1 with the error in
  * *out, or 2 when exit() ran in a V2 function called meanwhile, the code in *out. `id` names a
  * value the runtime keeps for the program until `release`. */
@@ -39,6 +51,9 @@ typedef struct V2Host {
     int (*follow)(uint64_t id, const char *name, size_t name_len, V2At at, V2Buf *out);
     /* f(args), or h.method(args) in one round trip; args: [positional, [[name, value], …]] */
     int (*call)(uint64_t id, const char *method, size_t method_len, const uint8_t *args, size_t n, V2At at, V2Buf *out);
+    /* f(args) as they are, for a function of a compiled block or an `extern`: its result in *got or *out. -1: f is
+     * another one, and nothing was called */
+    int (*plain)(uint64_t id, const V2Plain *args, int n, V2At at, V2Plain *got, V2Buf *out);
     /* h.name (attr) or h[key]; and their assignments, with [key, value] */
     int (*get)(uint64_t id, int attr, const uint8_t *key, size_t n, V2At at, V2Buf *out);
     int (*set)(uint64_t id, int attr, const uint8_t *pair, size_t n, V2At at, V2Buf *out);
