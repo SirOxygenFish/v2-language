@@ -1241,7 +1241,7 @@ pub(crate) fn number_error<T>(message: &str, h: &crate::engines::handles::Handle
     let tag = &*h.tag;
     let js = matches!(tag, "js" | "ts");
     let hint = if h.is_native() {
-        crate::engines::handles::NATIVE_OPS.to_string()
+        h.native_ops().to_string()
     } else if int && h.big_int() {
         let (digits, float) = if js { ("h.toString()", "Number(h)") } else { ("str(h)", "float(h)") };
         format!("this integer needs more than 64 bits, which V2's int doesn't have: keep the math in the block, or use @{tag}(h) {{ {digits} }} for its digits or @{tag}(h) {{ {float} }}")
@@ -1864,8 +1864,9 @@ pub fn str_arg<'a>(v: &'a Value, func: &str, param: &str) -> Exec<&'a str> {
 fn not_a_str<T>(v: &Value, func: &str, param: &str) -> Exec<T> {
     match v {
         // A pathlib.Path or a JS URL: its text is str(h).
-        Value::Handle(_) => {
-            Err(flow("TypeError", format!("{func}() argument '{param}' must be a str, got handle")).hint(Some(format!("pass its text, as in {func}(str(h))"))))
+        Value::Handle(h) => {
+            let hint = if h.is_native() { h.native_ops().to_string() } else { format!("pass its text, as in {func}(str(h))") };
+            Err(flow("TypeError", format!("{func}() argument '{param}' must be a str, got handle")).hint(Some(hint)))
         }
         other => type_error(format!("{func}() argument '{param}' must be a str, got {}", other.type_name())),
     }

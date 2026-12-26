@@ -19,3 +19,19 @@ show(() => "${p:.2f}")
 show(() => to_json(p))
 show(() => to_json({a: [p]}))
 free(p)
+
+// A char* says how to get its text. As an argument that must be a str, no pointer is told to go through str().
+extern "c" as text {
+    char* strdup(const char* s);
+    void free(char* p);
+}
+let u = text.strdup("Ada")
+show(() => u + "!")
+show(() => u.upper())
+show(() => len(u))
+show(() => int(u))
+show(() => to_json([u]))
+show(() => read_file(u))
+show(() => from_json(u))
+show(() => read_file(malloc(0)))
+text.free(u)

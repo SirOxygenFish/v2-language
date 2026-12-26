@@ -491,7 +491,7 @@ fn not_json<T>(v: &Value, path: &[Step]) -> Exec<T> {
 #[inline(never)]
 fn handle_not_json<T>(h: &crate::engines::handles::HandleRef, path: &[Step]) -> Exec<T> {
     let how = if h.is_native() {
-        format!(" ({}; a native pointer isn't data)", crate::engines::handles::NATIVE_OPS)
+        format!(" ({}; a native pointer isn't data)", h.native_ops())
     } else {
         h.plain_way().map_or_else(|| " (use to_data(h) first)".to_string(), |w| format!(" ({w})"))
     };

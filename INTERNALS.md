@@ -705,7 +705,7 @@ Modes: a definition head, an `extern` body, a header. Calling conventions and at
 
 ### 16.6 Return conversion and native pointers
 
-`ConvertError: return value 18446744073709551615 of 'f' does not fit in a V2 int — declare the result as a signed 64-bit integer to get it as a negative number`; `ConvertError: the string 'f' returned is not valid UTF-8 (at byte 0)`. `Str` is never freed, `OwnedStr` freed by `__v2_free`, unless it stands in a loaded library (`dladdr`: a literal, a static buffer); NULL → `null`. A native pointer is a handle in `handles::NATIVE`, shown `<native sqlite3* 0x000001d2c3e4f5a0>`, equal by address, never freed; operations raise `TypeError: native pointers support no operations — pass them to extern functions`.
+`ConvertError: return value 18446744073709551615 of 'f' does not fit in a V2 int — declare the result as a signed 64-bit integer to get it as a negative number`; `ConvertError: the string 'f' returned is not valid UTF-8 (at byte 0)`. `Str` is never freed, `OwnedStr` freed by `__v2_free`, unless it stands in a loaded library (`dladdr`: a literal, a static buffer); NULL → `null`. A native pointer is a handle in `handles::NATIVE`, shown `<native sqlite3* 0x000001d2c3e4f5a0>`, equal by address, never freed; operations raise `TypeError: native pointers support no operations — pass them to extern functions`, on a `char*` `a char* is a pointer, not text — declare the function const char* to get a str` (`native_ops`).
 
 ### 16.7 The call path (`ffi/call.rs`)
 

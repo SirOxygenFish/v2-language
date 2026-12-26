@@ -489,7 +489,7 @@ static int value(JP *p, V *out) {
 /* from_json(text) (5.10). */
 int v2b_from_json(V *a, int site, V *out) {
     (void)site;
-    if (V2_HANDLE(a[0])) return v2_str_handle_fail("from_json", "text");
+    if (V2_HANDLE(a[0])) return v2_str_handle_fail(a[0], "from_json", "text");
     if (a[0].t != T_STR) return v2_fail("TypeError", "from_json() argument 'text' must be a str, got %s", v2_type_name(a[0]));
     Str *t = (Str *)a[0].o;
     JP p = {.s = (const unsigned char *)t->p, .n = t->len};
@@ -642,8 +642,9 @@ static int not_json(JW *w, V v) {
     /* A handle: to_data first, or the block for a type that can't convert (11.5). */
     if (V2_HANDLE(v)) {
         Str *plain = ((Foreign *)v.o)->plain;
-        const char *how = V2_NATIVE_PTR(v) ? V2_NATIVE_OPS "; a native pointer isn't data" : plain ? plain->p : "use to_data(h) first";
-        int r = v2_fail("TypeError", "cannot convert handle to JSON%s (%s)", path.p, how);
+        int native = V2_NATIVE_PTR(v);
+        const char *how = native ? v2_native_ops(v) : plain ? plain->p : "use to_data(h) first";
+        int r = v2_fail("TypeError", "cannot convert handle to JSON%s (%s%s)", path.p, how, native ? "; a native pointer isn't data" : "");
         free(path.p);
         return r;
     }

@@ -750,10 +750,17 @@ int v2_foreign_next(V *x, Iter *it, int two, V *a, V *b) {
 /* -- TypeErrors about handles (11.7; ops.rs handle_hint and operand_hint, builtins.rs
  *    number_error and str_arg) ------------------------------------------------------------------ */
 
+/* handles.rs native_ops */
+const char *v2_native_ops(V v) {
+    return strcmp(((Foreign *)v.o)->type->p, "char*") ? "native pointers support no operations — pass them to extern functions"
+                                                      : "a char* is a pointer, not text — declare the function const char* to get a str";
+}
+
 static void handle_hint(Buf *b, V v, const char *py, const char *js, const char *lua) {
     if (!V2_HANDLE(v)) return;
     if (V2_NATIVE_PTR(v)) {
-        v2_buf_str(b, " — native pointers support no operations: pass them to extern functions");
+        const char *ops = v2_native_ops(v), *dash = strstr(ops, " — ");
+        v2_buf_fmt(b, " — %.*s: %s", (int)(dash - ops), ops, dash + strlen(" — "));
         return;
     }
     const char *tag = ((Foreign *)v.o)->tag->p, *example = py;
@@ -805,7 +812,7 @@ int v2_number_fail(V h, int is_int, const char *fmt, ...) {
     const char *tag = ((Foreign *)h.o)->tag->p;
     int js = !strcmp(tag, "js") || !strcmp(tag, "ts");
     if (V2_NATIVE_PTR(h))
-        v2_buf_str(&hint, V2_NATIVE_OPS);
+        v2_buf_str(&hint, v2_native_ops(h));
     else if (is_int && big(h))
         v2_buf_fmt(&hint, "this integer needs more than 64 bits, which V2's int doesn't have: keep the math in the block, or use @%s(h) { %s } for its digits or @%s(h) { %s }", tag,
                    js ? "h.toString()" : "str(h)", tag, js ? "Number(h)" : "float(h)");
@@ -817,9 +824,10 @@ int v2_number_fail(V h, int is_int, const char *fmt, ...) {
     return r;
 }
 
-int v2_str_handle_fail(const char *f, const char *param) {
+int v2_str_handle_fail(V h, const char *f, const char *param) {
     Buf hint = {0};
-    v2_buf_fmt(&hint, "pass its text, as in %s(str(h))", f);
+    if (V2_NATIVE_PTR(h)) v2_buf_str(&hint, v2_native_ops(h));
+    else v2_buf_fmt(&hint, "pass its text, as in %s(str(h))", f);
     int r = v2_fail_hint("TypeError", hint.p, "%s() argument '%s' must be a str, got handle", f, param);
     free(hint.p);
     return r;

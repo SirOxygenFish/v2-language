@@ -207,7 +207,7 @@ typedef struct Foreign {
 
 /* A native pointer (16.6): it goes only to extern functions, and its messages say so. */
 #define V2_NATIVE_PTR(v) (V2_HANDLE(v) && ((Foreign *)(v).o)->native)
-#define V2_NATIVE_OPS "native pointers support no operations — pass them to extern functions"
+const char *v2_native_ops(V v);
 
 typedef struct TraceEnt {
     Str *name; /* NULL: the top level */
@@ -1293,7 +1293,7 @@ int v2_operand_fail(V a, V b, const char *example, const char *fmt, ...);
 /* int(h), float(h), the :.2f format (5.10): the TypeError, and what to write instead. */
 int v2_number_fail(V h, int is_int, const char *fmt, ...);
 /* f(h) where f takes a str: a pathlib.Path or a JS URL, whose text is str(h) (5.10). */
-int v2_str_handle_fail(const char *f, const char *param);
+int v2_str_handle_fail(V h, const char *f, const char *param);
 _Noreturn void v2_carried_exit(int code);
 _Noreturn void v2_carried_stop(int code); /* at once, as when the output's reader went away (6.5) */
 /* What native code buffered for stdout, written by the runtime that carries the program before
@@ -1327,7 +1327,7 @@ void v2_frame_text(Buf *b, TraceEnt t);
 /* -- the arguments of builtins and methods ----------------------------------------------------- */
 
 static inline int v2_arg_str(V v, const char *f, const char *param, Str **out) {
-    if (V2_HANDLE(v)) return v2_str_handle_fail(f, param);
+    if (V2_HANDLE(v)) return v2_str_handle_fail(v, f, param);
     if (v.t != T_STR) return v2_fail("TypeError", "%s() argument '%s' must be a str, got %s", f, param, v2_type_name(v));
     *out = (Str *)v.o;
     return 0;

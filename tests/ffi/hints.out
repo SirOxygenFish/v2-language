@@ -8,3 +8,19 @@ TypeError: cannot convert handle to JSON (native pointers support no operations 
   hint: null
 TypeError: cannot convert handle to JSON at ["a"][0] (native pointers support no operations — pass them to extern functions; a native pointer isn't data)
   hint: null
+TypeError: unsupported operand types for +: 'handle' and 'str' — a char* is a pointer, not text: declare the function const char* to get a str
+  hint: null
+TypeError: a char* is a pointer, not text — declare the function const char* to get a str
+  hint: null
+TypeError: a char* is a pointer, not text — declare the function const char* to get a str
+  hint: null
+TypeError: int() can't convert handle
+  hint: a char* is a pointer, not text — declare the function const char* to get a str
+TypeError: cannot convert handle to JSON at [0] (a char* is a pointer, not text — declare the function const char* to get a str; a native pointer isn't data)
+  hint: null
+TypeError: read_file() argument 'path' must be a str, got handle
+  hint: a char* is a pointer, not text — declare the function const char* to get a str
+TypeError: from_json() argument 'text' must be a str, got handle
+  hint: a char* is a pointer, not text — declare the function const char* to get a str
+TypeError: read_file() argument 'path' must be a str, got handle
+  hint: native pointers support no operations — pass them to extern functions

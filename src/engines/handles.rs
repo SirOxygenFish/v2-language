@@ -38,11 +38,16 @@ pub struct HandleRef {
 /// releases) is ever sent for them.
 pub const NATIVE: usize = usize::MAX;
 
-/// What every operation on a native pointer raises (16.6), and the hint wherever a message would
-/// otherwise suggest a block or `to_data` for a handle.
-pub const NATIVE_OPS: &str = "native pointers support no operations — pass them to extern functions";
-
 impl HandleRef {
+    /// What every operation on a native pointer raises (16.6), and the hint wherever a message would
+    /// otherwise suggest a block or `to_data` for a handle.
+    pub fn native_ops(&self) -> &'static str {
+        match &*self.type_name {
+            "char*" => "a char* is a pointer, not text — declare the function const char* to get a str",
+            _ => "native pointers support no operations — pass them to extern functions",
+        }
+    }
+
     /// For a value that `to_data` can't make data of (a date, a Decimal), the block that can, as
     /// in `@py(h) { h.isoformat() }` (11.5).
     pub fn plain_way(&self) -> Option<String> {
@@ -209,7 +214,7 @@ impl Interp {
     /// The TypeError of any operation on a native pointer (16.6).
     fn native_op(&self, h: &HandleRef, at: Span) -> Exec<()> {
         if h.is_native() {
-            return self.fail_at("TypeError", NATIVE_OPS, at);
+            return self.fail_at("TypeError", h.native_ops(), at);
         }
         Ok(())
     }

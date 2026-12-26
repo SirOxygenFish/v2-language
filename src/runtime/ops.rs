@@ -185,7 +185,7 @@ fn unsupported<T>(op: &str, a: &Value, b: &Value) -> Exec<T> {
 pub fn handle_hint(v: &Value, py: &str, js: &str, lua: &str) -> String {
     let Value::Handle(h) = v else { return String::new() };
     if h.is_native() {
-        return " — native pointers support no operations: pass them to extern functions".into();
+        return format!(" — {}", h.native_ops().replace(" — ", ": "));
     }
     let (tag, example) = match &*h.tag {
         "js" => ("js", js),
