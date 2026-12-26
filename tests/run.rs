@@ -4261,6 +4261,20 @@ fn long_texts_and_their_lines_take_their_memory_once() {
     }
 }
 
+/// The frame a function keeps has room for its own names alone, and the collector notes little about each value it
+/// goes over, about a list that only one value holds and that leads nowhere nothing (5.1).
+#[test]
+fn many_functions_and_much_data_take_little_memory() {
+    let functions = "let fs = []\nfor i in 0..300000 { fs.push(() => i) }\nprint(len(fs), fs[7]())\n";
+    let data = "let fs = []\nfor i in 0..3 { fs.push(() => i) }\nlet rows = []\nfor i in 0..600000 { rows.push([i]) }\nprint(len(rows), fs[2]())\n";
+    let home = home_with(&[("functions.v2", functions), ("data.v2", data)]);
+    for (name, limit, want) in [("functions", 145, "300000 7\n"), ("data", 160, "600000 2\n")] {
+        let mut cmd = program_command(Path::new(BIN), &home.0);
+        cmd.arg(format!("{name}.v2")).current_dir(&home.0);
+        assert_eq!(finish(with_limit(&mut cmd, libc::RLIMIT_AS, limit << 20)), (Some(0), want.into(), String::new()), "{name}");
+    }
+}
+
 /// An `exec` that can't start its program leaves none of the pipes it made open: with room for 7 or 8 descriptors
 /// (three are the standard streams) a file can still be read after several.
 #[test]

@@ -1,7 +1,8 @@
 //! Frames and environments (INTERNALS 5.6).
 
 use std::cell::{Cell, RefCell, UnsafeCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::rc::{Rc, Weak};
 
@@ -73,7 +74,7 @@ thread_local! {
     static COUNTS: Counts = const { Counts { made: Cell::new(0), at: Cell::new(NEVER), ticks: Cell::new(0) } };
     /// The strings, bytes and handles counted toward the next collection, by address: each
     /// counts once, however many frames reach it.
-    static COUNTED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    static COUNTED: RefCell<HashSet<usize, ByAddress>> = RefCell::new(HashSet::default());
     /// Slot arrays of frames that are gone: a malloc and a free less per call.
     static SPARE: RefCell<Vec<Vec<Option<Slot>>>> = const { RefCell::new(Vec::new()) };
     /// Frames that were left with nothing else holding them, emptied, for `new_frame` to reuse:
@@ -129,7 +130,8 @@ pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
         debug_assert_eq!(f.window.get(), 0);
         return env;
     }
-    let mut slots = SPARE.with(|s| s.borrow_mut().pop()).unwrap_or_default();
+    // (An array of its own is as long as the frame's names: a program may keep a million frames.)
+    let mut slots = SPARE.with(|s| s.borrow_mut().pop()).unwrap_or_else(|| Vec::with_capacity(layout.len()));
     slots.resize_with(layout.len(), || None);
     borrowed(layout, slots, parent)
 }
@@ -857,7 +859,8 @@ pub fn collect() {
         dead[k] = true;
     }
     let kept: Vec<Weak<Frame>> = seeds.iter().zip(dead).filter(|(_, d)| !d).map(|(f, _)| Rc::downgrade(f)).collect();
-    let live = found.as_ref().map_or(0, |f| f.live);
+    // (`None`: more than a walk can count, so it is the last one.)
+    let live = found.as_ref().map_or(usize::MAX, |f| f.live);
     let _ = GC.try_with(|g| {
         let mut g = g.borrow_mut();
         g.remembered.extend(kept);
@@ -895,13 +898,13 @@ enum Node {
 }
 
 impl Node {
-    fn count(&self) -> usize {
+    fn addr(&self) -> usize {
         match self {
-            Node::Frame(f) => Rc::strong_count(f),
-            Node::List(l) => l.strong_count(),
-            Node::Dict(d) => d.strong_count(),
-            Node::Func(f) => f.strong_count(),
-            Node::Error(e) => Rc::strong_count(e),
+            Node::Frame(f) => Rc::as_ptr(f) as usize,
+            Node::List(l) => l.addr(),
+            Node::Dict(d) => d.addr(),
+            Node::Func(f) => f.addr(),
+            Node::Error(e) => Rc::as_ptr(e) as usize,
         }
     }
 
@@ -950,6 +953,23 @@ fn leads_nowhere(v: &Value) -> bool {
     !matches!(v, Value::List(_) | Value::Dict(_) | Value::Func(_) | Value::Error(_))
 }
 
+/// How many items a list or dict has whose items all lead nowhere, each given to `f`; `None` for any other value.
+fn each_plain(v: &Value, f: impl FnMut(&Value)) -> Option<usize> {
+    match v {
+        Value::List(l) => {
+            let items = l.try_borrow().ok().filter(|items| items.iter().all(leads_nowhere))?;
+            items.iter().for_each(f);
+            Some(items.len())
+        }
+        Value::Dict(d) => {
+            let map = d.try_borrow().ok().filter(|map| map.values().all(leads_nowhere))?;
+            map.values().for_each(f);
+            Some(map.len())
+        }
+        _ => None,
+    }
+}
+
 /// A reference a walk follows.
 enum Ref<'a> {
     Value(&'a Value),
@@ -991,19 +1011,77 @@ impl Ref<'_> {
     }
 }
 
-/// A value a walk reached: the value, its address, its references from walked
-/// values, where its own references start and end in the walk's list of them, how many items
-/// it has and what its strings, bytes and handles weigh, whether it is walked, and whether it
-/// may be.
+/// A value a walk reached. A program may have millions: 40 bytes each.
 struct Entry {
     node: Node,
-    addr: usize,
-    refs: usize,
-    edges: (usize, usize),
-    items: usize,
-    held: usize,
+    /// How many of its holders weren't found among the walked ones (`left`).
+    left: u32,
+    /// Where its own references start in the walk's list of them, and how many they are.
+    edges: (u32, u32),
+    /// Its items, and what its strings, bytes and handles weigh.
+    weight: usize,
     walked: bool,
+    /// Not to be walked.
     closed: bool,
+}
+
+const _: () = assert!(size_of::<Entry>() == 40);
+
+/// What stays of `holders` until a walk finds them, one by one. `u32::MAX` stands for so many or more and is
+/// never counted down: such a value lives.
+fn left(holders: usize) -> u32 {
+    u32::try_from(holders).unwrap_or(u32::MAX)
+}
+
+/// Hashes an address with one multiplication: a program doesn't choose its addresses, so it can't make them collide.
+#[derive(Default)]
+struct Address(u64);
+
+impl Hasher for Address {
+    fn write_usize(&mut self, at: usize) {
+        let m = u128::from(at as u64) * 0x9e37_79b9_7f4a_7c15;
+        self.0 = m as u64 ^ (m >> 64) as u64;
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only addresses");
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type ByAddress = BuildHasherDefault<Address>;
+
+/// Where the values a walk reached are in its list, by address: in each place the low half of an address (in blocks of
+/// 16 bytes) and the value's position from 1 on; 0 is a free one. At most half of them are taken, and past one that
+/// another has the next is looked at.
+struct Places(Vec<(u32, u32)>);
+
+impl Places {
+    fn of(nodes: &[Entry]) -> Places {
+        let mut all = Places(vec![(0, 0); (nodes.len() * 4).next_power_of_two()]);
+        for (k, e) in nodes.iter().enumerate() {
+            let addr = e.node.addr();
+            let at = all.find(nodes, addr).expect_err("each value once");
+            all.0[at] = ((addr >> 4) as u32, k as u32 + 1);
+        }
+        all
+    }
+
+    /// The value at `addr`, or the free place for it.
+    fn find(&self, nodes: &[Entry], addr: usize) -> Result<u32, usize> {
+        let last = self.0.len() - 1;
+        let mut at = ((addr >> 4) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) as usize >> 32 & last;
+        loop {
+            match self.0[at] {
+                (_, 0) => return Err(at),
+                (low, k) if low == (addr >> 4) as u32 && nodes[k as usize - 1].node.addr() == addr => return Ok(k - 1),
+                _ => at = (at + 1) & last,
+            }
+        }
+    }
 }
 
 /// What a walk found.
@@ -1046,8 +1124,8 @@ fn below(f: &Frame, seed: usize) -> bool {
 /// A walk's lists, kept for the next one so a small walk allocates nothing.
 struct Scratch {
     nodes: Vec<Entry>,
-    edges: Vec<usize>,
-    todo: Vec<usize>,
+    edges: Vec<u32>,
+    todo: Vec<u32>,
     live: Vec<bool>,
 }
 
@@ -1065,7 +1143,7 @@ thread_local! {
 /// nothing. Nor is a frame older than the seeds, or one checked before whose group was big: it was
 /// checked when it was left, and a chain of closures, each over the frame before (built by a loop
 /// or by recursion), would make every walk go back to the first one. `None`: more than `budget`
-/// items or `max_nodes` values.
+/// items or `max_nodes` values, or more of either than a `u32` counts.
 fn walk(seeds: &[Env], lazy: bool, budget: usize, max_nodes: usize) -> Option<Found> {
     // Made in place: copied out, it cost more than a small walk.
     let mut found = None;
@@ -1089,28 +1167,44 @@ fn walk(seeds: &[Env], lazy: bool, budget: usize, max_nodes: usize) -> Option<Fo
 fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) {
     let Scratch { nodes, edges, todo, live } = scratch;
     let n = seeds.len();
+    if n > u32::MAX as usize {
+        return;
+    }
+    // A seed's owner is a holder that isn't a reference from a walked value.
     // SAFETY: as above.
-    nodes.extend(seeds.iter().map(|s| Entry { node: unsafe { Ref::Frame(s).node() }.expect("a frame"), addr: Rc::as_ptr(s) as usize, refs: 0, edges: (0, 0), items: 0, held: 0, walked: true, closed: false }));
+    nodes.extend(seeds.iter().map(|s| Entry { node: unsafe { Ref::Frame(s).node() }.expect("a frame"), left: left(Rc::strong_count(s) - 1), edges: (0, 0), weight: 0, walked: true, closed: false }));
     let youngest = seeds.iter().map(|s| s.born.get()).max().unwrap_or(0);
     let checked = seeds.first().map_or(0, |s| Rc::as_ptr(s) as usize);
-    let mut seen = None;
-    let mut counted = Vec::new();
-    // Found by address in that list while it is short, then through a map.
-    let index = |nodes: &[Entry]| nodes.iter().enumerate().map(|(k, e)| (e.addr, k)).collect::<HashMap<usize, usize>>();
-    let mut by_addr = (n >= 32).then(|| index(nodes));
-    todo.extend((0..n).rev());
-    // Holders that aren't references from walked values: a seed's owner.
-    let ours = |k: usize| usize::from(k < n);
+    let mut found = Found { dead: Vec::new(), frames: Vec::new(), work: 0, live: 0, held: 0, counted: Vec::new() };
+    let mut seen: HashSet<usize, ByAddress> = HashSet::default();
+    // Lists and dicts that are in no node (`each_plain`).
+    let mut plain = 0;
+    // Found by address in that list while it is short, then through a table.
+    let mut places = (n >= 32).then(|| Places::of(nodes));
+    todo.extend((0..n as u32).rev());
     while let Some(k) = todo.pop() {
+        let k = k as usize;
         // SAFETY: as above; a copy, as `nodes` grows under it.
         let node = ManuallyDrop::new(unsafe { std::ptr::read(&nodes[k].node) });
         let first = edges.len();
         // A frame that keeps nothing isn't work, wherever a run has one (`stand_in`).
         let skips = |r: &Ref<'_>| matches!(r, Ref::Frame(f) if hollow(f));
         let own = usize::from(!matches!(&*node, Node::Frame(f) if hollow(f)));
-        let mut items = 0;
+        let mut items = own;
         let mut held = 0;
         let mut over = false;
+        let mut weigh = |v: &Value| {
+            if let Some((at, w)) = weight(v) {
+                // Once per walk, and in a check at a scope exit once until the next
+                // collection: a value many frames reach counts once.
+                if seen.insert(at) && (!lazy || !COUNTED.with(|c| c.borrow().contains(&at))) {
+                    held += w;
+                    if lazy {
+                        found.counted.push(at);
+                    }
+                }
+            }
+        };
         node.each(&mut |r| {
             if budget == 0 {
                 over = true;
@@ -1120,38 +1214,41 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
             items += usize::from(!skips(&r)) * own;
             let Some((addr, count)) = r.target() else {
                 if let Ref::Value(v) = r {
-                    if let Some((at, w)) = weight(v) {
-                        // Once per walk, and in a check at a scope exit once until the next
-                        // collection: a value many frames reach counts once.
-                        if seen.get_or_insert_with(HashSet::new).insert(at) && (!lazy || !COUNTED.with(|c| c.borrow().contains(&at))) {
-                            held += w;
-                            if lazy {
-                                counted.push(at);
-                            }
-                        }
-                    }
+                    weigh(v);
                 }
                 return true;
             };
-            let found = match &by_addr {
-                Some(map) => map.get(&addr).copied(),
-                None => nodes.iter().position(|e| e.addr == addr),
+            if let (1, Ref::Value(v)) = (count, &r) {
+                // Data that only this value holds and that leads nowhere lives as it does: with it, in no node.
+                if let Some(many) = each_plain(v, &mut weigh) {
+                    items += 1 + many;
+                    plain += 1;
+                    over = budget < many;
+                    budget = budget.saturating_sub(many);
+                    return !over;
+                }
+            }
+            let known = match &places {
+                Some(all) => all.find(nodes, addr),
+                None => nodes.iter().position(|e| e.node.addr() == addr).map(|j| j as u32).ok_or(0),
             };
-            let j = match found {
-                Some(j) => {
-                    let e = &mut nodes[j];
-                    e.refs += 1;
+            let j = match known {
+                Ok(j) => {
+                    let e = &mut nodes[j as usize];
+                    if e.left != u32::MAX {
+                        e.left = e.left.saturating_sub(1);
+                    }
                     // Every holder found: walk it too.
-                    if !e.walked && !e.closed && e.refs + ours(j) == count {
+                    if e.left == 0 && !e.walked && !e.closed {
                         e.walked = true;
                         todo.push(j);
                     }
                     j
                 }
-                None => {
+                Err(at) => {
                     // SAFETY: as above.
                     let Some(node) = (unsafe { r.node() }) else { return true };
-                    let j = nodes.len();
+                    let j = nodes.len() as u32;
                     // Made before the frame checked (wrapping like the ticks), or checked before
                     // with a big group and not the checked frame's own nested call: a chain built
                     // by recursion would be walked at every level.
@@ -1159,13 +1256,14 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
                         && matches!(&node, Node::Frame(f) if (youngest.wrapping_sub(f.born.get()) as i32) > 0
                             || (f.remembered.get() && f.weight.get() > SMALL_GROUP && !below(f, checked)));
                     let walked = !lazy || (count == 1 && !closed);
-                    nodes.push(Entry { node, addr, refs: 1, edges: (0, 0), items: 0, held: 0, walked, closed });
-                    match &mut by_addr {
-                        Some(map) => {
-                            map.insert(addr, j);
+                    nodes.push(Entry { node, left: left(count - 1), edges: (0, 0), weight: 0, walked, closed });
+                    match &mut places {
+                        Some(all) if nodes.len() * 2 <= all.0.len() => all.0[at] = ((addr >> 4) as u32, j + 1),
+                        None if j < 32 => {}
+                        _ => {
+                            places = None; // (Its memory first.)
+                            places = Some(Places::of(nodes));
                         }
-                        None if j >= 32 => by_addr = Some(index(nodes)),
-                        None => {}
                     }
                     if walked {
                         todo.push(j);
@@ -1176,28 +1274,27 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
             edges.push(j);
             true
         });
-        if over || nodes.len() > max_nodes {
+        if over || nodes.len() + plain > max_nodes || nodes.len().max(edges.len()) > u32::MAX as usize {
             return;
         }
-        nodes[k].edges = (first, edges.len());
-        nodes[k].items = items + own;
-        nodes[k].held = held;
+        nodes[k].edges = (first as u32, (edges.len() - first) as u32);
+        nodes[k].weight = items + held;
+        found.work += items;
+        found.held += held;
     }
+    drop(places);
     // What something outside holds lives, with all it reaches.
     live.resize(nodes.len(), false);
-    todo.extend((0..nodes.len()).filter(|&k| nodes[k].refs + ours(k) < nodes[k].node.count()));
+    todo.extend((0..nodes.len() as u32).filter(|&k| nodes[k as usize].left > 0));
     while let Some(k) = todo.pop() {
-        if !std::mem::replace(&mut live[k], true) {
-            let (a, b) = nodes[k].edges;
-            todo.extend_from_slice(&edges[a..b]);
+        if !std::mem::replace(&mut live[k as usize], true) {
+            let (first, many) = nodes[k as usize].edges;
+            todo.extend_from_slice(&edges[first as usize..][..many as usize]);
         }
     }
-    let found = out.insert(Found { dead: Vec::new(), frames: Vec::new(), work: 0, live: 0, held: 0, counted });
     for (k, (e, &l)) in nodes.iter().zip(live.iter()).enumerate() {
-        found.work += e.items;
-        found.held += e.held;
         if l {
-            found.live += e.items + e.held;
+            found.live += e.weight;
             continue;
         }
         if k < n {
@@ -1207,6 +1304,7 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
             found.frames.push(Env::clone(f));
         }
     }
+    *out = Some(found);
 }
 
 #[cfg(test)]
@@ -1341,6 +1439,43 @@ mod tests {
         assert!(weak.upgrade().is_some(), "too big to check when it was left");
         collect();
         assert!(weak.upgrade().is_none(), "a collection has no budget");
+    }
+
+    /// Each reference and each value is an item, 16 bytes of a text weigh one, and data that leads nowhere counts the
+    /// same though it has no node (5.1).
+    #[test]
+    fn what_a_walk_counts() {
+        let frame = frame();
+        let closure = closure_in(&frame);
+        declare(&frame, "box".into(), Value::list(vec![Value::Int(1), Value::str(&"x".repeat(32)), Value::Int(2)]), false);
+        let mut map = crate::runtime::value::DictMap::new();
+        map.insert("a".into(), Value::Int(1));
+        declare(&frame, "big".into(), Value::dict(map), false);
+        let counts = |lazy, budget, values| walk(std::slice::from_ref(&frame), lazy, budget, values).map(|f| (f.dead.len(), f.work, f.held, f.live));
+        // The frame and its three, the closure and its frame, the list and its three, the dict and its one.
+        assert_eq!(counts(false, 100, 100), Some((0, 12, 2, 14)), "the closure is held here, so all of it lives");
+        drop(closure);
+        assert_eq!(counts(false, 100, 100), Some((1, 12, 2, 0)));
+        assert_eq!(counts(true, 8, 4), Some((1, 12, 2, 0)), "eight references, four values");
+        assert_eq!((counts(true, 7, 4), counts(true, 8, 3)), (None, None));
+        let last = self::frame();
+        declare(&last, "big".into(), Value::list(vec![Value::Int(0); 3]), false);
+        let fits = |budget| walk(std::slice::from_ref(&last), true, budget, 100).is_some();
+        assert_eq!((fits(4), fits(3)), (true, false), "the list and its three");
+    }
+
+    #[test]
+    fn a_check_doesnt_go_into_an_older_frame() {
+        let outer = frame();
+        declare(&outer, "big".into(), Value::list(vec![Value::Int(0); 5]), false);
+        leave(frame()); // (A frame's age is counted in frames left.)
+        let inner = new_frame(&outer.layout, Some(&outer));
+        declare(&inner, "me".into(), closure_over(&outer), false);
+        drop(outer);
+        let work = |lazy| walk(std::slice::from_ref(&inner), lazy, 100, 100).map(|f| f.work);
+        // The frame, its closure and its parent, the closure and its frame; a collection goes on: the frame and its
+        // list, the list and its five.
+        assert_eq!((work(true), work(false)), (Some(5), Some(13)));
     }
 
     #[test]
