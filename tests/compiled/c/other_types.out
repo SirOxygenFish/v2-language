@@ -6,10 +6,18 @@ ConvertError: argument 1 ('xs', const enum small*) of 'count': expected a native
 ConvertError: argument 1 ('r', const struct run*) of 'sum': expected a native pointer or null, got dict (V2 can't tell what is in struct run)
 TypeError: native pointers support no operations — pass them to extern functions
 ConvertError: argument 1 ('p', const part*) of 'last': expected a native pointer or null, got dict (V2 can't tell what is in part)
-'value' was left out of @export { * } in block 'lib': the result: struct item is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
-'answer' was left out of @export { * } in block 'lib': a callback's result: number is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
+'value' was left out of @export { * } in block 'lib': the result: struct item is refused: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+'answer' was left out of @export { * } in block 'lib': a callback's result: number is refused: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
 1
 TypeError: native pointers support no operations — pass them to extern functions
 3
-'ask' was left out of @export { * } in block 'asks': one of its types: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
-'far' was left out of @export { * } in block 'lib': the result: number is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
+'ask' was left out of @export { * } in block 'asks': one of its types: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+'far' was left out of @export { * } in block 'lib': the result: number is refused: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+true false 2.5
+ConvertError: argument 1 ('xs', const level*) of 'is_null': expected a native pointer or null, got list (V2 can't tell what is in level)
+'marked' was left out of @export { * } in block 'more': one of its types: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+'top' was left out of @export { * } in block 'more': the result: level is refused: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+'at' was left out of @export { * } in block 'more': one of its types: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+'twice' was left out of @export { * } in block 'more': count is refused: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+'big' was left out of @export { * } in block 'wide': one of its types: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+'each' was left out of @export { * } in block 'wide': one of its types: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)

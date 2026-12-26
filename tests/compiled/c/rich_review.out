@@ -7,5 +7,5 @@
 BuildError: 'getb' can't be exported: struct pk is refused: 'packed' changes how the type is laid out, which V2 can't follow: pass a pointer to it — write a wrapper with a plain signature
 BuildError: 'getb' can't be exported: type 'pt' has several definitions (under #if and #else, or in two structs), so V2 can't tell which one C builds: define it once — write a wrapper with a plain signature
 BuildError: 'getn' can't be exported: struct item is refused: field 'kind': enum kind is refused: 'packed' changes how the type is laid out, which V2 can't follow: pass a pointer to it — write a wrapper with a plain signature
-BuildError: 'value' can't be exported: the result: item is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition) — write a wrapper with a plain signature
+BuildError: 'value' can't be exported: the result: item is refused: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it) — write a wrapper with a plain signature
 3

@@ -318,7 +318,7 @@ fn several(name: &str) -> String {
 /// Why a struct with a preprocessor line among its fields is refused.
 const CUT: &str = "this struct has an #if or #include among its fields, which V2 can't follow: pass a pointer to it, or wrap the function in a @c block";
 /// Why a type in `Tables::unlike` is refused.
-pub(crate) const UNLIKE: &str = "for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)";
+pub(crate) const UNLIKE: &str = "for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)";
 
 /// The names in a type's spelling, unless they are all C's own: `word` of `const word*`, `struct s` of `struct s*`.
 pub(crate) fn own_name(spelling: &str) -> Option<String> {
@@ -1749,7 +1749,8 @@ fn value_type(t: &CTy, is_return: bool) -> Result<CType, String> {
 /// The name that a typedef gives, for one that V2 can't read: `cb` of `(*cb)`, else the last before its `;` or `[`.
 fn typedef_name<'a>(item: &[Tok<'a>]) -> Option<&'a str> {
     let word = |t: &Tok<'a>| if let CT::Ident(w) = t.kind { Some(w) } else { None };
-    let item = &item[item.iter().position(|t| word(t) == Some("typedef"))? + 1..];
+    // (Its own `typedef`: one in a namespace, which is skipped whole, names nothing here.)
+    let item = &item[item.iter().take_while(|t| t.kind != CT::Punct('{')).position(|t| word(t) == Some("typedef"))? + 1..];
     let pointer = item.windows(3).find(|w| w[0].kind == CT::Punct('(') && w[1].kind == CT::Punct('*'));
     pointer.and_then(|w| word(&w[2])).or_else(|| item.iter().take_while(|t| t.kind != CT::Punct('[')).filter_map(word).last())
 }
@@ -2101,6 +2102,8 @@ mod tests {
         for (def, said) in [("typedef std::vector<int> t;", "cannot read this declaration"), ("typedef int (*t)(std::vector<int>);", "cannot read this declaration"), ("typedef long double real; typedef real (*t)(real x[2], real y);", "type 'long double' is not supported")] {
             assert_eq!(parse_rich_head(def, "int f(t v)", Dialect::Cpp, &[]).unwrap_err(), format!("t is refused: {said}"), "{def}");
         }
+        // One in a namespace, which V2 skips, isn't known.
+        assert!(parse_rich_head("namespace n { typedef double t; }", "int f(t v)", Dialect::Cpp, &[]).unwrap_err().starts_with("unknown type 't'"));
         // C++'s own way to say a tag.
         assert!(parse("int f(s v)", &["s"], Dialect::Cpp).unwrap_err().ends_with(UNLIKE));
         // Only a type of the text's own has a name to give.

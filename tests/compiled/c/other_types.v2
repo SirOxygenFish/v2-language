@@ -99,3 +99,45 @@ told(() => tell(o => o.n))
 print(total({on: 1, n: 2}))
 try { import { ask } from asks } catch e { print(e.message) }
 try { import { far } from lib } catch e { print(e.message) }
+// Another kind of number of the same size; a typedef of a pointer, and a number by value; C's own names that a macro
+// changes, where they are in memory, a result that V2 would cut, or what a callback is called with.
+@c more {
+    #define bool int
+    #ifndef NOT_DEFINED
+    #define level float
+    #define place int
+    #define count int
+    #else
+    typedef int level;
+    typedef void* place;
+    typedef double count;
+    #endif
+    int marked(const bool* xs, int n) { int s = 0; for (int i = 0; i < n; i++) s += xs[i]; return s; }
+    bool even(int n) { return n % 2 == 0; }
+    level top(const level* xs) { return xs[0]; }
+    int is_null(const level* xs) { return xs == 0; }
+    place at(int n) { return n; }
+    int twice(count n) { return 2 * n; }
+    @export { * }
+}
+@c wide {
+    #define int long long
+    #define float double
+    int big(int n) { return n * 1000000000; }
+    float half(int n) { return n / 2.0; }
+    void each(void (*f)(float x)) { f(1.5); }
+    @export { * }
+}
+import { even, is_null } from more
+import { half } from wide
+print(even(2), even(3), half(5))
+told(() => is_null([1]))
+func left_out(f) {
+    try { f() } catch e { print(e.message) }
+}
+left_out(() => { import { marked } from more })
+left_out(() => { import { top } from more })
+left_out(() => { import { at } from more })
+left_out(() => { import { twice } from more })
+left_out(() => { import { big } from wide })
+left_out(() => { import { each } from wide })

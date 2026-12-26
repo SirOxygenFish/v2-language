@@ -459,9 +459,11 @@ fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
 /// The types V2 read in the text for an export, held against the compiler's own (16.8): a `packed` behind a macro,
 /// another definition under an `#if` or in a header, and a flag such as `-fshort-enums` show only there. One line
 /// each, which doesn't compile when they differ and ends with what V2 then does without (`Generated::unlike`): the
-/// type's name, or the function (`f()`) where it has none; and that function. `seen`: what is checked already.
+/// type's name, or the function (`f()`) where it has none of its own; and that function. `seen`: what is checked
+/// already.
 fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
     let mut out = String::new();
+    let whole = format!("{}()", sig.name);
     // Gives the type at `at` a name, so that the expressions stay short along a chain of structs; that name's.
     let mut check = |name: &str, key: String, holds: String, at: &str| {
         if !seen.insert(format!("{key} {holds}")) {
@@ -472,25 +474,29 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
         let _ = writeln!(out, "typedef __typeof__{at} __v2t{n}; typedef char __v2c{n}[{} ? 1 : -1]; /* {name} for {}() */", holds.replace('@', &it), sig.name);
         Some(it)
     };
-    // What V2 would do without for the type written as `decl`; `None`: it is C's own.
-    let named = |decl: &str, spelling: &str| own_name(decl).map(|_| own_name(spelling).filter(|_| !spelling.contains(['(', '['])).unwrap_or_else(|| format!("{}()", sig.name)));
+    // What V2 would do without for a type written so.
+    let named = |spelling: &str| own_name(spelling).filter(|_| !spelling.contains(['(', '['])).unwrap_or_else(|| whole.clone());
     // The types to look at, each with that, what it is (as written, or its struct, `.` and the field) and an
     // expression of it: C++ knows a struct that stands in another one only by its field.
-    let spelled = |t, s: &str| (!s.contains(['(', '[', '&'])).then(|| (t, named(s, s), s.to_string(), format!("(*({s}*)0)")));
-    let written = |p: &'_ Param| p.decl.as_ref().map(|d| (named(d, &p.spelling), d.replace('@', "").trim().to_string()));
-    // (A text's is a `const char*` or C++'s string.)
-    let text = |t| matches!(t, CType::Str | CType::OwnedStr);
-    let mut todo: Vec<(&CTy, Option<String>, String, String)> = Vec::new();
-    for p in sig.params.iter().filter(|p| !text(p.ty)) {
-        todo.extend(written(p).map(|(name, what)| (&p.c, name, what, format!("(*({})0)", p.decl.as_deref().unwrap_or_default().replace('@', "(*)")))));
+    let spelled = |t, s: &str| (!s.contains(['(', '[', '&'])).then(|| (t, named(s), s.to_string(), format!("(*({s}*)0)")));
+    // Not a text (a `const char*` or C++'s string), nor a number of C's own by value: the shim converts it, whatever a
+    // macro made of its name. But an int result that the compiler has wider would lose its upper bits.
+    let checked = |t, spelling: &str| match t {
+        CType::Str | CType::OwnedStr => false,
+        CType::Int { .. } | CType::F32 | CType::F64 | CType::Bool => own_name(spelling).is_some(),
+        _ => true,
+    };
+    let mut todo: Vec<(&CTy, String, String, String)> = Vec::new();
+    for p in sig.params.iter().filter(|p| checked(p.ty, &p.spelling)) {
+        todo.extend(p.decl.as_ref().map(|d| (&p.c, named(&p.spelling), d.replace('@', "").trim().to_string(), format!("(*({})0)", d.replace('@', "(*)")))));
     }
-    todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| !text(sig.ret)));
+    todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| matches!(sig.ret, CType::Int { .. }) || checked(sig.ret, &sig.ret_spelling)));
     while let Some((t, name, what, at)) = todo.pop() {
         match t.get() {
             CTy::Func(f) => {
                 let part = |k: usize| format!("(*__v2_part<{k}>{at})");
                 let result = if cpp {
-                    todo.extend(f.params.iter().enumerate().map(|(k, p)| (&p.c, named(&p.spelling, &p.spelling), p.spelling.to_string(), part(k + 1))));
+                    todo.extend(f.params.iter().enumerate().map(|(k, p)| (&p.c, named(&p.spelling), p.spelling.to_string(), part(k + 1))));
                     part(0)
                 } else {
                     // In C the names mean the same everywhere, and a call of it (never made) has its result's type.
@@ -501,13 +507,13 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
                     call
                 };
                 if f.ret != CTy::Void {
-                    todo.push((&f.ret, Some(format!("{}()", sig.name)), f.ret.spelling(), result));
+                    todo.push((&f.ret, whole.clone(), f.ret.spelling(), result));
                 }
             }
             // (One without fields has no value that could be wrong; its size is 0 in C and 1 in C++.)
             CTy::Struct(d) if d.fields.is_empty() => {}
             CTy::Struct(d) => {
-                let own = name.filter(|_| d.name.contains('{')).unwrap_or_else(|| d.name.to_string());
+                let own = if d.name.contains('{') { name } else { d.name.to_string() };
                 let mut holds = format!("sizeof@ == {}", d.size);
                 for f in &d.fields {
                     let size = f.ty.size_align().map_or(0, |(size, _)| size);
@@ -516,14 +522,16 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
                 // C++ can have two structs of one name, each in another struct.
                 let key = if cpp { format!("{what} {own}") } else { own.clone() };
                 if let Some(at) = check(&own, key, holds, &at) {
-                    todo.extend(d.fields.iter().map(|f| (&f.ty, Some(own.clone()), format!("{own}.{}", f.name), format!("({at}.{})", f.name))));
+                    todo.extend(d.fields.iter().map(|f| (&f.ty, own.clone(), format!("{own}.{}", f.name), format!("({at}.{})", f.name))));
                 }
             }
             t => {
                 // (A pointer's size only where its type is a name: C writes the others with a `*`.)
-                let (size, pointer) = (t.size_align().map(|(size, _)| size), matches!(t, CTy::Ptr { .. }));
-                if let (Some(name), Some(size)) = (&name, size.filter(|_| !pointer || own_name(&what).as_deref() == Some(&*what))) {
-                    check(name, at.clone(), format!("sizeof@ == {size}"), &at);
+                let size = t.size_align().filter(|_| !matches!(t, CTy::Ptr { .. }) || own_name(&what).as_deref() == Some(&*what));
+                if let Some((size, _)) = size {
+                    // (8: a float's class, for gcc and clang.)
+                    let float = u8::from(matches!(t, CTy::F32 | CTy::F64));
+                    check(&name, at.clone(), format!("sizeof@ == {size} && (__builtin_classify_type@ == 8) == {float}"), &at);
                 }
                 if let CTy::Ptr { to, .. } | CTy::Array(to, _) = t {
                     todo.push((to, name, what, format!("(*{at})")));
@@ -733,10 +741,10 @@ mod tests {
         let g = library(body, &sigs, &[], false, &[]);
         let tail = g.source.rsplit_once(TAIL).unwrap().1;
         // One line each for a typedef, a struct, its fields and their items (once), and for a callback's result, whose
-        // name V2 doesn't keep; nothing for C's own types.
+        // name V2 doesn't keep. C's own types count only where they are pointed at or an int result.
         let checks: Vec<&str> = tail.lines().filter_map(|l| l.strip_prefix("typedef __typeof__")?.rsplit_once("/* ")?.1.strip_suffix(" */")).collect();
-        assert_eq!(checks, ["word for f()", "struct s for f()", "struct s for f()", "struct s for f()", "struct s for f()", "g() for g()"], "{tail}");
-        assert!(tail.contains("sizeof(*(__v2t2*)0) == 24 && __builtin_offsetof(__typeof__(*(__v2t2*)0), n) == 0 && sizeof((*(__v2t2*)0).n) == 4 && __builtin_offsetof(__typeof__(*(__v2t2*)0), at) == 8 && sizeof((*(__v2t2*)0).at) == 16 ? 1 : -1]"), "{tail}");
+        assert_eq!(checks, ["f() for f()", "word for f()", "struct s for f()", "struct s for f()", "struct s for f()", "struct s for f()", "g() for g()", "plain() for plain()", "plain() for plain()"], "{tail}");
+        assert!(tail.contains("sizeof(*(__v2t3*)0) == 24 && __builtin_offsetof(__typeof__(*(__v2t3*)0), n) == 0 && sizeof((*(__v2t3*)0).n) == 4 && __builtin_offsetof(__typeof__(*(__v2t3*)0), at) == 8 && sizeof((*(__v2t3*)0).at) == 16 ? 1 : -1]"), "{tail}");
         // What the compiler refused says which types those are, unless something else is wrong too.
         let line = |what: &str| tail.lines().position(|l| l.contains(what)).unwrap() + 1;
         let (word, s, wrap) = (line("/* word for"), line("/* struct s for"), line("__v2x_f"));

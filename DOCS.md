@@ -1883,12 +1883,13 @@ print(apply(n => n * n, 7))                       // 49
   `S` doesn't).
 - C and C++ read the structs, typedefs and enums the block defines above the function, as
   `extern` reads them ([12.1](#121-structs)), and the compiler checks each one. A type that it has
-  otherwise than the text says (packed by a macro, or changed by an `#if`, which V2 doesn't follow)
-  is a native pointer where the function takes or gives a pointer to it; a function that needs its
-  value can't be exported. Rust takes structs marked `#[repr(C)]` (not `packed` or `align`), whose
-  fields are numbers, `bool`, arrays `[T; N]` or such structs. Zig takes `extern struct`s whose
-  fields are numbers, `bool`, arrays `[N]T` or such structs; Go, the block's struct types whose
-  fields are numbers, `bool`, arrays `[N]T` or such structs (no embedded fields).
+  otherwise than the text says (packed or redefined by a macro, or changed by an `#if`, which V2
+  doesn't follow) is a native pointer where the function takes or gives a pointer to it; a function
+  that needs its value can't be exported, nor one with a pointer to a type of C's own that a macro
+  redefines (`#define float double`). Rust takes structs marked `#[repr(C)]` (not `packed` or
+  `align`), whose fields are numbers, `bool`, arrays `[T; N]` or such structs. Zig takes
+  `extern struct`s whose fields are numbers, `bool`, arrays `[N]T` or such structs; Go, the block's
+  struct types whose fields are numbers, `bool`, arrays `[N]T` or such structs (no embedded fields).
 - Results: a struct comes back as a dict, a Rust `Vec<T>` or a Zig or Go slice as a list, a C
   pointer to a type V2 knows as a typed pointer ([12.2](#122-pointers-out-parameters-and-arrays)),
   a callback V2 made as its V2 function, any other as a native pointer.
