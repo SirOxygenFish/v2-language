@@ -1044,7 +1044,7 @@ impl<'a> Gen<'a> {
         let opt = |t: Option<String>| t.map_or("NULL".to_string(), |t| c_string(t.as_bytes()));
         // A program with blocks: a block of the file defines the name, or has it as its label (5.9).
         let import = self.carried.then(|| {
-            let hint = self.scopes.get(&span.file).and_then(|s| s.import_hint(name, self.sm));
+            let hint = self.scopes.get(&span.file).and_then(|s| s.import_hint(name, self.sm, None));
             format!(", {}", opt(hint))
         });
         self.names.insert_full(key, format!("{{{s}, {site}, {}, {}{}}}", opt(inside), opt(habit), import.unwrap_or_default())).0

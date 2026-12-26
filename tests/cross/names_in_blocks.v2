@@ -1,0 +1,75 @@
+// requires: py js lua
+// exit: 1
+// stderr: ForeignError: NameError: name 'limit' is not defined
+// stderr: hint: 'limit' is a V2 variable, and blocks don't see V2 variables: pass it in, @py shop(limit) { ... }
+// stderr: at over (names_in_blocks.v2:22, in @py shop)
+// A name that a block's code doesn't have: how it gets there (DOCS 4.4, 6.1), in a function V2 calls as in a block being
+// run, for V2's names and for those of the other blocks.
+let limit = 5
+func helper() {
+    return 1
+}
+@py shapes {
+    def area(r):
+        return r * r
+    def hidden(r):
+        return r
+    SIDES = 4
+    @export { area, SIDES }
+}
+@py shop {
+    def over(price):
+        return price > limit
+    def parse(text):
+        return from_json(text)
+    def helped():
+        return helper()
+    def square():
+        return area(2)
+    def not_out():
+        return hidden(2)
+    def by_label():
+        return shapes.area(2)
+    def nowhere():
+        return zzqqx9
+    def in_a_text():
+        exec("limit")
+    @export { over, parse, helped, square, not_out, by_label, nowhere, in_a_text }
+}
+@js words {
+    function greet(name) { return "hi " + name; }
+    function say(x) { print(x); }
+    function low(n) { return n < limit; }
+    function sized() { return area(2); }
+    @export { greet, say, low, sized }
+}
+@lua sums {
+    function add(a, b) return a + b end
+    function size(s) return len(s) end
+    function helps() return helper() end
+    @export { add, size, helps }
+}
+import { over, parse, helped, square, not_out, by_label, nowhere, in_a_text } from shop
+import { say, low, sized } from words
+import { size, helps } from sums
+import { area } from shapes
+func hint(f) {
+    try { f() } catch e { print(e.hint) }
+}
+for f in [() => over(9), () => parse("[]"), helped, square, not_out, by_label, nowhere] { hint(f) }
+// The name is another code's than the block's.
+hint(in_a_text)
+print("js")
+for f in [() => say(1), () => low(1), sized] { hint(f) }
+print("lua")
+for f in [() => size("abc"), helps] { hint(f) }
+// A block being run: what a block exports, one that V2 imported too, and V2's own names.
+print("blocks")
+hint(() => @py { area(2) })
+hint(() => @js { greet("Ada") })
+hint(() => @lua { add(1, 2) })
+hint(() => @py { hidden(1) })
+hint(() => @js { SIDES + 1 })
+hint(() => @py again { limit + 1 })
+hint(() => @py { zzqqx9 })
+over(9)

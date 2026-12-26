@@ -3048,7 +3048,8 @@ V2 found, and where.
 [Where packages come from](#where-packages-come-from).
 
 **`NameError: name 'x' is not defined` from a block** (Python), or `x is not defined`
-(JavaScript). Blocks don't see V2's variables: pass `x` in, `@py(x) { ... }`.
+(JavaScript). Blocks don't see V2's variables, or each other's: pass `x` in, `@py(x) { ... }`, or
+bring a function in from the block that has it, `@import { x } from label` ([6.2](#62-import)).
 
 **`SyntaxError: file is not valid UTF-8`.** Save the file as UTF-8 (an editor's "save with
 encoding", or `iconv -f latin1 -t utf-8 old.v2 > new.v2`).

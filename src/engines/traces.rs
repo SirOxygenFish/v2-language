@@ -13,10 +13,10 @@ use crate::syntax::scan::canonical_tag;
 use crate::syntax::span::{FileId, Span};
 
 /// A worker error's frames, innermost first, and its innermost frame that maps into a block:
-/// the position there and that block's tag (12.6).
+/// the position there, that block, and whether the frame is the innermost of all (12.6).
 pub struct Frames {
     pub frames: Vec<Rc<str>>,
-    pub at: Option<(Span, Rc<str>)>,
+    pub at: Option<(Span, Rc<EngineBlock>, bool)>,
 }
 
 /// The 1-based column of a line's first non-blank char (2.3).
@@ -88,7 +88,7 @@ impl Interp {
                 let col = fcol.and_then(|c| b.loc.col(line - b.loc.body_first_line + 1, c));
                 let span = col.and_then(|c| self.sm.span_at(id, line, c)).or_else(|| self.sm.span_at(id, line, first_text_col(text)));
                 if let Some(span) = span {
-                    out.at = Some((span, canonical_tag(&b.tag.text).into()));
+                    out.at = Some((span, b.clone(), out.frames.len() == 1));
                 }
             }
         }

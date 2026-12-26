@@ -885,7 +885,7 @@ impl Interp {
         }
         // The file's own names declared further on: not there yet, and not hidden by a name that is.
         let later: Vec<(Rc<str>, u32, &'static str)> = scope.map(FileScope::top_names).unwrap_or_default().into_iter().filter(|(n, ..)| !own.contains(n) && !builtins.contains(n)).collect();
-        let hint = || scope.and_then(|f| f.import_hint(name, &self.sm));
+        let hint = || scope.and_then(|f| f.import_hint(name, &self.sm, None));
         self.fail_at("NameError", undeclared_text(name, assigning, &own, &later, &builtins, &hint), span)
     }
 

@@ -117,7 +117,7 @@ impl Checker {
                 let own: HashSet<&Rc<str>> = u.own.iter().collect();
                 let later: Vec<(Rc<str>, u32, &'static str)> =
                     top.iter().filter(|(n, ..)| pending.contains(n) && !own.contains(n) && !(!u.assigning && is_builtin(n))).cloned().collect();
-                undeclared_text(&u.name, u.assigning, &u.own, &later, builtins, &|| scope.import_hint(&u.name, &self.sm))
+                undeclared_text(&u.name, u.assigning, &u.own, &later, builtins, &|| scope.import_hint(&u.name, &self.sm, None))
             });
             errors.push((text, u.span));
         }

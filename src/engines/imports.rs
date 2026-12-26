@@ -119,25 +119,27 @@ impl FileScope {
     }
 
     /// A NameError's hint (5.9): a block of the file exports `name`, or `name` is a block's label,
-    /// so the `@import` that would bring it in is missing.
-    pub(crate) fn import_hint(&self, name: &str, sm: &SourceMap) -> Option<String> {
-        let bodies = &self.bodies;
-        let exporter = bodies.iter().find(|b| b.directives.exports.as_ref().is_some_and(|x| x.items.iter().any(|i| &*i.text == name)));
-        if exporter.is_none() && bodies.iter().any(|b| b.label.as_ref().is_some_and(|l| &*l.text == name)) {
-            return Some(format!("it is a block's label: bring the block's names in with import {{ … }} from {name}"));
+    /// so the `@import` that would bring it in is missing: in V2's code, or in that of block `user`
+    /// (DOCS 4.4).
+    pub(crate) fn import_hint(&self, name: &str, sm: &SourceMap, user: Option<&EngineBlock>) -> Option<String> {
+        let (import, here) = if user.is_some() { ("@import", " in this block") } else { ("import", "") };
+        let bodies = || self.bodies.iter().filter(|b| user.is_none_or(|u| u.unit_id != b.unit_id));
+        let exporter = bodies().find(|b| b.directives.exports.as_ref().is_some_and(|x| x.items.iter().any(|i| &*i.text == name)));
+        if exporter.is_none() && bodies().any(|b| b.label.as_ref().is_some_and(|l| &*l.text == name)) {
+            return Some(format!("it is a block's label: bring the block's names in with {import} {{ … }} from {name}{here}"));
         }
         // `@py { def double(x): ... }`, then `double(4)`: defined at a block's top level, so V2
         // can have it once the block exports it.
-        let b = exporter.or_else(|| bodies.iter().find(|b| defines(b, name)))?;
+        let b = exporter.or_else(|| bodies().find(|b| defines(b, name)))?;
         let from = match &b.label {
             Some(l) => l.text.to_string(),
             None => format!("@{}", canonical_tag(&b.tag.text)),
         };
         let star = b.directives.exports.as_ref().is_some_and(|x| x.star.is_some() && !name.starts_with('_'));
         Some(if exporter.is_some() || star {
-            format!("{} exports it: add import {{ {name} }} from {from}", block_name(sm, b))
+            format!("{} exports it: add {import} {{ {name} }} from {from}{here}", block_name(sm, b))
         } else {
-            format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then import {{ {name} }} from {from}", block_name(sm, b))
+            format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then {import} {{ {name} }} from {from}{here}", block_name(sm, b))
         })
     }
 }

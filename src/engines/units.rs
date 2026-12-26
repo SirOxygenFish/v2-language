@@ -16,7 +16,7 @@ use crate::runtime::interp::Interp;
 use crate::runtime::value::Value;
 use crate::syntax::ast::{EngineBlock, EngineImport, UnitId};
 use crate::syntax::scan::canonical_tag;
-use crate::syntax::span::{SourceMap, Span};
+use crate::syntax::span::{FileId, SourceMap, Span};
 
 /// An export of a loaded unit (12.2, 13.2): a Proxy for a function, else the constant copied at
 /// load.
@@ -96,6 +96,8 @@ pub enum Held {
     /// A function or an object of a language.
     Imported,
     Variable,
+    /// Not V2's: a constant that another block exports.
+    Constant,
 }
 
 impl Held {
@@ -105,6 +107,8 @@ impl Held {
             // A name the script declared over a builtin (`let env = …`) is the script's variable.
             Value::Func(f) if matches!(&**f, Callable::Builtin(d) if d.name == name) => Held::Builtin,
             Value::Func(f) if matches!(&**f, Callable::Closure { .. }) => Held::Func,
+            // A built program's (23.6).
+            Value::Func(f) if matches!(&**f, Callable::Carried(c) if !c.builtin) => Held::Func,
             Value::Handle(h) if h.is_native() => Held::Native,
             Value::Func(_) | Value::Handle(_) => Held::Imported,
             _ => Held::Variable,
@@ -112,43 +116,42 @@ impl Held {
     }
 }
 
-/// A block whose code names a V2 variable gets Python's NameError or JavaScript's ReferenceError:
-/// the hint says how to pass the variable in (DOCS 4.4). Only for a name the block's scope has
-/// (`held` says what it is there) and that isn't one of its args.
-fn hint_v2_variable(b: &EngineBlock, held: impl FnOnce(&str) -> Option<Held>, e: &ErrorValue) {
+/// The name that `b`'s code doesn't have, by Python's NameError, JavaScript's ReferenceError or
+/// Lua's call of a nil; none for one of the block's args.
+fn missing_name<'e>(b: &EngineBlock, e: &'e ErrorValue) -> Option<&'e str> {
     if &*e.kind != "ForeignError" {
-        return;
+        return None;
     }
     let first = e.message.lines().next().unwrap_or_default();
-    let lang = crate::syntax::scan::canonical_tag(&b.tag.text);
     let name = match e.foreign_type.as_deref() {
         Some("NameError") => first.strip_prefix("name '").and_then(|rest| rest.split('\'').next()),
         Some("ReferenceError") => first.strip_suffix(" is not defined"),
         // Lua reads a missing name as nil: `attempt to call a nil value (global 'len')`.
-        Some("error") if lang == "lua" => first.rsplit_once("(global '").and_then(|(_, rest)| rest.strip_suffix("')")),
+        Some("error") if canonical_tag(&b.tag.text) == "lua" => first.rsplit_once("(global '").and_then(|(_, rest)| rest.strip_suffix("')")),
         _ => None,
     };
-    let Some(name) = name.filter(|n| crate::syntax::lexer::is_plain_name(n)) else { return };
-    if b.args.iter().any(|(arg, _)| &*arg.text == name) {
-        return;
-    }
-    let Some(found) = held(name) else { return };
-    let tag = &b.tag.text;
-    // V2's own functions (`print` in a @js block): the block's language has its own way.
-    if found == Held::Builtin {
-        let (own, lang) = match lang {
-            "py" => (python_way(name), "Python"),
-            "lua" => (lua_way(name), "Lua"),
-            _ => (javascript_way(name), "JavaScript"),
-        };
-        let text = match own {
-            Some(way) => format!("{name} is V2's function, which blocks don't see: in {lang}, write {way}"),
-            None => format!("{name} is V2's function, which blocks don't see: use {lang}'s own, or pass it in, @{tag}({name}) {{ ... }}"),
-        };
-        let _ = e.hint.set(text.into());
-        return;
-    }
-    let text = match found {
+    name.filter(|n| crate::syntax::lexer::is_plain_name(n) && !b.args.iter().any(|(arg, _)| &*arg.text == *n))
+}
+
+/// How V2's `name`, which is `found`, gets into block `b` (DOCS 4.4).
+fn way_in(b: &EngineBlock, name: &str, found: Held) -> String {
+    let tag = match &b.label {
+        Some(l) => format!("{} {}", b.tag.text, l.text),
+        None => b.tag.text.to_string(),
+    };
+    match found {
+        // V2's own functions (`print` in a @js block): the block's language has its own way.
+        Held::Builtin => {
+            let (own, lang) = match canonical_tag(&b.tag.text) {
+                "py" => (python_way(name), "Python"),
+                "lua" => (lua_way(name), "Lua"),
+                _ => (javascript_way(name), "JavaScript"),
+            };
+            match own {
+                Some(way) => format!("{name} is V2's function, which blocks don't see: in {lang}, write {way}"),
+                None => format!("{name} is V2's function, which blocks don't see: use {lang}'s own, or pass it in, @{tag}({name}) {{ ... }}"),
+            }
+        }
         // A func of the file: what DOCS 6.2 shows for functions (round 16).
         Held::Func => {
             format!("'{name}' is a V2 function, and blocks don't see V2's names: import it in the block, @import {{ {name} }} from v2, or pass it in, @{tag}({name}) {{ ... }}")
@@ -161,9 +164,10 @@ fn hint_v2_variable(b: &EngineBlock, held: impl FnOnce(&str) -> Option<Held>, e:
         Held::Imported => {
             format!("'{name}' is a name V2 imported, and blocks don't see V2's names: import it in the block, as its language does, or pass it in, @{tag}({name}) {{ ... }}")
         }
-        _ => format!("'{name}' is a V2 variable, and blocks don't see V2 variables: pass it in, @{tag}({name}) {{ ... }}"),
-    };
-    let _ = e.hint.set(text.into());
+        Held::Variable => format!("'{name}' is a V2 variable, and blocks don't see V2 variables: pass it in, @{tag}({name}) {{ ... }}"),
+        // `@import` brings in functions only (DOCS 6.2).
+        Held::Constant => format!("'{name}' is a constant of another block: import it in V2 and pass it in, @{tag}({name}) {{ ... }}"),
+    }
 }
 
 /// What Python writes for V2's builtin `name`, for the ones Python lacks.
@@ -340,7 +344,7 @@ impl Interp {
             Err(Flow::Error(e)) => {
                 // A built program's scopes are its compiled code's (23.6).
                 let carried = self.carried;
-                hint_v2_variable(b, |name| if carried { crate::build::carried::held(name) } else { crate::runtime::env::lookup(env, name).map(|v| Held::of(&v, name)) }, &e);
+                self.hint_missing_name(b, &e, |name| if carried { crate::build::carried::held(name) } else { crate::runtime::env::lookup(env, name).map(|v| Held::of(&v, name)) });
                 if definition {
                     self.units.insert(b.unit_id, UnitState::Failed(e.clone()));
                 }
@@ -348,6 +352,24 @@ impl Interp {
             }
             Err(other) => Err(other),
         }
+    }
+
+    /// Block `b`'s code used a name it doesn't have: the hint says how it gets there, from the V2
+    /// scope of the code (`held` says what the name is in it) or from another block.
+    pub(super) fn hint_missing_name(&self, b: &EngineBlock, e: &ErrorValue, held: impl FnOnce(&str) -> Option<Held>) {
+        let Some(name) = missing_name(b, e).filter(|_| e.hint.get().is_none()) else { return };
+        let constant = |u: &UnitState| matches!(u, UnitState::Loaded(all) if all.iter().any(|e| *e.name == *name && !e.func));
+        let found = held(name).or_else(|| self.units.iter().any(|(id, u)| id.file == b.unit_id.file && constant(u)).then_some(Held::Constant));
+        let block = self.files.get(&b.unit_id.file).filter(|_| matches!(found, None | Some(Held::Imported)));
+        if let Some(hint) = block.and_then(|f| f.import_hint(name, &self.sm, Some(b))).or_else(|| Some(way_in(b, name, found?))) {
+            let _ = e.hint.set(hint.into());
+        }
+    }
+
+    /// What `name` is at the top level of `file` by now, else among V2's own functions.
+    pub(super) fn held_at_top(&self, file: FileId, name: &str) -> Option<Held> {
+        let own = self.top_value(file, name).map(|(v, _)| Held::of(&v, name));
+        own.or_else(|| crate::runtime::builtins::BUILTINS.iter().any(|d| d.name == name).then_some(Held::Builtin))
     }
 
     /// What reaching `b` does before its args are evaluated (12.1), for the compiled code of a

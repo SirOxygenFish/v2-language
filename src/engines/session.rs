@@ -1095,13 +1095,18 @@ impl Interp {
         }
         let frames = self.foreign_frames(s, e);
         err.lang = Some(self.tag(s));
-        if let Some((span, lang)) = frames.at {
+        if let Some((span, b, innermost)) = frames.at {
+            let lang = crate::syntax::scan::canonical_tag(&b.tag.text);
             // `const a = [1, 2]` then `[3, 4].forEach(…)`: JavaScript joined the two lines.
-            if &*err.kind == "ForeignError" && matches!(&*lang, "js" | "ts") && err.hint.get().is_none() && !message.contains("as part of the one above") && self.joined_line(span) {
+            if &*err.kind == "ForeignError" && matches!(lang, "js" | "ts") && err.hint.get().is_none() && !message.contains("as part of the one above") && self.joined_line(span) {
                 let _ = err.hint.set("JavaScript reads this line as part of the one above, as in a(…) or a[…]: end the line above with ;".into());
             }
             let _ = err.span.set(span);
-            err.lang = Some(lang);
+            err.lang = Some(lang.into());
+            // In a function that V2 calls the names are the file's; `unit_ran` has those of a block being run.
+            if innermost && at.is_some() && b.directives.exports.is_some() {
+                self.hint_missing_name(&b, &err, |name| self.held_at_top(b.unit_id.file, name));
+            }
         }
         let mut trace = frames.frames;
         if let Some(at) = at {
