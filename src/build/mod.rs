@@ -660,7 +660,7 @@ impl Interp {
     }
 
     /// The `flags` and `command` set for a language.
-    fn flags_and_command(&self, tag: &str) -> (Vec<String>, Option<Vec<String>>) {
+    pub(crate) fn flags_and_command(&self, tag: &str) -> (Vec<String>, Option<Vec<String>>) {
         let engine = self.registry.config().engines.get(tag);
         let flags = engine.and_then(|e| e.flags.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
         (flags, engine.and_then(|e| e.command.as_ref()).map(|c| c.value.clone()))

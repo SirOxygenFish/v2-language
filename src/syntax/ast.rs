@@ -430,8 +430,10 @@ pub struct Extern {
     /// The body's text, for that.
     pub body: Rc<str>,
     pub body_span: Span,
-    /// The functions, once the first reach found them all (16.1).
-    pub natives: std::cell::OnceCell<Rc<[Rc<crate::ffi::call::NativeFn>]>>,
+    /// The constants of the body's enums.
+    pub constants: crate::ffi::cdecl::Constants,
+    /// The functions and the constants, once the first reach found them all (16.1).
+    pub natives: std::cell::OnceCell<Rc<(Vec<Rc<crate::ffi::call::NativeFn>>, crate::ffi::cdecl::Constants)>>,
 }
 
 /// `fs` on each statement of `stmts` at any depth, `fe` on each expression: in source order, each

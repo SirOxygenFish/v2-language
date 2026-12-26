@@ -1400,7 +1400,7 @@ impl<'a> Parser<'a> {
         let decl_spans = parsed.sigs.iter().map(|(_, lo, hi)| self.sm.span(file, base + *lo as u32, base + *hi as u32)).collect();
         let decls = parsed.sigs.into_iter().map(|(s, _, _)| s).collect();
         let preproc = parsed.preproc.into_iter().map(Into::into).collect();
-        Ok(Extern { lib, alias, decls, decl_spans, preproc, body: raw.text.clone(), body_span: raw.text_span, natives: Default::default() })
+        Ok(Extern { lib, alias, decls, decl_spans, preproc, body: raw.text.clone(), body_span: raw.text_span, constants: parsed.constants, natives: Default::default() })
     }
 
     // -- blocks -------------------------------------------------------------------------------

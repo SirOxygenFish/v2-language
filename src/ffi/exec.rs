@@ -3,6 +3,8 @@
 use std::rc::Rc;
 
 use super::call::NativeFn;
+use super::cdecl::Constants;
+use super::types::Sig;
 use crate::engines::session::MAX_XDEPTH;
 use crate::runtime::env::{declare, Env};
 use crate::runtime::error::{flow, Exec, Flow};
@@ -10,6 +12,9 @@ use crate::runtime::interp::Interp;
 use crate::runtime::value::{Callable, DictMap, Value};
 use crate::syntax::ast::Extern;
 use crate::syntax::span::Span;
+
+/// The functions that a body itself declares, each with its place.
+type Own = Vec<(Sig, Span)>;
 
 impl Interp {
     /// `extern "lib" [as ns] { … }` (16.1): the first reach loads the library and finds every
@@ -22,23 +27,29 @@ impl Interp {
         Ok(())
     }
 
-    /// What a reach of `extern` binds, by name: each function, or `ns`'s dict of them.
+    /// What a reach of `extern` binds, by name: each function, or `ns`'s dict of them and the constants.
     pub(crate) fn extern_values(&mut self, x: &Extern) -> Exec<Vec<(Rc<str>, Value)>> {
-        let natives = match x.natives.get() {
+        let bound = match x.natives.get() {
             Some(n) => n.clone(),
             None => {
-                let n: Rc<[Rc<NativeFn>]> = self.bind_extern(x)?.into();
+                let n = Rc::new(self.bind_extern(x)?);
                 let _ = x.natives.set(n.clone());
                 n
             }
         };
+        let (natives, constants) = &*bound;
         let value = |f: &Rc<NativeFn>| Value::func(Callable::Native(f.clone()));
         Ok(match &x.alias {
             None => natives.iter().map(|f| (f.sig.name.clone(), value(f))).collect(),
             Some(ns) => {
                 let mut map = DictMap::new();
-                for f in natives.iter() {
+                for f in natives {
                     map.insert(f.sig.name.clone(), value(f));
+                }
+                for (name, v) in constants {
+                    if !map.contains_key(name) {
+                        map.insert(name.clone(), v.clone());
+                    }
                 }
                 vec![(ns.text.clone(), Value::dict(map))]
             }
@@ -46,52 +57,51 @@ impl Interp {
     }
 
     /// 16.1 steps 1-3: the library, then every declared symbol in it.
-    fn bind_extern(&mut self, x: &Extern) -> Exec<Vec<Rc<NativeFn>>> {
+    fn bind_extern(&mut self, x: &Extern) -> Exec<(Vec<Rc<NativeFn>>, Constants)> {
         let script = &self.sm.file(x.lib.span.file).path;
         let dir = script.parent().unwrap_or(script).to_path_buf();
         let lib = super::lib::load(&x.lib.text, &dir).map_err(|e| self.raise(flow("LibraryError", e.message).hint(e.hint), x.lib.span))?;
-        let (header, decls, spans) = if x.preproc.is_empty() {
-            (Vec::new(), x.decls.clone(), x.decl_spans.clone())
+        let (header, own, constants) = if x.preproc.is_empty() {
+            (Vec::new(), x.decls.iter().cloned().zip(x.decl_spans.iter().copied()).collect(), x.constants.clone())
         } else {
             self.read_headers(x)?
         };
-        let mut found = Vec::with_capacity(decls.len() + header.len());
+        let mut found = Vec::with_capacity(own.len() + header.len());
         // A header's function the library doesn't have is left out; the body's own wins (16.11).
         for sig in header {
-            if decls.iter().any(|d| d.name == sig.name) {
+            if own.iter().any(|(d, _)| d.name == sig.name) {
                 continue;
             }
             if let Some(code) = lib.symbol(sig.symbol()) {
                 found.push(Rc::new(NativeFn::new(lib, sig, code)));
             }
         }
-        let mut missing: Vec<(&str, Span)> = Vec::new();
-        for (sig, at) in decls.iter().zip(&spans) {
+        let mut missing = Own::new();
+        for (sig, at) in own {
             match lib.symbol(sig.symbol()) {
-                Some(code) => found.push(Rc::new(NativeFn::new(lib, sig.clone(), code))),
-                None => missing.push((&sig.name, *at)),
+                Some(code) => found.push(Rc::new(NativeFn::new(lib, sig, code))),
+                None => missing.push((sig, at)),
             }
         }
         if let Some((_, at)) = missing.first() {
-            let names: Vec<&str> = missing.iter().map(|(n, _)| *n).collect();
+            let names: Vec<&str> = missing.iter().map(|(sig, _)| &*sig.name).collect();
             let msg = format!("not found in library '{}' ({}): {}", x.lib.text, lib.shown, names.join(", "));
             return self.fail_at("LibraryError", msg, *at);
         }
-        Ok(found)
+        Ok((found, constants))
     }
 
-    /// A body with `#include` lines (16.11): the headers' functions, then the body's own with
-    /// their spans, read now that the headers are.
-    fn read_headers(&mut self, x: &Extern) -> Exec<(Vec<crate::ffi::types::Sig>, Vec<crate::ffi::types::Sig>, Vec<Span>)> {
+    /// A body with `#include` lines (16.11): the headers' functions, then the body's own, read now that the headers are,
+    /// and the constants.
+    fn read_headers(&mut self, x: &Extern) -> Exec<(Vec<Sig>, Own, Constants)> {
         let file = x.body_span.file;
         let base = x.body_span.lo;
         let at = |sm: &crate::syntax::span::SourceMap, lo: usize, hi: usize| sm.span(file, base + lo as u32, base + hi.max(lo + 1) as u32);
         // A built program's headers were read by `v2 build` (23.6).
         let text = if self.carried { crate::build::carried::header(x) } else { self.header_text(x)? };
         match super::cdecl::parse_with_header(&text, &x.body) {
-            Ok((header, own)) => {
-                let spans = own.iter().map(|(_, lo, hi)| at(&self.sm, *lo, *hi)).collect();
-                Ok((header, own.into_iter().map(|(s, _, _)| s).collect(), spans))
+            Ok((header, own, constants)) => {
+                Ok((header, own.into_iter().map(|(sig, lo, hi)| (sig, at(&self.sm, lo, hi))).collect(), constants))
             }
             Err(e) => Err(header_error(self, e.message, None, at(&self.sm, e.lo, e.hi))),
         }
@@ -111,7 +121,8 @@ impl Interp {
         };
         let script = &self.sm.file(x.body_span.file).path;
         let dir = script.parent().unwrap_or(script).to_path_buf();
-        super::header::preprocess(&compiler, &x.preproc, &dir).map_err(|(message, hint)| header_error(self, message, hint, include_at))
+        let flags = self.flags_and_command("c").0;
+        super::header::preprocess(&compiler, &flags, &x.preproc, &dir).map_err(|(message, hint)| header_error(self, message, hint, include_at))
     }
 }
 

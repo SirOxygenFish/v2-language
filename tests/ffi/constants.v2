@@ -1,0 +1,32 @@
+// requires: c
+// DOCS 12.5: under the extern's name stand the headers' constants too: enum names, and the #defines
+// that are numbers or texts, with the values C has for them (64-bit Linux).
+extern "c" as c {
+    #include <errno.h>
+    #include <fcntl.h>
+    #include <limits.h>
+    #include <math.h>
+    #include <stdint.h>
+    #include <stdio.h>
+    #include "fixtures/constants.h"
+}
+print(c.ENOENT, c.O_CREAT, c.SEEK_END, c.EOF)
+print(c.INT_MAX, c.INT_MIN, c.UINT_MAX, c.LONG_MIN, c.CHAR_BIT)
+print(c.M_PI)
+// The header's own: arithmetic with C's types, macros in macros, casts, enums.
+print(c.SIX, c.ALL_BITS, c.TOP_BIT, c.MASK, c.WRAPPED)
+print(c.VERSION, c.RATIO, c.LETTER)
+print(c.RED, c.GREEN, c.BLUE, c.FIRST_COLOR)
+// No constants: a macro with parameters, one that is no value, one taken back, the compiler's own, and
+// what doesn't fit in an int.
+for name in ["TWICE", "LOOP", "GONE", "__GNUC__", "linux", "HUGE_BITS", "NOWHERE", "PING"] { print(name, name in c) }
+// A function wins over a macro of its name; one declared as (name)(…) is read too.
+print(type(c.toupper), c.toupper(97), c.labs(-5))
+
+// An enum of the body, with `as`.
+extern "c" as own {
+    enum mode { OFF, SLOW = 10, FAST };
+    int abs(int x);
+}
+print(own.OFF, own.SLOW, own.FAST, own.abs(-own.FAST))
+print(own.keys())

@@ -2195,7 +2195,8 @@ print(c.div(17, 5))               // {"quot": 3, "rem": 2}
 - A `char name[32]` field is a `str` (at most 31 bytes); any other array field, `int xs[4]`, a
   list of exactly that many items.
 - `typedef` works as in C: `typedef struct { int x; int y; } point;`, then `point`. An enum is
-  the integer type C gives it (an `int` while its values fit).
+  the integer type C gives it (an `int` while its values fit); with `as name`, its values are there by
+  name: `enum color { RED, GREEN };`, then `name.GREEN`.
 - Unions, bitfields, an `#if` around some of a struct's fields and packed or aligned layouts
   (`__attribute__((packed))`, `#pragma pack`) are refused where V2 needs the value. Behind a
   pointer, such a type is a native pointer, as is a struct whose fields V2 doesn't know.
@@ -2277,23 +2278,30 @@ printf("%s has %lld items\n", "cart", 3)
 ```v2
 extern "sqlite3" as sq {
     #include <sqlite3.h>
+    const char* sqlite3_column_text(sqlite3_stmt* row, int column);   // the header has unsigned char
 }
 let db = [null]
+let row = [null]
 sq.sqlite3_open(":memory:", db)
-sq.sqlite3_exec(db[0], "select 6 * 7", (data, n, values, names) => {
-    print(names[0], values[0])    // 6 * 7 42
-    return 0
-}, null, null)
+sq.sqlite3_prepare_v2(db[0], "select 'six times seven', 6 * 7", -1, row, null)
+while sq.sqlite3_step(row[0]) == sq.SQLITE_ROW {
+    print(sq.sqlite3_column_text(row[0], 0), sq.sqlite3_column_int(row[0], 1))   // six times seven 42
+}
+sq.sqlite3_finalize(row[0])
+sq.sqlite3_close(db[0])
 ```
 
 - An `extern` with `#include` needs `as name`: a header declares many names (a system one,
   hundreds), so they go under `name.` rather than into your scope.
 - V2 runs the header through the C compiler it uses for `@c` blocks (`cc`, else `gcc` or `clang`,
   [chapter 5](#5-languages)), with the `.v2` file's folder searched for `"local.h"` headers
-  (whatever the current folder), and keeps the result until a header changes.
+  (whatever the current folder), and keeps the result until a header changes. It gets the `flags` of
+  `[lang.c]` too: `-I/usr/include/cairo` finds headers in a folder of their own.
 - Every function the headers declare that the library has is bound; one it doesn't have is left
   out. Structs and typedefs come too. A declaration V2 can't read (a macro that only C can
   expand, a union) is skipped; write it out in the body if you need it, where it wins.
+- Constants are there with the values C gives them: the names in enums, and each `#define` that is a
+  number or a text. One with parameters, or with anything else in it, is not.
 - Without a C compiler, the `extern` raises `LibraryError`, which says so.
 
 ### Errors

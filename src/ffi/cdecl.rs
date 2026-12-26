@@ -5,10 +5,11 @@
 //! into `SyntaxError` spans. The C++ dialect, for `@cpp` definition heads, adds `std::string`,
 //! `const std::string&`, `[[…]]`, `noexcept` and `extern "C"`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use super::types::{CTy, CType, FnTy, Later, Param, Sig, StructDef};
+use crate::runtime::value::Value;
 
 /// A declaration V2 can't read, at bytes `lo..hi` of the text, with an optional note.
 #[derive(Debug, PartialEq)]
@@ -51,7 +52,11 @@ type Declared = (Option<(Rc<str>, usize, usize)>, CTy);
 pub struct ExternBody {
     pub sigs: Vec<(Sig, usize, usize)>,
     pub preproc: Vec<String>,
+    pub constants: Constants,
 }
+
+/// The constants of an `extern`, for its name (16.11).
+pub(crate) type Constants = Vec<(Rc<str>, Value)>;
 
 /// Every declaration of an `extern` body: prototypes (each ends with `;`), struct, union and enum
 /// definitions, typedefs (16.3).
@@ -59,16 +64,17 @@ pub fn parse_extern(text: &str) -> Result<ExternBody, CdeclError> {
     let toks = tokenize(text);
     let preproc: Vec<String> = toks.iter().filter(|t| t.kind == CT::Preproc).map(|t| text[t.lo..t.hi].to_string()).collect();
     if !preproc.is_empty() {
-        return Ok(ExternBody { sigs: Vec::new(), preproc });
+        return Ok(ExternBody { preproc, ..ExternBody::default() });
     }
     let mut p = P::with_mode(text, Mode::Extern, Tables::default());
-    Ok(ExternBody { sigs: p.extern_items()?, preproc })
+    Ok(ExternBody { sigs: p.extern_items()?, preproc, constants: constants(p.tables, "") })
 }
 
 /// A body with `#include` lines, read once the headers are (16.11): the headers' functions (what
 /// V2 can't read is skipped, a name declared again keeps its first declaration), then the body's
-/// own declarations, read as `parse_extern` reads them with the headers' types known.
-pub fn parse_with_header(header: &str, body: &str) -> Result<(Vec<Sig>, Vec<Located>), CdeclError> {
+/// own declarations, read as `parse_extern` reads them with the headers' types known; and the constants.
+pub fn parse_with_header(header: &str, body: &str) -> Result<(Vec<Sig>, Vec<Located>, Constants), CdeclError> {
+    let (header, defines) = header.split_at(header.find("#define ").unwrap_or(header.len()));
     let mut h = P::with_mode(header, Mode::Header, Tables::default());
     let found = h.header_items();
     let mut b = P::with_mode(body, Mode::Extern, std::mem::take(&mut h.tables));
@@ -77,7 +83,21 @@ pub fn parse_with_header(header: &str, body: &str) -> Result<(Vec<Sig>, Vec<Loca
     for (sig, ..) in own.iter_mut().filter(|(s, ..)| s.link.is_none()) {
         sig.link = found.iter().find(|h| h.name == sig.name).and_then(|h| h.link.clone());
     }
-    Ok((found, own))
+    Ok((found, own, constants(b.tables, defines)))
+}
+
+/// The enumerators of `tables`, and those of `defines` (`header::constants` left one a line) that are
+/// numbers or a text, in the order of their names.
+fn constants(tables: Tables, defines: &str) -> Constants {
+    let mut found: BTreeMap<Rc<str>, Value> = tables.enumerators.iter().filter_map(|(name, n)| Some((name.clone(), Value::Int(i64::try_from(*n).ok()?)))).collect();
+    let mut p = P::with_mode("", Mode::Header, tables);
+    for (name, text) in defines.lines().filter_map(|l| l.strip_prefix("#define ")?.split_once(' ')) {
+        (p.src, p.toks) = (text, tokenize(text));
+        if let Some(v) = p.constant_value() {
+            found.entry(name.into()).or_insert(v);
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// A compiled C/C++ definition head with 16.8's types (15.3): read as an `extern` declaration,
@@ -382,7 +402,8 @@ fn number_macro(line: &str) -> Option<(&str, i128)> {
     let mut words = line.strip_prefix("define")?.split_whitespace();
     let (name, n) = (words.next()?, words.next()?);
     let last = words.next().is_none_or(|w| w.starts_with("//") || w.starts_with("/*"));
-    Some((name, int_literal(n.trim_matches(['(', ')']))? as i128)).filter(|_| last)
+    let n = int_literal(n.trim_matches(['(', ')']))?;
+    last.then_some((name, n as i128))
 }
 
 /// A struct named before its fields, whose fields are read by now: the struct (16.8).
@@ -409,6 +430,16 @@ fn typedef(name: &str) -> Option<Base> {
         "uint64_t" | "size_t" | "uintptr_t" => int(8, false),
         _ => None,
     }
+}
+
+/// The names of `<sys/types.h>` and `<time.h>` that man pages write, as Linux on x86-64 has them.
+fn system_type(name: &str) -> Option<Base> {
+    typedef(match name {
+        "time_t" | "off_t" | "clock_t" => "int64_t",
+        "pid_t" | "clockid_t" => "int32_t",
+        "uid_t" | "gid_t" | "mode_t" | "socklen_t" => "uint32_t",
+        _ => return None,
+    })
 }
 
 const QUALS: &[&str] = &["const", "volatile", "restrict", "__restrict", "__restrict__"];
@@ -731,9 +762,9 @@ impl<'a> P<'a> {
         end.is_some()
     }
 
-    /// Whether a C++ attribute, `[[…]]`, starts at token `i`.
+    /// Whether an attribute of C++ or C23, `[[…]]`, starts at token `i`.
     fn cpp_attribute_at(&self, i: usize) -> bool {
-        self.cpp && matches!((self.kind_at(i), self.kind_at(i + 1)), (Some(CT::Punct('[')), Some(CT::Punct('['))))
+        matches!((self.kind_at(i), self.kind_at(i + 1)), (Some(CT::Punct('[')), Some(CT::Punct('['))))
     }
 
     /// C++ `[[…]]` at the cursor: skip it.
@@ -784,6 +815,10 @@ impl<'a> P<'a> {
         let mut library = String::new();
         while let Some(kind) = self.peek() {
             let t = self.toks[self.pos];
+            if self.cpp_attribute_at(self.pos) {
+                self.skip_attribute()?;
+                continue;
+            }
             if self.cpp {
                 match kind {
                     CT::Punct('&') if matches!(self.peek_at(1), Some(CT::Punct('&'))) => {}
@@ -800,10 +835,6 @@ impl<'a> P<'a> {
                     }
                     // Another type's is the declarator's.
                     CT::Punct('&') if self.decls && (base.is_some() || !words.is_empty()) => break,
-                    _ if self.cpp_attribute_at(self.pos) => {
-                        self.skip_attribute()?;
-                        continue;
-                    }
                     // `extern "C"`
                     CT::Literal if self.pos > 0 && self.toks[self.pos - 1].kind == CT::Ident("extern") => {
                         self.pos += 1;
@@ -957,6 +988,8 @@ impl<'a> P<'a> {
                         // A qualified name (16.3).
                         None if matches!(self.kind_at(self.pos + 1), Some(CT::ColonColon)) => return Err(self.err_tok(self.pos + 1, "cannot read this declaration")),
                         None if self.cpp && w == "auto" => return Err(self.err_tok(self.pos, "V2 can't see which type auto is: write it out")),
+                        // (A head by itself doesn't know the block's own types.)
+                        None if self.mode != Mode::Head && !self.tables.refused.contains_key(w) && system_type(w).is_some() => system_type(w).expect("matched"),
                         // An unknown name is a valid pointee only before `*`, and before a rich head's `&`.
                         None if self.star_follows(self.pos + 1) || self.decls && self.cpp && self.amp_follows(self.pos + 1) => Base::Opaque(w.into()),
                         // A C++ reference to it elsewhere.
@@ -1008,7 +1041,7 @@ impl<'a> P<'a> {
     /// a `using` brings it in.
     fn std_type(&self, w: &'a str) -> Option<(&'a str, usize)> {
         if let ("std", Some(CT::ColonColon), Some(CT::Ident(name))) = (w, self.kind_at(self.pos + 1), self.kind_at(self.pos + 2)) {
-            return Some((name, self.pos + 2)).filter(|_| self.cpp);
+            return self.cpp.then_some((name, self.pos + 2));
         }
         let used = self.tables.using.iter().any(|u| u == "*" || u == w);
         (used && matches!(w, "string" | "string_view" | "vector" | "function")).then_some((w, self.pos))
@@ -1051,9 +1084,29 @@ impl<'a> P<'a> {
         let (Some(CT::Ident(name)), Some(CT::Punct('=')), true) = (k.checked_sub(1).and_then(|k| self.kind_at(k)), self.kind_at(k), konst) else { return };
         let end = (k..self.toks.len()).find(|&k| self.toks[k].kind == CT::Punct(';')).unwrap_or(k);
         let mut e = Expr { p: self, at: k + 1, end };
-        if let Some(n) = e.ternary().filter(|_| e.at == end) {
+        if let Some(n) = e.whole() {
             self.tables.enumerators.insert(name.into(), n);
         }
+    }
+
+    /// What the whole text is worth: one or more `"…"`, a number with a point or an exponent, or
+    /// an integer constant expression.
+    fn constant_value(&self) -> Option<Value> {
+        if self.toks.iter().all(|t| t.kind == CT::Literal && self.src[t.lo..t.hi].starts_with('"')) {
+            let text: String = self.toks.iter().map(|t| &self.src[t.lo + 1..t.hi - 1]).collect();
+            return (!self.toks.is_empty() && !text.contains('\\')).then(|| Value::str(&text));
+        }
+        let bare = self.src.trim_matches(['(', ')', ' ']);
+        if bare.contains(['.', 'e', 'E']) && !bare.contains(['x', 'X']) {
+            let float = bare.ends_with(['f', 'F']);
+            let x = bare.trim_end_matches(['f', 'F', 'l', 'L']);
+            let x = if float { x.parse::<f32>().ok().map(f64::from) } else { x.parse().ok() };
+            if let Some(x) = x.filter(|x| x.is_finite() && bare.contains(|c: char| c.is_ascii_digit())) {
+                return Some(Value::Float(x));
+            }
+        }
+        let n = Expr { p: self, at: 0, end: self.toks.len() }.whole()?;
+        i64::try_from(n).ok().map(Value::Int)
     }
 
     /// `__declspec(…)` / `__attribute__((…))`: skip a balanced parenthesized group.
@@ -1642,7 +1695,7 @@ impl<'a> P<'a> {
                             self.pos += 1;
                         }
                         let mut e = Expr { p: self, at: start, end: self.pos };
-                        match e.ternary().filter(|_| e.at == e.end) {
+                        match e.whole() {
                             Some(v) => v,
                             None => {
                                 let lo = self.toks.get(start).map_or(self.src.len(), |t| t.lo);
@@ -1747,7 +1800,8 @@ impl<'a> P<'a> {
         Ok(link)
     }
 
-    /// At a `(` where a declarator may be: `(*f)(…)`, `(WINAPI *f)(…)`, `(__attribute__((x)) *f)`.
+    /// At a `(` where a declarator may be: `(*f)(…)`, `(WINAPI *f)(…)`, `(__attribute__((x)) *f)`, and
+    /// `(f)(…)`, as headers write it that have a macro `f` too.
     fn nested_declarator(&self) -> bool {
         let mut k = self.pos + 1;
         loop {
@@ -1758,6 +1812,7 @@ impl<'a> P<'a> {
                     None => return false,
                 },
                 Some(CT::Punct('*')) => return true,
+                Some(CT::Ident(_)) => return self.kind_at(k + 1) == Some(CT::Punct(')')) && self.kind_at(k + 2) == Some(CT::Punct('(')),
                 _ => return false,
             }
         }
@@ -1844,7 +1899,7 @@ impl<'a> P<'a> {
                 Some(CT::Punct('[')) if !self.cpp_attribute_at(self.pos) => {
                     let (start, end) = (self.pos + 1, group_after(&self.toks, self.pos, '[', ']').unwrap_or(self.toks.len() + 1) - 1);
                     let mut e = Expr { p: self, at: start, end };
-                    let n = if start == end { Some(0) } else { e.ternary().filter(|_| e.at == end).and_then(|n| usize::try_from(n).ok()) };
+                    let n = if start == end { Some(0) } else { e.whole().and_then(|n| usize::try_from(n).ok()) };
                     // A parameter's first is a pointer, `a[n]` and `a[static 3]` too, and a head by itself has no others.
                     let Some(n) = n.or((any || self.mode == Mode::Head).then_some(0)) else {
                         self.pos = start;
@@ -1898,6 +1953,12 @@ impl<'a> P<'a> {
             let (name, ty) = self.declarator(base.clone(), specs.is_const)?;
             let reference = self.reference.take();
             self.after_declarator()?;
+            if matches!(self.peek(), Some(CT::Punct(';'))) {
+                // `f(size_t n; char buf[n], size_t n)`: what stands before the `;` only names it, as man pages do.
+                self.pos += 1;
+                params.clear();
+                continue;
+            }
             let mut decl = if self.decls { self.decl_text(start, self.pos, name.as_ref().map(|n| n.1)) } else { None };
             self.skip_value();
             // A typedef of a function or an array type (`fn f`, `vec3 v`): the pointer it is.
@@ -2046,8 +2107,53 @@ fn pragma_pack(line: &str) -> Option<Vec<String>> {
     Some(inner.split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect())
 }
 
-/// An enumerator's value (16.8): C's integer constant expressions over numbers, characters and
-/// earlier enumerators, without casts and `sizeof`. `None` when V2 can't work it out.
+/// An integer as C computes with it: its value, and whether its type is `long` rather than `int`
+/// and unsigned.
+#[derive(Clone, Copy)]
+struct Num {
+    n: i128,
+    long: bool,
+    unsigned: bool,
+}
+
+impl Num {
+    /// `n` in that type, wrapped as C does.
+    fn of(n: i128, long: bool, unsigned: bool) -> Num {
+        let n = match (long, unsigned) {
+            (false, false) => i128::from(n as i32),
+            (false, true) => i128::from(n as u32),
+            (true, false) => i128::from(n as i64),
+            (true, true) => i128::from(n as u64),
+        };
+        Num { n, long, unsigned }
+    }
+
+    /// `n` in the first type that holds it, as an enumerator has it.
+    fn new(n: i128) -> Num {
+        let long = n < i128::from(i32::MIN) || n > i128::from(u32::MAX);
+        Num::of(n, long, n > i128::from(if long { i64::MAX } else { i64::from(i32::MAX) }))
+    }
+
+    /// A literal, by its suffix (`u`, `l`) and its base: only hex and octal take an unsigned type unasked.
+    fn literal(text: &str) -> Option<Num> {
+        let n = int_literal(text)? as i128;
+        let (u, l) = (text.contains(['u', 'U']), text.contains(['l', 'L']));
+        let hex = text.len() > 1 && text.starts_with('0');
+        let long = l || n > i128::from(if u || hex { u32::MAX } else { i32::MAX as u32 });
+        let most = i128::from(if long { i64::MAX } else { i64::from(i32::MAX) });
+        Some(Num::of(n, long, u || hex && n > most))
+    }
+
+    /// Both in the type that C computes in.
+    fn common(self, o: Num) -> (Num, Num) {
+        let long = self.long || o.long;
+        let unsigned = [self, o].iter().any(|x| x.unsigned && x.long == long);
+        (Num::of(self.n, long, unsigned), Num::of(o.n, long, unsigned))
+    }
+}
+
+/// An integer constant expression of C (16.8, 16.11) over numbers, characters, earlier enumerators
+/// and casts to integer types, without `sizeof`. `None` when V2 can't work it out.
 struct Expr<'p, 'a> {
     p: &'p P<'a>,
     at: usize,
@@ -2055,6 +2161,11 @@ struct Expr<'p, 'a> {
 }
 
 impl Expr<'_, '_> {
+    /// The value, when there is nothing after it.
+    fn whole(&mut self) -> Option<i128> {
+        self.ternary().filter(|_| self.at == self.end).map(|n| n.n)
+    }
+
     fn peek(&self) -> Option<CT<'_>> {
         (self.at < self.end).then(|| self.p.toks[self.at].kind)
     }
@@ -2077,7 +2188,7 @@ impl Expr<'_, '_> {
         ONE.iter().find(|o| o.starts_with(a)).copied()
     }
 
-    fn ternary(&mut self) -> Option<i128> {
+    fn ternary(&mut self) -> Option<Num> {
         let c = self.binary(0)?;
         if self.op() != Some("?") {
             return Some(c);
@@ -2088,11 +2199,11 @@ impl Expr<'_, '_> {
             return None;
         }
         self.at += 1;
-        let b = self.ternary()?;
-        Some(if c != 0 { a } else { b })
+        let (a, b) = a.common(self.ternary()?);
+        Some(if c.n != 0 { a } else { b })
     }
 
-    fn binary(&mut self, min: u8) -> Option<i128> {
+    fn binary(&mut self, min: u8) -> Option<Num> {
         let mut l = self.unary()?;
         loop {
             let Some(op) = self.op() else { return Some(l) };
@@ -2114,53 +2225,86 @@ impl Expr<'_, '_> {
             }
             self.at += op.len();
             let r = self.binary(prec)?;
+            if let "<<" | ">>" = op {
+                let by = u32::try_from(r.n).ok().filter(|s| *s < if l.long { 64 } else { 32 })?;
+                l = Num::of(if op == "<<" { l.n << by } else { l.n >> by }, l.long, l.unsigned);
+                continue;
+            }
+            let (a, b) = l.common(r);
+            let as_is = |n: i128| Num::of(n, a.long, a.unsigned);
+            let truth = |t: bool| Num::new(i128::from(t));
             l = match op {
-                "*" => l.checked_mul(r)?,
-                "/" => l.checked_div(r)?,
-                "%" => l.checked_rem(r)?,
-                "+" => l.checked_add(r)?,
-                "-" => l.checked_sub(r)?,
-                "<<" => l.checked_shl(u32::try_from(r).ok().filter(|s| *s < 64)?)?,
-                ">>" => l.checked_shr(u32::try_from(r).ok().filter(|s| *s < 64)?)?,
-                "<" => i128::from(l < r),
-                ">" => i128::from(l > r),
-                "<=" => i128::from(l <= r),
-                ">=" => i128::from(l >= r),
-                "==" => i128::from(l == r),
-                "!=" => i128::from(l != r),
-                "&" => l & r,
-                "^" => l ^ r,
-                "|" => l | r,
-                "&&" => i128::from(l != 0 && r != 0),
-                _ => i128::from(l != 0 || r != 0),
+                "*" => as_is(a.n.wrapping_mul(b.n)),
+                "/" => as_is(a.n.checked_div(b.n)?),
+                "%" => as_is(a.n.checked_rem(b.n)?),
+                "+" => as_is(a.n + b.n),
+                "-" => as_is(a.n - b.n),
+                "<" => truth(a.n < b.n),
+                ">" => truth(a.n > b.n),
+                "<=" => truth(a.n <= b.n),
+                ">=" => truth(a.n >= b.n),
+                "==" => truth(a.n == b.n),
+                "!=" => truth(a.n != b.n),
+                "&" => as_is(a.n & b.n),
+                "^" => as_is(a.n ^ b.n),
+                "|" => as_is(a.n | b.n),
+                "&&" => truth(a.n != 0 && b.n != 0),
+                _ => truth(a.n != 0 || b.n != 0),
             };
         }
     }
 
-    fn unary(&mut self) -> Option<i128> {
+    /// The integer type in parentheses at the cursor, which `(` opened: a cast's.
+    fn cast(&mut self) -> Option<(u8, bool)> {
+        let words: Vec<&str> = self.p.toks[self.at..self.end].iter().map_while(|t| if let CT::Ident(w) = t.kind { Some(w) } else { None }).collect();
+        let ty = match words.as_slice() {
+            [] => return None,
+            w if w.iter().all(|w| INT_WORDS.contains(w)) => int_base(w)?,
+            [w] => match self.p.tables.typedefs.get(*w) {
+                Some((CTy::Int { size, signed, .. }, _)) => Base::Int { size: *size, signed: *signed, plain_char: false },
+                _ => typedef(w)?,
+            },
+            _ => return None,
+        };
+        let Base::Int { size, signed, .. } = ty else { return None };
+        (self.p.kind_at(self.at + words.len()) == Some(CT::Punct(')'))).then(|| self.at += words.len() + 1)?;
+        Some((size, signed))
+    }
+
+    fn unary(&mut self) -> Option<Num> {
         let t = self.p.toks.get(self.at).filter(|_| self.at < self.end)?;
         self.at += 1;
         match t.kind {
-            CT::Punct('-') => self.unary()?.checked_neg(),
+            CT::Punct('-') => self.unary().map(|x| Num::of(-x.n, x.long, x.unsigned)),
             CT::Punct('+') => self.unary(),
-            CT::Punct('~') => Some(!self.unary()?),
-            CT::Punct('!') => Some(i128::from(self.unary()? == 0)),
+            CT::Punct('~') => self.unary().map(|x| Num::of(!x.n, x.long, x.unsigned)),
+            CT::Punct('!') => Some(Num::new(i128::from(self.unary()?.n == 0))),
             CT::Punct('(') => {
+                if let Some((size, signed)) = self.cast() {
+                    let n = self.unary()?.n;
+                    return Some(match (size, signed) {
+                        (1, true) => Num::new(i128::from(n as i8)),
+                        (1, false) => Num::new(i128::from(n as u8)),
+                        (2, true) => Num::new(i128::from(n as i16)),
+                        (2, false) => Num::new(i128::from(n as u16)),
+                        _ => Num::of(n, size == 8, !signed),
+                    });
+                }
                 let v = self.ternary()?;
                 (self.peek() == Some(CT::Punct(')'))).then(|| self.at += 1)?;
                 Some(v)
             }
-            CT::Int => int_literal(&self.p.src[t.lo..t.hi]).map(|n| n as i128),
+            CT::Int => Num::literal(&self.p.src[t.lo..t.hi]),
             CT::Literal => {
                 let text = &self.p.src[t.lo..t.hi];
                 let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
                 let mut chars = inner.chars();
                 match (chars.next()?, chars.next()) {
-                    (c, None) if c.is_ascii() => Some(c as i128),
+                    (c, None) if c.is_ascii() => Some(Num::new(c as i128)),
                     _ => None,
                 }
             }
-            CT::Ident(w) => self.p.tables.enumerators.get(w).copied(),
+            CT::Ident(w) => self.p.tables.enumerators.get(w).map(|n| Num::new(*n)),
             _ => None,
         }
     }
@@ -2280,7 +2424,7 @@ mod tests {
         assert_eq!(own("#if 1\nstruct s {\n#define A 1\nint a;\n#ifndef B\n#define B 1\n#endif\n};\n#endif\nint f(struct s p);"), Ok(()), "no field is under an #if");
         // A mistake is one, also behind a pointer.
         assert_eq!(err("struct s { nosuch b; }; int f(struct s* p);"), "unknown type 'nosuch' — declare it with a typedef, or remove macros from copied declarations");
-        let (h, _) = parse_with_header("#pragma pack(1)\nstruct pp { char c; int i; };\nint f(struct pp* p);\nint g(struct pp p);", "").unwrap();
+        let (h, ..) = parse_with_header("#pragma pack(1)\nstruct pp { char c; int i; };\nint f(struct pp* p);\nint g(struct pp p);", "").unwrap();
         assert_eq!(names(&h), ["f"]);
         // A use by value says why, by the struct's name or its typedef's.
         let rich = |before: &str, head: &str, d| parse_rich_head(before, head, d, &[]).unwrap_err();
@@ -2299,29 +2443,29 @@ mod tests {
         }
         assert_eq!(rich("struct vec { double x; private: double y; };", "double f(vec v)", Dialect::Cpp), "vec is refused: it has private fields: pass a pointer to it");
         // An item that can't be read takes nothing of the next one with it.
-        let (h, _) = parse_with_header("__attribute__((aligned(16))) typedef int aint; struct s { char c; aint a; }; struct s* make(void); int g(struct s v); int h(void);", "").unwrap();
+        let (h, ..) = parse_with_header("__attribute__((aligned(16))) typedef int aint; struct s { char c; aint a; }; struct s* make(void); int g(struct s v); int h(void);", "").unwrap();
         assert_eq!(names(&h), ["make", "h"]);
         // An enum is the integer type that holds its values (gcc's), or C23's own.
-        let (h, _) = parse_with_header("enum big { A = 0, B = 0x100000000 }; enum small : unsigned char { S1, S2 = S1 + 2 }; enum neg { N = -1, M = 1 << 3 }; enum u { U = 0xffffffff }; enum big f(enum small s, enum neg n, enum u x);", "").unwrap();
+        let (h, ..) = parse_with_header("enum big { A = 0, B = 0x100000000 }; enum small : unsigned char { S1, S2 = S1 + 2 }; enum neg { N = -1, M = 1 << 3 }; enum u { U = 0xffffffff }; enum big f(enum small s, enum neg n, enum u x);", "").unwrap();
         assert_eq!((&h[0].ret_c, &h[0].params[0].c, &h[0].params[1].c, &h[0].params[2].c), (&int(8, true), &int(1, false), &int(4, true), &int(4, false)));
-        let (h, _) = parse_with_header("enum t { T1 = (3 > 2 ? 1 << 40 : 0) | 'a' }; enum t f(void);", "").unwrap();
+        let (h, ..) = parse_with_header("enum t { T1 = (3 > 2 ? 1ll << 40 : 0) | 'a' }; enum t f(void);", "").unwrap();
         assert_eq!(h[0].ret_c, int(8, true));
         // An enumerator V2 can't work out: in a header, what uses the enum by value is skipped.
-        let (h, _) = parse_with_header("enum s { A = sizeof(int) }; int f(enum s x); int g(void);", "").unwrap();
+        let (h, ..) = parse_with_header("enum s { A = sizeof(int) }; int f(enum s x); int g(void);", "").unwrap();
         assert_eq!(names(&h), ["g"]);
         assert_eq!(err("enum s { A = sizeof(int) }; int f(int x);"), "V2 can't work out the value of 'A': write it as a number");
         // One with an attribute before its name isn't the `int` that one defined nowhere is.
-        let (h, _) = parse_with_header("enum __attribute__((packed)) k { K }; struct s { char c; enum k k; }; enum __attribute__((unused)) u { U = 0xffffffff }; int f(enum k x); int g(struct s x); enum u h(void);", "").unwrap();
+        let (h, ..) = parse_with_header("enum __attribute__((packed)) k { K }; struct s { char c; enum k k; }; enum __attribute__((unused)) u { U = 0xffffffff }; int f(enum k x); int g(struct s x); enum u h(void);", "").unwrap();
         assert_eq!(names(&h), ["h"]);
         assert_eq!(h[0].ret_c, int(4, false));
         // glibc's `__extension__ typedef`, and a header's typedef of a name V2 also knows.
-        let (h, _) = parse_with_header("__extension__ typedef struct { long long quot; long long rem; } lldiv_t; lldiv_t lldiv(long long a, long long b); typedef long unsigned int size_t; size_t big(void);", "").unwrap();
+        let (h, ..) = parse_with_header("__extension__ typedef struct { long long quot; long long rem; } lldiv_t; lldiv_t lldiv(long long a, long long b); typedef long unsigned int size_t; size_t big(void);", "").unwrap();
         assert_eq!(names(&h), ["lldiv", "big"]);
         assert_eq!(h[1].ret_c, int(8, false));
         assert_eq!(err("unsigned size_t f(void);"), "cannot read the type 'unsigned size_t'", "only a typedef names V2's own typedef names again");
         // A later declaration's `__asm__` label names the symbol, and the body's own declaration keeps it.
         let decl = "long strtol(const char* s, char** e, int b)";
-        let (h, own) = parse_with_header(&format!("{decl}; {decl} __asm__(\"\" \"__isoc23_strtol\");"), &format!("{decl};")).unwrap();
+        let (h, own, _) = parse_with_header(&format!("{decl}; {decl} __asm__(\"\" \"__isoc23_strtol\");"), &format!("{decl};")).unwrap();
         assert_eq!((h[0].symbol(), own[0].0.symbol()), ("__isoc23_strtol", "__isoc23_strtol"));
         // Through a typedef, a refused type keeps 16.3's message.
         assert_eq!(err("typedef long double ld; ld f(void);"), "type 'long double' is not supported");
@@ -2750,6 +2894,57 @@ mod tests {
         assert!(!s.params[1].char_buffer, "a char** points at pointers, not at text a str could fill");
     }
 
+    /// Values and types of C's integer constants (checked against gcc), and what is no constant.
+    #[test]
+    fn constants_of_headers() {
+        let enums = "enum color { RED = 1, GREEN, BLUE = 1u << 31, LAST = BLUE - 1 }; typedef unsigned short word;";
+        let of = |text: &str| {
+            let (.., found) = parse_with_header(&format!("{enums}\n#define X {text}\n"), "").unwrap();
+            found.iter().find(|(n, _)| &**n == "X").map(|(_, v)| match v {
+                Value::Int(n) => n.to_string(),
+                Value::Float(x) => format!("{x:?}"),
+                Value::Str(s) => format!("{:?}", &**s),
+                _ => unreachable!("{v:?}"),
+            })
+        };
+        for (text, want) in [
+            ("42", "42"), ("(-1)", "-1"), ("0x10u", "16"), ("017", "15"), ("'a'", "97"), ("GREEN", "2"), ("(RED | GREEN)", "3"),
+            // Unsigned and `long` arithmetic; `int` wraps as gcc has it.
+            ("~0U", "4294967295"), ("~0", "-1"), ("-1U", "4294967295"), ("1 << 31", "-2147483648"), ("1u << 31", "2147483648"), ("1L << 40", "1099511627776"),
+            ("0x80000000", "2147483648"), ("-0x80000000", "2147483648"), ("2147483648", "2147483648"), ("-2147483648", "-2147483648"), ("2147483647 + 1U", "2147483648"),
+            ("0xffffffff + 1", "0"), ("4294967295 + 1", "4294967296"), ("-1 < 0U", "0"), ("-1L < 0U", "1"), ("1 ? -1 : 0U", "4294967295"), ("BLUE", "2147483648"), ("LAST", "2147483647"),
+            ("7 / 2 * 2 + 7 % 4", "9"), ("!0 + !5", "1"), ("1 == 1 && 2 > 3 || 4 != 4", "0"), ("-8 >> 1", "-4"), ("6 & 3 ^ 1", "3"),
+            // Casts to C's integer types and to the header's.
+            ("(int)3000000000U", "-1294967296"), ("(unsigned char)-1", "255"), ("((word)65537)", "1"), ("(uint8_t)300 + 1", "45"), ("(long)-1", "-1"), ("((unsigned int)1 << 31)", "2147483648"),
+            ("3.25", "3.25"), ("(-1.5e3)", "-1500.0"), ("2.5L", "2.5"), ("0.1f", "0.10000000149011612"), ("\"a\" \"b c\"", "\"ab c\""),
+        ] {
+            assert_eq!(of(text).as_deref(), Some(want), "{text}");
+        }
+        for text in ["18446744073709551615u", "(void*)0", "1 << 32", "1 / 0", "NONE", "1.0 + 2", "1e999", "RED GREEN", "\"a\\n\"", "sizeof(int)", "(struct s)1", "-"] {
+            assert_eq!(of(text), None, "{text}");
+        }
+        // A body's own enumerators, by name.
+        let own = parse_extern("enum { B, A = 5 }; int f(void);").unwrap().constants;
+        assert_eq!(own.iter().map(|(n, _)| &**n).collect::<Vec<_>>(), ["A", "B"]);
+    }
+
+    /// Declarations as man pages and careful headers have them.
+    #[test]
+    fn declarations_of_man_pages() {
+        let sig = |text: &str| parse_extern(text).map(|b| b.sigs[0].0.clone()).map_err(|e| e.message);
+        let s = sig("time_t time(time_t *_Nullable tloc);").unwrap();
+        assert!(s.ret == CType::Int { size: 8, signed: true } && matches!(&s.params[0].c, CTy::Ptr { to, .. } if matches!(**to, CTy::Int { size: 8, .. })));
+        let s = sig("[[deprecated]] char *getcwd(size_t size; char buf[size], size_t size);").unwrap();
+        assert_eq!((s.params.len(), &*s.params[0].spelling, &*s.params[1].spelling), (2, "char*", "size_t"));
+        assert_eq!(sig("void f(int n, int m; int a[n], int n, int m);").unwrap().params.len(), 3);
+        for (text, name) in [("extern int (abs) (int);", "abs"), ("char *(name) (void);", "name"), ("void (*(get) (int))(void);", "get")] {
+            assert_eq!(sig(text).map(|s| s.name.to_string()).as_deref(), Ok(name), "{text}");
+        }
+        assert_eq!(sig("mode_t umask(mode_t mask);").unwrap().ret, CType::Int { size: 4, signed: false });
+        // The block's own type of that name counts.
+        assert_eq!(sig("typedef double time_t; time_t f(void);").unwrap().ret, CType::F64);
+    }
+
     #[test]
     fn headers_skip_what_cant_be_read() {
         let header = r#"# 1 "/usr/include/x.h"
@@ -2771,7 +2966,7 @@ typedef int (*sqlite3_callback)(void*,int,char**, char**);
 int sqlite3_exec(struct sqlite3*, const char *sql, sqlite3_callback cb, void *, char **errmsg);
 _Static_assert (1, "x");
 "#;
-        let (found, own) = parse_with_header(header, "#include <x.h>\ndiv_t again(div_t d);").unwrap();
+        let (found, own, _) = parse_with_header(header, "#include <x.h>\ndiv_t again(div_t d);").unwrap();
         let names: Vec<&str> = found.iter().map(|s| &*s.name).collect();
         assert_eq!(names, vec!["printf", "fscanf", "pick_ptr", "div", "sqlite3_exec"]);
         let fscanf = &found[1];

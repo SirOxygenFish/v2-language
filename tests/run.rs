@@ -7071,6 +7071,17 @@ changed [4, 5, 6]
     }
     let cached = std::fs::read_dir(home.0.join(".v2/cache/build/headers")).map(|d| d.count()).unwrap_or(0);
     assert_eq!(cached, 1, "the preprocessed header is kept");
+    // The flags of `@c` blocks: a folder, a macro, and a library, which isn't read as C; with constants, run and built.
+    write_files(&home.0, &[
+        ("flags.v2", "extern \"shapes\" as sh {\n    #include <more.h>\n}\nprint(sh.TWICE, sh.WIDE, \"HIDDEN\" in sh, sh.area({corner: {x: 0, y: 0}, size: [2, 3], name: \"\", tags: [0, 0, 0]}))\n"),
+        ("vendor/more.h", "#include \"shapes.h\"\n#define TWICE (SIDES * 2)\nenum { WIDE = 1 << SIDES };\n#ifndef SIDES\n#define HIDDEN 1\n#endif\n"),
+        ("v2.toml", "[lang.c]\nflags = [\"-I./vendor\", \"-DSIDES=4\", \"-Werror\", \"./libshapes.so\"]\n"),
+    ]);
+    let constants = (Some(0), "8 16 false 6.0\n".to_string(), String::new());
+    assert_eq!(run_in_home(&home.0, &["flags.v2"], &[]), constants);
+    let (code, stdout, stderr) = build_in(&home.0, &home.0, &["flags.v2"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(run_built(&home, "flags", &[]), constants);
     // A header that isn't there: the preprocessor's word for it, at the #include, with a hint.
     std::fs::write(home.0.join("missing.v2"), "extern \"shapes\" as sh {\n    #include <no_such_header_v2.h>\n}\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["missing.v2"], &[]);
