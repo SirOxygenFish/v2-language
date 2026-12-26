@@ -1301,21 +1301,25 @@ pub(crate) fn artifact(name: &str, library: bool) -> Exec<PathBuf> {
     Ok(path)
 }
 
-/// `lib` by a link that stands beside links to `dir`'s libraries: `$ORIGIN` in its run path finds one that it links.
+/// Where a compiled block's library looks for those that it links (15.7): in a built program the folder that
+/// `beside_libraries` puts beside it, then the .v2 file's.
+pub(crate) fn run_path(dir: &str) -> String {
+    format!("$ORIGIN/beside:{dir}")
+}
+
+/// `lib` by a link that stands beside one to `dir`, where that has libraries: `run_path` finds those that `lib` links
+/// there, and they find by their own place what stands beside them.
 pub(crate) fn beside_libraries(lib: PathBuf, dir: &std::path::Path) -> PathBuf {
     use std::os::unix::fs::symlink;
-    let theirs: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| super::trial::is_library(p)).collect();
+    let any = std::fs::read_dir(dir).is_ok_and(|all| all.flatten().any(|e| super::trial::is_library(&e.path())));
     // A trial run finds them in the folder of the sources, and packs them from there.
-    if theirs.is_empty() || super::packed::on_trial() {
+    if !any || super::packed::on_trial() {
         return lib;
     }
     let Ok(run) = crate::config::rundir::run_dir() else { return lib };
     let to = run.join(format!("libraries{}", lib.display().to_string().replace('/', "-")));
-    let made = std::fs::create_dir(&to).and_then(|()| theirs.iter().try_for_each(|p| symlink(p, to.join(p.file_name().unwrap_or_default()))));
-    match made.and_then(|()| symlink(&lib, to.join("block"))) {
-        Ok(()) => to.join("block"),
-        Err(_) => lib,
-    }
+    let made = std::fs::create_dir(&to).and_then(|()| symlink(dir, to.join("beside"))).and_then(|()| symlink(&lib, to.join("block")));
+    made.map_or(lib, |()| to.join("block"))
 }
 
 // -- the run -----------------------------------------------------------------------------------------

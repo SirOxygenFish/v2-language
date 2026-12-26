@@ -1833,9 +1833,10 @@ panics, C++ exceptions, Zig errors and Go errors and panics and turns them into 
 instead of crashing your program.
 
 **Files next to the script.** The `.v2` file's folder is an include directory for C and C++, so
-`#include "helpers.h"` finds a header there, and native libraries a block with `@export` links against
-are found there when it loads. In `flags`, a path starting with `./` or `../` (on its own or right
-after `-I` or `-L`) is relative to the folder of the `v2.toml`.
+`#include "helpers.h"` finds a header there, and native libraries that a C, C++, Rust or Zig block with
+`@export` links against are found there when it loads (a Go block names their folder itself, in its
+`#cgo LDFLAGS`: `-Wl,-rpath,/the/folder`). In `flags`, a path starting with `./` or `../` (on its own or
+right after `-I` or `-L`) is relative to the folder of the `v2.toml`.
 
 ### 11.2 Types
 
@@ -2662,9 +2663,12 @@ V2 made from your program: that is a bug in V2, so please report it.
 - A run trusts some files near the script as much as the script itself: the nearest `v2.toml` in the
   script's folder or a folder above it (it can name the programs that run the blocks), the modules
   Python and Lua import from the script's folder, the folders of the `.v2` files it imports and the
-  project root, and the `node_modules` and `package.json` that Node finds in those folders and the
-  ones above. Apart from `v2.toml`, V2 doesn't check who owns them, so don't keep or run scripts
-  under a folder other users can write to, such as `/tmp`.
+  project root, the `node_modules` and `package.json` that Node finds in those folders and the
+  ones above, and the libraries next to the script that a compiled block links
+  ([11.1](#111-you-write-normal-functions)): they come before the system's of the same name. Apart
+  from `v2.toml`, V2 doesn't check who owns them, so don't keep or run scripts under a folder other
+  users can write to, such as `/tmp`. A program made by `v2 build` trusts the `v2.toml` and the
+  libraries near itself in the same way.
 - When V2 searches `PATH` for toolchains or `exec` programs it skips relative entries like `.`,
   so a project folder can't slip in its own fake `python` or `gcc`.
 - Processes started by `exec`, run-language blocks and compiled programs (and everything they start)

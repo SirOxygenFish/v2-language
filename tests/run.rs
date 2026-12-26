@@ -9197,39 +9197,57 @@ fn a_packed_program_carries_what_blocks_import_and_extern_loads() {
 
 #[test]
 fn a_built_program_finds_the_library_that_a_block_links() {
-    // DOCS 11.1, 15.1, INTERNALS 23.6, 23.7: in the program's own folder, wherever that is by now, or packed in it,
-    // which takes a trial run also where no language needs a program.
+    // DOCS 11.1, 15.1, INTERNALS 15.7, 23.6, 23.7: in the program's own folder, wherever that is by now, or packed in
+    // it, which takes a trial run also where no language needs a program. The flags name it either way, and it finds
+    // another one by its own place.
     needs!("c");
     let home = TempHome::new();
     let at = |name: &str| home.0.join(name);
-    for dir in ["project", "plain", "packed"] {
+    for dir in ["project", "project/deps", "plain", "packed"] {
         std::fs::create_dir(at(dir)).unwrap();
     }
-    if !build_library("int twice(int n) { return 2 * n; }\n", &at("project/libtwice.so")) {
+    let twice = "#include <dlfcn.h>\nint twice(int n) {\n    void* l = dlopen(\"$ORIGIN/deps/libtwo.so\", RTLD_NOW);\n    return l ? ((int (*)(void))dlsym(l, \"two\"))() * n : -1;\n}\n";
+    if !build_library("int two(void) { return 2; }\n", &at("project/deps/libtwo.so")) || !build_library(twice, &at("project/libtwice.so")) {
         return;
     }
     let src = "@c n {\n    int twice(int n);\n    int eight(void) { return twice(4); }\n    @export { eight }\n}\nimport { eight } from n\nprint(eight())\n";
     let ext = "extern \"./libtwice.so\" { int twice(int n); }\nprint(twice(4))\n";
-    write_files(&at("project"), &[("v2.toml", "[lang.c]\nflags = [\"-L./\", \"-ltwice\"]\n"), ("app.v2", src), ("ext.v2", ext)]);
-    for (args, to) in [(&["app.v2"][..], "plain/app"), (&["--pack", "app.v2"], "packed/app"), (&["--pack", "ext.v2"], "packed/ext")] {
+    write_files(&at("project"), &[("app.v2", src), ("ext.v2", ext)]);
+    let other = TempHome::new();
+    let works = |exe: PathBuf| assert_eq!(run_packed(&exe, Some(&other.0), &[], &[]), (Some(0), "8\n".into(), String::new()), "{}", exe.display());
+    let (by_name, by_path) = ("\"-L./\", \"-ltwice\"", "\"./libtwice.so\"");
+    let mut made = Vec::new();
+    for (flags, args, to) in [
+        (by_name, &["app.v2"][..], "plain/by_name"),
+        (by_path, &["app.v2"], "plain/by_path"),
+        (by_name, &["--pack", "app.v2"], "packed/by_name"),
+        (by_path, &["--pack", "app.v2"], "packed/by_path"),
+        (by_name, &["--pack", "ext.v2"], "packed/ext"),
+    ] {
+        write_files(&at("project"), &[("v2.toml", &format!("[lang.c]\nflags = [{flags}]\n"))]);
         let (code, out, err) = build_in(&at("project"), &home.0, args);
         assert_eq!(code, Some(0), "{out}{err}");
-        let name = to.split_once('/').unwrap().1;
+        let name = args.last().unwrap().trim_end_matches(".v2");
         if args.len() == 2 {
-            assert!(out.starts_with(&format!("8\nbuilt {name} (1 file)\npacked:\n  project  libtwice.so, ")) && !out.contains("not packed"), "{out}{err}");
+            assert!(out.starts_with(&format!("8\nbuilt {name} (1 file)\npacked:\n  project  deps/ (1 file), libtwice.so, ")) && !out.contains("not packed"), "{out}{err}");
         }
+        works(at("project").join(name));
         std::fs::rename(at("project").join(name), at(to)).unwrap();
+        made.push(at(to));
     }
-    std::fs::rename(at("project/libtwice.so"), at("plain/libtwice.so")).unwrap();
+    for name in ["libtwice.so", "deps"] {
+        std::fs::rename(at("project").join(name), at("plain").join(name)).unwrap();
+    }
     std::fs::remove_dir_all(at("project")).unwrap();
-    let other = TempHome::new();
-    for to in ["plain/app", "packed/app", "packed/ext"] {
-        assert_eq!(run_packed(&at(to), Some(&other.0), &[], &[]), (Some(0), "8\n".into(), String::new()), "{to}");
-    }
+    made.into_iter().for_each(works);
+    let fails = |env: &[(&str, &str)], says: &str| {
+        let (code, out, err) = run_packed(&at("plain/by_name"), Some(&other.0), &[], env);
+        assert!((code, out.as_str()) == (Some(1), "") && err.contains("LibraryError: cannot load the library of block 'n': libtwice.so: ") && err.contains(says), "{err}");
+    };
+    // The way to it is a link in the temp folder.
+    fails(&[("TMPDIR", "/no/such/folder")], "; cannot create a private temp folder in /no/such/folder");
     std::fs::remove_file(at("plain/libtwice.so")).unwrap();
-    let (code, out, err) = run_packed(&at("plain/app"), Some(&other.0), &[], &[]);
-    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
-    assert!(err.contains("LibraryError: cannot load the library of block 'n': libtwice.so: "), "{err}");
+    fails(&[], "");
 }
 
 #[test]

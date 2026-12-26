@@ -409,7 +409,7 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         let mut args: Vec<String> = if library { vec!["build-lib".into(), "-dynamic".into()] } else { vec!["build-exe".into()] };
         args.extend(["-O".into(), "ReleaseSafe".into(), "-lc".into()]);
         if library {
-            args.extend(["-rpath".into(), format!("$ORIGIN:{dir}")]);
+            args.extend(["-rpath".into(), carried::run_path(&dir)]);
         }
         args.extend(["--cache-dir".into(), "zig-cache".into(), "{src}".into()]);
         args.extend(flags.iter().cloned());
@@ -421,7 +421,7 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         if library {
             // The .v2 folder in the library's dependency search; `-Xlinker`, as `-Wl,` would
             // split a folder's name at its commas.
-            for a in ["-Xlinker", "-rpath", "-Xlinker", &format!("$ORIGIN:{dir}")] {
+            for a in ["-Xlinker", "-rpath", "-Xlinker", &carried::run_path(&dir)] {
                 args.extend(["-C".into(), format!("link-arg={a}")]);
             }
         }
@@ -436,12 +436,22 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         args.extend(["-shared".into(), "-fPIC".into(), "-fvisibility=hidden".into(), "-Wl,--no-undefined".into()]);
         args.push(format!("-I{dir}"));
         // Not `-Wl,-rpath,DIR`: -Wl splits at commas, and a folder's name may have one.
-        args.extend(["-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), format!("$ORIGIN:{dir}")]);
+        args.extend(["-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), carried::run_path(&dir)]);
     } else {
         args.push(format!("-I{dir}"));
     }
+    // A library of the folder that a flag names (`./libfoo.so`) goes in by its name: ld gives the block's library the
+    // path of one without a SONAME, and a program that is moved has none there.
+    let by_name = |f: &String| {
+        let name = Path::new(f).file_name().filter(|_| library && trial::is_library(Path::new(f)) && Path::new(f).parent() == Some(Path::new(&dir)))?;
+        Some(format!("-l:{}", name.to_str()?))
+    };
+    let named: Vec<String> = flags.iter().map(|f| by_name(f).unwrap_or_else(|| f.clone())).collect();
+    if named != flags {
+        args.push(format!("-L{dir}"));
+    }
     args.push("{src}".into());
-    args.extend(flags.iter().cloned());
+    args.extend(named);
     args.extend(["-o".into(), "{out}".into()]);
     // C++ links libm through libstdc++ (15.7: no -lm).
     if lang == Lang::C {
@@ -490,7 +500,7 @@ fn cargo_args(library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
     }
     args.extend(["--".into(), "-C".into(), "opt-level=2".into()]);
     if library {
-        for a in ["-Xlinker", "-rpath", "-Xlinker", &format!("$ORIGIN:{}", dir.display())] {
+        for a in ["-Xlinker", "-rpath", "-Xlinker", &carried::run_path(&dir.display().to_string())] {
             args.extend(["-C".into(), format!("link-arg={a}")]);
         }
     }
@@ -1238,7 +1248,9 @@ impl Interp {
         let loaded = if group.is_some() { crate::engines::process::with_interrupts_blocked(|| crate::ffi::lib::load_path(path)) } else { crate::ffi::lib::load_path(path) };
         let lib = loaded.map_err(|text| {
             let damaged = ["invalid ELF header", "file too short", "cannot read file data"].iter().any(|m| text.contains(m));
-            (format!("cannot load the library of {}: {text}", self.block_name(b)), damaged)
+            // (Without a run folder a built program's library doesn't see those beside the program: `carried::beside_libraries`.)
+            let why = self.carried.then(crate::config::rundir::run_dir).and_then(Result::err).map(|m| format!("; {m}")).unwrap_or_default();
+            (format!("cannot load the library of {}: {text}{why}", self.block_name(b)), damaged)
         })?;
         // Built without some types that V2 reads in its block (15.4): what the block's text gives without them.
         // SAFETY: the generated tail defines it as a NUL-terminated text.
@@ -1844,14 +1856,28 @@ mod tests {
     #[test]
     fn command_lines_put_user_flags_after_the_source() {
         let args = compile_args(Lang::C, true, Path::new("/proj"), &["-O3".into(), "-lfoo".into()]);
-        assert_eq!(args.join(" "), "-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -I/proj -Xlinker -rpath -Xlinker $ORIGIN:/proj {src} -O3 -lfoo -o {out} -lm");
+        assert_eq!(args.join(" "), "-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -I/proj -Xlinker -rpath -Xlinker $ORIGIN/beside:/proj {src} -O3 -lfoo -o {out} -lm");
         assert_eq!(compile_args(Lang::C, false, Path::new("/proj"), &[]).join(" "), "-std=gnu11 -O2 -I/proj {src} -o {out} -lm");
         // C++: the c row with -std=gnu++17 and no -lm (15.7).
         assert_eq!(compile_args(Lang::Cpp, false, Path::new("/proj"), &[]).join(" "), "-std=gnu++17 -O2 -I/proj {src} -o {out}");
         assert_eq!(
             compile_args(Lang::Rust, true, Path::new("/a,b"), &["-C".into(), "opt-level=3".into()]).join(" "),
-            "--crate-type cdylib --edition 2021 -C opt-level=2 -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN:/a,b --crate-name v2block --error-format=json {src} -C opt-level=3 -o {out}"
+            "--crate-type cdylib --edition 2021 -C opt-level=2 -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/a,b --crate-name v2block --error-format=json {src} -C opt-level=3 -o {out}"
         );
         assert_eq!(compile_args(Lang::Rust, false, Path::new("/p"), &[]).join(" "), "--crate-type bin --edition 2021 -C opt-level=2 --crate-name v2block --error-format=json {src} -o {out}");
+        let zig = compile_args(Lang::Zig, true, Path::new("/p"), &[]).join(" ");
+        assert!(zig.contains(" -rpath $ORIGIN/beside:/p "), "{zig}");
+        let cargo = cargo_args(true, Path::new("/p"), &[]).join(" ");
+        assert!(cargo.ends_with(" -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/p"), "{cargo}");
+        // A library of the folder by its name, and only one of the folder's own.
+        let flags = |library: bool, flags: &[&str]| {
+            let args = compile_args(Lang::Cpp, library, Path::new("/p"), &flags.iter().map(|f| f.to_string()).collect::<Vec<_>>()).join(" ");
+            args.split_once("-I/p ").unwrap().1.to_string()
+        };
+        let path = "-Xlinker -rpath -Xlinker $ORIGIN/beside:/p";
+        assert_eq!(flags(true, &["-L/q", "/p/./libone.so", "/p/two.so.1"]), format!("{path} -L/p {{src}} -L/q -l:libone.so -l:two.so.1 -o {{out}}"));
+        let others = ["/p/sub/libone.so", "/q/libone.so", "/p/my.source.c", "/p/one.o", "-lone"];
+        assert_eq!(flags(true, &others), format!("{path} {{src}} {} -o {{out}}", others.join(" ")));
+        assert_eq!(flags(false, &["/p/libone.so"]), "{src} /p/libone.so -o {out}");
     }
 }

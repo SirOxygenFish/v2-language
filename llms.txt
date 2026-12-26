@@ -476,8 +476,8 @@ print(answer)                                // 42
 - `static` variables keep their values between calls. Compile errors are a `BuildError` at the `.v2`
   line (`e.data.diagnostics`); a program's non-zero exit is `ExitError`.
 - `[lang.c] flags` add compiler flags (`./` paths are relative to the `v2.toml`); the `.v2` file's
-  folder is an include directory and, for a block with `@export`, where linked libraries load from.
-  `v2 cache clean` empties the cache.
+  folder is an include directory and, for a block with `@export` (but Go's), where linked libraries
+  load from. `v2 cache clean` empties the cache.
 
 ## Native libraries: `extern`
 

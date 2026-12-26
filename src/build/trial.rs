@@ -66,9 +66,9 @@ impl LangRun {
     }
 }
 
-/// Whether a file is a shared library, by its name.
+/// Whether a file is a shared library, by its name: `libm.so`, `libm.so.6`.
 pub fn is_library(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n.as_bytes().windows(3).any(|w| w == b".so"))
+    path.file_name().map(|n| n.to_string_lossy()).is_some_and(|n| n.ends_with(".so") || n.contains(".so."))
 }
 
 /// A script's interpreter and its one argument, from its `#!` line.
