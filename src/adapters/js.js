@@ -122,12 +122,13 @@ let parts = []; // the current frame's earlier chunks, which hold no line break
 let partsLength = 0;
 const chunk = Buffer.allocUnsafe(1 << 20);
 
-// The next frame often comes within microseconds: recv waits for it awake for a moment,
-// reading a non-blocking twin of the protocol pipe (its own open of /proc/self/fd), so a call
-// isn't a sleep and a wake-up each time (6.5). If the twin can't be opened, it just blocks. The
+// The next frame often comes within microseconds: recv waits for it awake for a moment, while that
+// pays, reading a non-blocking twin of the protocol pipe (its own open of /proc/self/fd), so a call
+// isn't a sleep and a wake-up each time (8.5). If the twin can't be opened, it just blocks. The
 // moment is SPIN_ROUNDS reads, about 50 µs: a count, as a block may replace or freeze the clocks
 // (fake timers).
 const SPIN_ROUNDS = 64;
+let late = 0; // how many waits in a row no frame came in time for
 const spinFd = (() => {
   try {
     return fs.openSync(`/proc/self/fd/${IN_FD}`, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
@@ -148,11 +149,14 @@ function readAwake() {
   try {
     for (let round = 0; round < SPIN_ROUNDS; round++) {
       try {
-        return rawReadSync(spinFd, chunk, 0, chunk.length, null);
+        const n = rawReadSync(spinFd, chunk, 0, chunk.length, null);
+        if (round > 0) late = 0;
+        return n;
       } catch (e) {
         if (e.code !== 'EAGAIN') return -1;
       }
     }
+    late++;
     return -1;
   } finally {
     if (cheap) Error.stackTraceLimit = limit;
@@ -189,7 +193,9 @@ function recv() {
       partsLength += rbuf.length;
       rbuf = Buffer.alloc(0);
     }
-    let n = spinFd >= 0 ? readAwake() : -1;
+    let n = -1;
+    if (spinFd >= 0 && (late < 4 || late % 32 === 0)) n = readAwake();
+    else late++;
     if (n < 0) {
       try {
         n = rawReadSync(IN_FD, chunk, 0, chunk.length, null);

@@ -20,7 +20,7 @@ const TICK: Duration = Duration::from_millis(100);
 
 /// How often the watchdog checks whether the top timer's child has exited (8.5).
 const EXIT_CHECK: Duration = Duration::from_millis(250);
-/// How long a read of a worker's reply waits awake before it sleeps (6.5).
+/// How long a read of a worker's reply waits awake before it sleeps (8.5).
 const SPIN: Duration = Duration::from_micros(50);
 
 /// The exit code of an interrupted run (6.5).
@@ -1092,11 +1092,13 @@ pub struct UntilExit {
     /// is a descendant's.
     left: Option<usize>,
     checked: Instant,
+    /// How many waits in a row nothing came in time for (8.5).
+    late: u32,
 }
 
 impl UntilExit {
     pub fn new(pipe: impl Into<std::os::fd::OwnedFd>, kill: KillHandle) -> UntilExit {
-        UntilExit { pipe: std::fs::File::from(pipe.into()), kill, left: None, checked: Instant::now() }
+        UntilExit { pipe: std::fs::File::from(pipe.into()), kill, left: None, checked: Instant::now(), late: 0 }
     }
 }
 
@@ -1121,17 +1123,29 @@ impl Read for UntilExit {
                 return Ok(got);
             }
             // A reply often comes within microseconds: wait for it awake for a moment, so a call
-            // isn't a sleep and a wake-up each time (6.5).
-            let awake = Instant::now() + SPIN;
-            loop {
-                let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-                // SAFETY: one pollfd, alive for the call.
-                match unsafe { libc::poll(&mut p, 1, 0) } {
-                    0 if Instant::now() < awake => std::hint::spin_loop(),
-                    0 | -1 => break,
-                    _ => return self.pipe.read(buf),
+            // isn't a sleep and a wake-up each time (8.5).
+            if self.late < 4 || self.late.is_multiple_of(32) {
+                let awake = Instant::now() + SPIN;
+                let mut waited = false;
+                loop {
+                    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                    // SAFETY: one pollfd, alive for the call.
+                    match unsafe { libc::poll(&mut p, 1, 0) } {
+                        0 if Instant::now() < awake => {
+                            waited = true;
+                            std::hint::spin_loop();
+                        }
+                        0 | -1 => break,
+                        _ => {
+                            if waited {
+                                self.late = 0;
+                            }
+                            return self.pipe.read(buf);
+                        }
+                    }
                 }
             }
+            self.late = self.late.wrapping_add(1);
             let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
             // SAFETY: one pollfd, alive for the call.
             match unsafe { libc::poll(&mut p, 1, EXIT_CHECK.as_millis() as i32) } {
@@ -1477,6 +1491,59 @@ pub(crate) mod tests {
 
     fn at(base: Instant, ms: u64) -> Instant {
         base + Duration::from_millis(ms)
+    }
+
+    /// V2 waits for a reply awake while replies come in time, and asleep, but for a try now and then, when they
+    /// don't: the CPU time says so (8.5).
+    #[test]
+    fn a_read_waits_awake_while_that_pays() {
+        fn cpu() -> Duration {
+            // SAFETY: an all-zero timespec is valid, and the call fills it.
+            unsafe {
+                let mut t: libc::timespec = std::mem::zeroed();
+                libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t);
+                Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+            }
+        }
+        const LATE: u32 = 1;
+        const SOON: u32 = 2;
+        const END: u32 = 3;
+        let child = start("sleep:60000", Pipe::Null);
+        let (from, mut reply) = std::io::pipe().unwrap();
+        let mut replies = UntilExit::new(from, child.kill_handle());
+        // What is asked for: a reply long after the wait, one at once, or the end. (The worker is awake
+        // all the time, so that a busy machine gives it a CPU of its own.)
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let ask = asked.clone();
+        let worker = std::thread::spawn(move || loop {
+            match asked.swap(0, Ordering::SeqCst) {
+                0 => std::hint::spin_loop(),
+                END => break,
+                what => {
+                    if what == LATE {
+                        std::thread::sleep(Duration::from_micros(300));
+                    }
+                    reply.write_all(b"x").unwrap();
+                }
+            }
+        });
+        let mut call = |what| {
+            ask.store(what, Ordering::SeqCst);
+            replies.read_exact(&mut [0]).unwrap();
+            replies.late
+        };
+        let before = cpu();
+        for _ in 0..400 {
+            call(LATE);
+        }
+        // (400 waits of 50 µs would be 20 ms.)
+        let took = cpu() - before;
+        assert!(took < Duration::from_millis(10), "{took:?}");
+        if std::thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
+            assert!((0..100_000).any(|_| call(SOON) == 0), "never awake again");
+        }
+        ask.store(END, Ordering::SeqCst);
+        worker.join().unwrap();
     }
 
     #[test]

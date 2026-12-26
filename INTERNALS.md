@@ -345,6 +345,8 @@ One deadline, `startup_timeout` (default 30 s; 0 = none), set once the worker is
 
 Before a request the host checks the child and the depth limit and sends queued releases (not those it names). The watchdog keeps a stack of timers; only the top one runs. Each request pushes one with `call_timeout`; an inbound `call` pauses it until its reply, so only the innermost pending host→worker request is timed; in-process calls never are. Stopped time (Ctrl+Z, sleep) is skipped. Expiry kills the tree: `TimeoutError: a call to 'slow' in language 'py' exceeded call_timeout (5 s); the language was stopped`.
 
+V2 and the Python and Node.js workers wait for the next frame awake for about 50 µs before they sleep, so that a call isn't two sleeps and two wake-ups (`UntilExit`, `recv`). When four waits in a row ended asleep, as with one CPU for both sides, on a busy machine or where a call takes longer, one in 32 tries it until a frame comes in time again.
+
 ### 8.6 Crash detection
 
 EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. After an EOF or a pipe error it first has 1 s to end by itself: only its own exit status says why it ended. The pending request gets `LangCrashError: language 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any`; an idle death shows at the next use as `… exited while idle (exit code 1)`. EOFs from an interrupt aren't reported.

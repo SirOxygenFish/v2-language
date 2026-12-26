@@ -188,9 +188,9 @@ if __name__ == "__main__":
     # Framing (9.1, 14.3)
 
     _rbuf = bytearray()
-    # The next frame often comes within microseconds: recv waits for it awake for a moment (6.5),
-    # so a call isn't a sleep and a wake-up each time. The moment is SPIN_ROUNDS calls of
-    # poll(0), about 50 µs: a count, as a block may replace or freeze the clocks (mock, freezegun).
+    # The next frame often comes within microseconds: recv waits for it awake for a moment, while
+    # that pays (8.5), so a call isn't a sleep and a wake-up each time. The moment is SPIN_ROUNDS calls
+    # of poll(0), about 50 µs: a count, as a block may replace or freeze the clocks (mock, freezegun).
     _had_select = "select" in sys.modules
     import select
     _ready = None
@@ -203,12 +203,14 @@ if __name__ == "__main__":
         del sys.modules["select"]
     del select, _had_select
     SPIN_ROUNDS = range(100)
+    _late = 0  # how many waits in a row no frame came in time for
     # Made once: json.loads and json.dumps with arguments make them again at every frame.
     _DECODER = json.JSONDecoder()
     _ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"), check_circular=False)
 
     def recv():
         """The next frame as a dict; None at end of input."""
+        global _late
         while True:
             i = _rbuf.find(b"\n")
             if i >= 0:
@@ -223,9 +225,13 @@ if __name__ == "__main__":
                     fatal("a frame from V2 that is not an object with a 't'")
                 m["plain"] = b'"$v2"' not in line
                 return m
-            if _ready is not None and not _ready.poll(0):
+            if _ready is None or 4 <= _late and _late % 32:
+                _late += 1
+            elif not _ready.poll(0):
+                _late += 1
                 for _ in SPIN_ROUNDS:
                     if _ready.poll(0):
+                        _late = 0
                         break
             try:
                 chunk = os.read(IN, 65536)

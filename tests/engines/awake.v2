@@ -1,0 +1,55 @@
+// requires: py js
+// A worker waits for the next call awake for a moment, as it often comes at once. When four waits in a row ended asleep, one in
+// 32 tries that again, until a call comes in time (INTERNALS 8.5).
+// In Python the pipe's readiness is played here, and the looks at it are counted: one, then up to 100 more in a wait awake.
+@py {
+    import sys
+    adapter = sys.modules["__main__"]
+
+    class Pipe:
+        looks = 0
+        soon = False  # a call comes after the first look; else none comes in time
+
+        def poll(self, timeout):
+            self.looks += 1
+            return [1] if self.soon and self.looks % 2 == 0 else []
+
+    def play(soon, late):
+        """From now on; `late`: how many waits in a row have ended asleep."""
+        adapter._ready = Pipe()
+        adapter._ready.soon = soon
+        adapter._late = late
+
+    def looks():
+        return adapter._ready.looks
+
+    @export { play, looks }
+}
+@js {
+    const { readFileSync } = require('fs');
+    function reads() {
+        return Number(/syscr: (\d+)/.exec(readFileSync('/proc/self/io', 'utf8'))[1]);
+    }
+    @export { reads }
+}
+import { play, looks } from @py
+import { reads } from @js
+
+func calls() {
+    for i in 0..99 { looks() }
+    return looks()
+}
+// Waits 1 to 4, 33, 65 and 97 are awake: 7 of 101 looks each.
+play(false, 0)
+print(calls())
+// The 28th wait is the first awake, and so are the 72 after it: 73 of 2 looks each.
+play(true, 5)
+print(calls())
+
+// Node reads its pipe 64 times in a wait awake that nothing comes in: 300 of those would be 19,200 reads.
+let before = reads()
+for i in 0..300 {
+    sleep(0.001)
+    reads()
+}
+print(reads() - before < 9000)
