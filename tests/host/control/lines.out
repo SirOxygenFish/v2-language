@@ -1,0 +1,54 @@
+"a"
+"bb"
+"c"
+"d"
+""
+" é "
+0 "a"
+1 "bb"
+2 "c"
+3 "d"
+4 ""
+5 " é "
+one: ""
+two: ""
+two: ""
+40 x
+7 y
+8 z
+9 w
+1 7
+3 11
+"1\n2\n3\n1\n2\n3"
+[1, "bb"] null null
+116
+["a", "bb", "c", "d", "", " é "]
+a!
+x 1
+y 1
+0 x 2
+1 y 2
+0 p
+1 q
+p
+q
+none
+TypeError: cannot read 'lines' of null (use ?.) (52:23) null
+TypeError: list has no method 'lines' (52:23) null
+TypeError: int has no method 'lines' (52:23) null
+TypeError: dict has no key or method 'lines' (52:23) null
+TypeError: 'lines' is an int here, not a function (52:23) null
+TypeError: cannot iterate over null (52:21) the call gave null: a function without return gives null, and so does input() when the input has ended
+[0, 1, 1, 2, 2, 2]
+ArityError str.lines() takes 0 positional arguments but 1 was given
+ArityError str.lines() takes 0 positional arguments but 1 was given
+ArityError str.lines() got an unexpected argument 'keep'
+z
+"first"
+"second"
+0 6
+1 6
+2 6
+3 6
+4 outerr ["code", "stdout", "stderr"] 3
+other 1 ["m", "n"]

@@ -115,7 +115,7 @@ fn layout_ok() -> bool {
 /// Where an op may jump to.
 pub(super) fn jump_target(op: &Op) -> Option<usize> {
     match *op {
-        Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to as usize),
+        Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterLines { to, .. } | Op::IterNext { to, .. } => Some(to as usize),
         _ => None,
     }
 }
@@ -837,7 +837,7 @@ helpers! {
     do_f_str_new FStrNew, do_f_str_lit FStrLit, do_f_str_part FStrPart, do_f_str_end FStrEnd, do_prep_args PrepArgs,
     do_prep_named PrepNamed, do_call_named CallNamed, do_new_args NewArgs, do_arg_pos ArgPos, do_arg_named ArgNamed,
     do_arg_spread ArgSpread, do_call_args CallArgs, do_call_method_args CallMethodArgs, do_iter_start IterStart,
-    do_is_range IsRange, do_iter_range IterRange, do_iter_next IterNext, do_iter_end IterEnd,
+    do_is_range IsRange, do_iter_range IterRange, do_iter_lines IterLines, do_iter_next IterNext, do_iter_end IterEnd,
     do_stop_if_interrupted StopIfInterrupted, do_rethrow Rethrow, do_dup Dup, do_set_member SetMember,
     do_set_index SetIndex, do_member_old MemberOld, do_compound_member CompoundMember, do_index_old IndexOld,
     do_compound_index CompoundIndex, do_const_set ConstSet, do_compound_env_i CompoundEnvI,

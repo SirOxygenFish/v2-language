@@ -1294,6 +1294,7 @@ typedef struct Iter {
     int64_t a, step; /* range(): the first item and the step; n is the count */
 } Iter;
 int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const char *pairs_hint); /* x becomes the snapshot */
+int v2_iter_lines(const V *x, Iter *it); /* for … in x.lines() of a text: its lines one at a time; 0 for any other x */
 /* 1 while there is one: with two variables *a is the index (a dict's key) and *b the item (its value); with one, *b alone */
 int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b);
 Str *v2_next_char_far(const Str *s, Iter *it);

@@ -195,7 +195,7 @@ Callee first (`r.name(args)` resolves the method first), then arguments left to 
 `Exec<T> = Result<T, Flow>`, `Flow { Error, Return, Break, Continue, Exit(i32) }`. `exec(stmt, env)` and `eval(e, env)` take the `Env` as an argument, never interpreter state, so a `catch` sees its own function's locals.
 - `calls: Vec<CallRecord>` and the VM's activations hold the active calls. A record is pushed, the call run with its result in a local, then popped: never a `?` between.
 - `finally` runs for every flow but `Exit`; if it completes the pending outcome goes on, else its flow replaces it. `Exit` skips every `finally` and unwinds foreign and native frames. Interrupts never become a `Flow` (6.5).
-- Iterables are evaluated once: lists and dicts are snapshotted; `a..b` and the builtin `range(…)` are lazy counters.
+- Iterables are evaluated once: lists and dicts are snapshotted; `a..b` and the builtin `range(…)` are lazy counters. `for … in x.lines()` with x a string takes line after line from it and makes no list (`interp::lines_of`, `Op::IterLines`; v2rt's `v2_next_line`); only the walker makes one.
 ### 5.9 Errors, traces and limits
 - Fields and kinds: DOCS 3.9 and 10. Every kind can be caught.
 - The first raise sets span and trace; `error()` sets neither. Trace: the raise span, then each active call's name and call site (activations placed by the records below them). A raise keeps names, files and lines; the text is made when first read (`Trace`), as most caught errors' never is. A proxy call adds the reply's mapped frames (12.6).

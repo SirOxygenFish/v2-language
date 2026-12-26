@@ -903,7 +903,7 @@ impl<'a> Walk<'a, '_> {
             "float" | "time" => FLOAT,
             "str" | "type" | "to_json" | "script_dir" => STR,
             "bool" | "exists" | "has_lang" => BOOL,
-            "read_file" => STR | BYTES,
+            "read_file" => if given.pos.len() == 1 && given.named.is_empty() && given.more.is_none() { STR } else { STR | BYTES },
             "abs" => first & NUMBER,
             // (To no digits, a float gives an int.)
             "round" => if given.pos.len() + given.named.len() == 1 && given.more.is_none() { INT } else { INT | first & FLOAT },
@@ -920,6 +920,14 @@ impl<'a> Walk<'a, '_> {
             "error" => {
                 self.give_all(given);
                 ERROR
+            }
+            "exec" => {
+                self.give_all(given);
+                let new = self.dict_at(at);
+                for (key, kind) in [("code", INT), ("stdout", STR), ("stderr", STR)] {
+                    self.g.put(new, Some(key), &Val::of(kind));
+                }
+                return Val::dict(new);
             }
             _ => {
                 self.give_all(given);

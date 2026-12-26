@@ -46,7 +46,7 @@ pub static STR_METHODS: &[MethodDef] = &[
     m("lower", NONE, |_, r, _, _| Ok(in_case(the_str(r), str::make_ascii_lowercase, str::to_lowercase))),
     m("trim", NONE, |_, r, _, _| Ok(Value::str(the_str(r).trim()))),
     m("split", &[ParamSpec::opt("sep", || Value::Null)], str_split),
-    m("lines", NONE, |_, r, _, _| Ok(Value::list(text_lines(the_str(r)).into_iter().map(Value::str).collect()))),
+    m("lines", NONE, |_, r, _, _| Ok(Value::list(text_lines(the_str(r)).map(Value::str).collect()))),
     m("replace", &[ParamSpec::req("old"), ParamSpec::req("new")], str_replace),
     m("starts_with", &[ParamSpec::req("p")], |_, r, a, _| {
         Ok(Value::Bool(the_str(r).starts_with(str_arg(&a[0], "str.starts_with", "p")?)))
@@ -350,23 +350,21 @@ pub fn member_key_error<T>(key: &str, d: &Dict) -> Exec<T> {
 
 /// `lines()`: the text split at `\n`, `\r\n` and a lone `\r` (an old Mac file), without the
 /// breaks; a break at the very end makes no empty last line (5.11).
-pub fn text_lines(s: &str) -> Vec<&str> {
-    let b = s.as_bytes();
-    let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
-    while i < b.len() {
-        match b[i] {
-            b'\n' | b'\r' => {
-                out.push(&s[start..i]);
-                i += if b[i] == b'\r' && b.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
-                start = i;
-            }
-            _ => i += 1,
-        }
-    }
-    if start < s.len() {
-        out.push(&s[start..]);
-    }
-    out
+fn text_lines(s: &str) -> impl Iterator<Item = &str> {
+    let mut at = 0;
+    std::iter::from_fn(move || next_line(s, &mut at))
+}
+
+/// The line at byte `at`, which goes to the next one's.
+pub fn next_line<'a>(s: &'a str, at: &mut usize) -> Option<&'a str> {
+    let rest = &s[*at..];
+    let b = rest.as_bytes();
+    let is_break = |c: &u8| (*c == b'\n') | (*c == b'\r');
+    // Sixteen bytes at a time (as one step for the processor), then up to the break.
+    let far = 16 * b.as_chunks::<16>().0.iter().take_while(|c| !c.iter().fold(false, |any, c| any | is_break(c))).count();
+    let n = b[far..].iter().position(is_break).map_or(b.len(), |i| far + i);
+    *at += if b[n..].starts_with(b"\r\n") { n + 2 } else { (n + 1).min(b.len()) };
+    (!b.is_empty()).then(|| &rest[..n])
 }
 
 /// `upper` and `lower`: ASCII changed in the new string itself.

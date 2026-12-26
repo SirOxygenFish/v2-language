@@ -998,7 +998,7 @@ impl Compiler {
     fn patch(&mut self, at: usize, target: u32) {
         self.label = self.label.max(target);
         match &mut self.ops[at] {
-            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => *to = target,
+            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterLines { to, .. } | Op::IterNext { to, .. } => *to = target,
             _ => unreachable!("a jump"),
         }
     }
@@ -1341,8 +1341,24 @@ impl Compiler {
                         self.next_temp = start;
                     }
                 }
-                let t = self.value(e)?;
-                self.pop_live();
+                let t = match super::lines_of(e) {
+                    // A text's lines one at a time (5.8); of anything else, the call as written.
+                    Some((obj, name)) => {
+                        let t = self.value(obj)?;
+                        to_loop = Some(self.emit(Op::IterLines { src: t, to: 0 }));
+                        let site = self.site(name.span, Node::Expr(e));
+                        self.emit(Op::PrepMethod { o: t, plain: false, field: false, site });
+                        self.pop_live();
+                        let site = self.site(name.span, Node::Expr(e));
+                        self.emit(Op::CallMethod { o: t, argc: 0, npos: 0, plain: false, site });
+                        t
+                    }
+                    None => {
+                        let t = self.value(e)?;
+                        self.pop_live();
+                        t
+                    }
+                };
                 let site = self.site(e.span, Node::Stmt(s));
                 self.emit(Op::IterStart { src: t, site });
                 self.land(to_loop);

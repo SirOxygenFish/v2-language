@@ -264,6 +264,17 @@ fn pairs_call(e: &Expr) -> Option<(&'static str, Span)> {
     ["items", "iteritems", "iterrows", "entries", "most_common"].into_iter().find(|m| *m == &*name.text).map(|m| (m, obj.span))
 }
 
+/// `x.lines()`: x and the method's name. A loop over a text's lines makes no list of them (5.8).
+pub(crate) fn lines_of(e: &Expr) -> Option<(&Expr, &Name)> {
+    match &e.kind {
+        ExprKind::Call { callee, args, .. } if args.is_empty() => match &callee.kind {
+            ExprKind::Member { obj, name, optional: false } if &*name.text == "lines" => Some((obj, name)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The message and hint of a loop over such pairs with two variables; `None` for any other loop.
 pub(crate) fn pairs_texts(sm: &SourceMap, e: &Expr, first: &Name, second: Option<&Name>) -> Option<(String, String)> {
     let (second, (method, obj)) = (second?, pairs_call(e)?);

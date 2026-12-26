@@ -4242,6 +4242,25 @@ fn a_built_program_under_a_memory_limit_keeps_the_memory_for_its_values() {
     assert_eq!(got, (Some(0), "800000000 30000000\n".into(), String::new()));
 }
 
+/// What a file and a program gave is let go of when nothing has it any more, and a loop over a text's lines makes no list
+/// of them (5.8), which would need more than the limit here: in a run and in a built program.
+#[test]
+fn long_texts_and_their_lines_take_their_memory_once() {
+    let again = "let n = 0\nfor i in 0..300 {\n    n += len(read_file(\"m.txt\")) + len(read_file(\"m.txt\", binary: true)) + len(exec([\"cat\", \"m.txt\"]).stdout)\n}\nprint(n)\n";
+    let lines = "let n = 0\nfor line in (\"line\\n\" * 3_000_000).lines() { n += len(line) }\nlet known = from_json(\"[\\\"ab\\\\n\\\"]\")[0] * 3_000_000\n\
+                 for i, line in known.lines() { n += i % 2 }\nprint(n)\n";
+    let text = "0123456789abcde\n".repeat(1 << 16);
+    let home = home_with(&[("again.v2", again), ("lines.v2", lines), ("m.txt", &text)]);
+    for (name, want) in [("again", "943718400\n"), ("lines", "13500000\n")] {
+        ok(run_in_home(&home.0, &["build", &format!("{name}.v2")], &[]));
+        for (program, args) in [(PathBuf::from(BIN), vec![format!("{name}.v2")]), (home.0.join(name), vec![])] {
+            let mut cmd = program_command(&program, &home.0);
+            cmd.args(&args).current_dir(&home.0);
+            assert_eq!(finish(with_limit(&mut cmd, libc::RLIMIT_AS, 200 << 20)), (Some(0), want.into(), String::new()), "{program:?} {name}");
+        }
+    }
+}
+
 /// An `exec` that can't start its program leaves none of the pipes it made open: with room for 7 or 8 descriptors
 /// (three are the standard streams) a file can still be read after several.
 #[test]

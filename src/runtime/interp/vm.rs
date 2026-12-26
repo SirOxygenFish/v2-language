@@ -241,6 +241,8 @@ pub(super) enum Op {
     IsRange { r: u16, to: u32 },
     /// `range`'s `n` arguments from `first` on (the call at `site`): its counting begins.
     IterRange { first: u16, n: u16, site: u32 },
+    /// `for … in src.lines()`: when `src` is a text its lines begin, and to `to`.
+    IterLines { src: u16, to: u32 },
     /// The next item into `a` (and `a + 1` for a second variable), the loop's own copies of
     /// them into `keep ..` when the walker keeps some (5.8), and into `keep + 2` what the walker's
     /// loop holds through the iteration besides (a dict entry's value, a worker's pair, with one
@@ -447,6 +449,8 @@ enum Iter {
     Range { x: i128, step: i128, i: u64, count: u64 },
     /// The iterable's text from byte `at`, the `i`th character next.
     Str { at: usize, i: i64 },
+    /// Its line from byte `at`.
+    Lines { at: usize, i: i64 },
     Bytes { i: usize },
     /// A worker's iterator (11.4): its current batch, then more until `done`.
     Handle { batch: std::vec::IntoIter<Value>, it: Rc<crate::engines::handles::HandleRef>, mapping: bool, done: bool, index: i64 },
@@ -915,6 +919,13 @@ macro_rules! op_arms {
                 drop(args);
                 let (start, step, count) = check!(site, r);
                 $s.vm.iters.push(IterState::new(Iter::Range { x: start as i128, step: step as i128, i: 0, count }, Value::Null));
+            }
+            Op::IterLines { src, to } => {
+                if matches!($s.reg($base + src as usize), Some(Value::Str(_))) {
+                    let text = $s.take_reg($base + src as usize).expect("a text");
+                    $s.vm.iters.push(IterState::new(Iter::Lines { at: 0, i: 0 }, text));
+                    jump!(to);
+                }
             }
             Op::IterNext { a, keep, two, to, site } => {
                 match $s.iter_next_fast($base + a as usize, $base + keep as usize, two) {
@@ -3137,7 +3148,7 @@ impl Interp {
         Ok(IterState { items, it, value: v })
     }
 
-    /// `IterNext` over a range, a list, a dict or a text, each variable written straight into its register
+    /// `IterNext` over a range, a list, a dict, a text or its lines, each variable written straight into its register
     /// (built apart and copied, the copy waits for the parts to be written). `None`: another
     /// iterable, nothing done; `Some(false)`: the end.
     #[inline(always)]
@@ -3182,6 +3193,16 @@ impl Interp {
                 }
                 self.put(item, Value::Str(crate::runtime::value::Str::char(ch)));
             }
+            Iter::Lines { at, i } => {
+                let Value::Str(s) = &st.value else { unreachable!("a text's iteration") };
+                let Some(line) = methods::next_line(s, at) else { return Some(false) };
+                let (n, line) = (*i, Value::str(line));
+                *i += 1;
+                if two {
+                    self.put(a, Value::Int(n));
+                }
+                self.put(item, line);
+            }
             Iter::Items => {
                 let Some(k) = st.items.next() else { return Some(false) };
                 let v = st.items.next().expect("a key's value");
@@ -3211,7 +3232,7 @@ impl Interp {
         loop {
             let st = self.vm.iters.last_mut().expect("a loop");
             let item = match &mut st.it {
-                Iter::Items | Iter::Range { .. } | Iter::Str { .. } => unreachable!("iter_next_fast's"),
+                Iter::Items | Iter::Range { .. } | Iter::Str { .. } | Iter::Lines { .. } => unreachable!("iter_next_fast's"),
                 Iter::Bytes { i } => {
                     let Value::Bytes(bytes) = &st.value else { unreachable!("bytes' iteration") };
                     let Some(&byte) = bytes.get(*i) else { return Ok(None) };

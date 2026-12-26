@@ -24,7 +24,7 @@ use super::packed::Ask;
 use super::typed::{infer, int_lit, sign, Held};
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
-use crate::runtime::interp::pairs_texts;
+use crate::runtime::interp::{lines_of, pairs_texts};
 use crate::runtime::methods::{MethodDef, BYTES_METHODS, DICT_METHODS, LIST_METHODS, STR_METHODS};
 use crate::runtime::value::Value;
 use crate::syntax::ast::*;
@@ -2151,7 +2151,11 @@ impl<'a> Gen<'a> {
         let (top, cont, brk) = (self.label(), self.label(), self.label());
         let base = self.f.sp;
         let open = (self.f.iters, self.f.ranges, self.f.np);
-        let range_args = if let ForIter::Value(e) = iter { infer::range_args(e) } else { None };
+        // (`lines`: a loop over the lines of what may be a text, and the method's name.)
+        let (range_args, lines) = match iter {
+            ForIter::Value(e) => (infer::range_args(e), lines_of(e).filter(|(text, _)| self.typed.kinds(text) & infer::STR != 0)),
+            ForIter::Range(..) => (None, None),
+        };
         match iter {
             ForIter::Range(a, b) => {
                 let mut looks = Vec::new();
@@ -2179,9 +2183,11 @@ impl<'a> Gen<'a> {
                 self.line(format!("goto {top};"));
                 self.put_label(&brk);
             }
-            ForIter::Value(e) if self.typed.kinds(e) == infer::STR => {
+            // A text's characters, or its lines.
+            ForIter::Value(e) if self.typed.kinds(lines.map_or(e, |(text, _)| text)) == infer::STR => {
                 let (s, k) = (self.alloc(), self.new_iter());
-                self.expr_into(e, s);
+                let (text, next) = lines.map_or((e, "char"), |(text, _)| (text, "line"));
+                self.expr_into(text, s);
                 self.f.sp = s + 1;
                 self.line(format!("it[{k}].i = it[{k}].n = 0;"));
                 self.put_label(&top);
@@ -2193,7 +2199,7 @@ impl<'a> Gen<'a> {
                 }
                 let slot = second.unwrap_or(first).slot;
                 let to = self.place(0, slot).lvalue(slot);
-                self.line(format!("V2_LIT({to}, T_STR, v2_next_char((Str *)t[{s}].o, &it[{k}]));"));
+                self.line(format!("V2_LIT({to}, T_STR, v2_next_{next}((Str *)t[{s}].o, &it[{k}]));"));
                 self.has_value(0, slot);
                 self.loop_body(body, &brk, &cont);
                 self.put_label(&cont);
@@ -2201,7 +2207,7 @@ impl<'a> Gen<'a> {
                 self.put_label(&brk);
                 self.line(format!("v2_rel(&t[{s}]);"));
             }
-            ForIter::Value(e) if range_args.is_none() && self.over(s, first, second, e, body, [&top, &cont, &brk]) => {}
+            ForIter::Value(e) if range_args.is_none() && lines.is_none() && self.over(s, first, second, e, body, [&top, &cont, &brk]) => {}
             ForIter::Value(e) => {
                 let s = self.alloc();
                 let k = self.new_iter();
@@ -2230,13 +2236,27 @@ impl<'a> Gen<'a> {
                         self.put_label(&done);
                     }
                     None => {
-                        self.expr_into(e, s);
+                        // A text's lines, or the call as written.
+                        let ready = lines.map(|(text, name)| {
+                            let ready = self.label();
+                            self.expr_into(text, s);
+                            self.f.sp = s + 1;
+                            self.line(format!("if (v2_iter_lines(&t[{s}], &it[{k}])) goto {ready};"));
+                            self.method_on(s, text, name, &[]);
+                            ready
+                        });
+                        if ready.is_none() {
+                            self.expr_into(e, s);
+                        }
                         let hint = self.null_hint(e);
                         let (pairs, pairs_hint) = match pairs_texts(self.sm, e, first, second) {
                             Some((message, hint)) => (c_string(message.as_bytes()), c_string(hint.as_bytes())),
                             None => ("NULL".into(), "NULL".into()),
                         };
                         self.check(format!("v2_iter_init(&t[{s}], &it[{k}], {site}, {hint}, {pairs}, {pairs_hint})"));
+                        if let Some(ready) = ready {
+                            self.put_label(&ready);
+                        }
                     }
                 }
                 self.f.sp = s + 1;
@@ -3516,6 +3536,31 @@ impl<'a> Gen<'a> {
         format!("v2_at_slot({find}, {}), &{to})", self.key_at(&find, g))
     }
 
+    /// `t[r].name(args)`, into `t[r]`, where what `obj` gives is already.
+    fn method_on(&mut self, r: usize, obj: &Expr, name: &Name, args: &'a [Arg]) {
+        let f = self.alloc();
+        let m = self.f.methods;
+        self.f.methods += 1;
+        let s = self.s(&name.text);
+        let site = self.site(name.span);
+        let input = matches!(&obj.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "input")) as i32;
+        let places = method_places(&name.text);
+        let at = if places >> 32 == 255 { self.key_at("", &mut Guard::default()) } else { "NULL".into() };
+        self.check(format!("v2_target(&t[{r}], {places:#x}, {at}, {s}, {site}, {input}, &t[{f}], &M[{m}])"));
+        if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
+            let (list, named, names) = self.arg_lists(args);
+            self.check(format!("v2_call_method_lists(&t[{r}], &t[{f}], M[{m}], &t[{list}], &t[{named}], {names}, {site}, &t[{r}])"));
+        } else {
+            let (n, nn, names) = self.arg_block(args);
+            let done = match (&*name.text, n, nn) {
+                ("push", 1, 0) => format!("!v2_push(&t[{r}], &t[{}]) && ", f + 1),
+                ("get", 1 | 2, 0) => format!("!v2_got(&t[{r}], M[{m}], &t[{}], {n}) && ", f + 1),
+                _ => String::new(),
+            };
+            self.check(format!("{done}v2_call_method(&t[{r}], &t[{f}], M[{m}], {n}, {nn}, {names}, {site}, &t[{r}])"));
+        }
+    }
+
     fn chain(&mut self, e: &'a Expr, r: usize, short: Option<&str>) {
         if short.is_none() && self.known_item(e) {
             self.read_item(e, &format!("t[{r}]"));
@@ -3576,27 +3621,7 @@ impl<'a> Gen<'a> {
                         let to = short.expect("a ?. is inside an OptChain");
                         self.line(format!("if (t[{r}].t == T_NULL) goto {to};"));
                     }
-                    let f = self.alloc();
-                    let m = self.f.methods;
-                    self.f.methods += 1;
-                    let s = self.s(&name.text);
-                    let site = self.site(name.span);
-                    let input = matches!(&obj.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "input")) as i32;
-                    let places = method_places(&name.text);
-                    let at = if places >> 32 == 255 { self.key_at("", &mut Guard::default()) } else { "NULL".into() };
-                    self.check(format!("v2_target(&t[{r}], {places:#x}, {at}, {s}, {site}, {input}, &t[{f}], &M[{m}])"));
-                    if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
-                        let (list, named, names) = self.arg_lists(args);
-                        self.check(format!("v2_call_method_lists(&t[{r}], &t[{f}], M[{m}], &t[{list}], &t[{named}], {names}, {site}, &t[{r}])"));
-                    } else {
-                        let (n, nn, names) = self.arg_block(args);
-                        let done = match (&*name.text, n, nn) {
-                            ("push", 1, 0) => format!("!v2_push(&t[{r}], &t[{}]) && ", f + 1),
-                            ("get", 1 | 2, 0) => format!("!v2_got(&t[{r}], M[{m}], &t[{}], {n}) && ", f + 1),
-                            _ => String::new(),
-                        };
-                        self.check(format!("{done}v2_call_method(&t[{r}], &t[{f}], M[{m}], {n}, {nn}, {names}, {site}, &t[{r}])"));
-                    }
+                    self.method_on(r, obj, name, args);
                 } else if let Some(c) = self.plain_builtin(callee, args) {
                     self.f.sp = r;
                     let (n, _, _) = self.arg_block(args);

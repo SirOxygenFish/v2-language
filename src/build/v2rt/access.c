@@ -537,7 +537,7 @@ int v2_compound_index(V *o, V *k, int op, int site, int opsite, V *old, V *rhs) 
 
 /* -- iteration (5.8) ---------------------------------------------------------------------------- */
 
-enum { IT_LIST, IT_DICT, IT_STR, IT_BYTES, IT_RANGE, IT_FOREIGN };
+enum { IT_LIST, IT_DICT, IT_STR, IT_BYTES, IT_RANGE, IT_FOREIGN, IT_LINES };
 _Static_assert(IT_FOREIGN == V2_IT_FOREIGN && IT_LIST == 0, "v2rt.h's V2_IT_FOREIGN and v2_iter_next");
 
 int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const char *pairs_hint) {
@@ -602,6 +602,12 @@ int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const ch
     return v2_raise(site);
 }
 
+int v2_iter_lines(const V *x, Iter *it) {
+    it->kind = IT_LINES;
+    it->i = it->n = 0;
+    return x->t == T_STR;
+}
+
 Str *v2_next_char_far(const Str *s, Iter *it) {
     size_t start = it->i, end = start + 1;
     while (end < s->len && ((unsigned char)s->p[end] & 0xC0) == 0x80) end++;
@@ -629,11 +635,12 @@ int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b) {
         it->i++;
         return 1;
     }
-    case IT_STR: {
+    case IT_STR:
+    case IT_LINES: {
         Str *s = (Str *)x->o;
         if (it->i >= s->len) return 0;
         if (two) *a = v2_int((int64_t)it->n);
-        v2_put(b, v2_str(v2_next_char(s, it)));
+        v2_put(b, v2_str(it->kind == IT_STR ? v2_next_char(s, it) : v2_next_line(s, it)));
         return 1;
     }
     case IT_RANGE: {

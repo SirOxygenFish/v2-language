@@ -1,0 +1,75 @@
+// `for line in text.lines()` goes from line to line of the text and makes no list of them (DOCS 3.5, INTERNALS 5.8): what
+// the program sees is what a loop over the list would show.
+let text = "a\nbb\r\nc\rd\n\n é "
+for line in text.lines() { print(to_json(line)) }
+for i, line in (text + "\n").lines() { print(i, to_json(line)) }
+for line in "".lines() { print("nothing is here") }
+for line in "\n".lines() { print("one:", to_json(line)) }
+for line in "\r\n\r".lines() { print("two:", to_json(line)) }
+for line in ("x" * 40 + "\n" + "y" * 7 + "\r" + "z" * 8 + "\r\n" + "w" * 9).lines() { print(len(line), line[0]) }
+
+// The lines are those the text had at the start; leaving early, and loops in loops.
+let changed = "1\n2\n3"
+for line in changed.lines() {
+    changed += "\n" + line
+    if line == "2" { continue }
+    print(line, len(changed))
+}
+print(to_json(changed))
+func first_long(t) {
+    for i, line in t.lines() {
+        if len(line) > 1 { return [i, line] }
+    }
+    return null
+}
+print(first_long(text), first_long("a\nb"), first_long(""))
+let pairs = 0
+for a in text.lines() {
+    for b in text.lines() {
+        if a == b { pairs += 1; break }
+        for c in a.lines() { pairs += 10 }
+    }
+}
+print(pairs)
+let kept = []
+for line in text.lines() { kept.push(() => line) }
+print(kept.map(f => f()))
+try {
+    for line in text.lines() { throw line + "!" }
+} catch e { print(e.message) }
+
+// Any other value: the method that it has, once, or the same errors.
+let made = 0
+let own = {lines: () => { made += 1; return ["x", "y"] }, n: 3}
+for line in own.lines() { print(line, made) }
+for i, line in own.lines() { print(i, line, made) }
+let known = from_json("{\"t\": \"p\\nq\", \"n\": null, \"l\": [1], \"i\": 5, \"d\": {\"a\": 1}}")
+for i, line in known.t.lines() { print(i, line) }
+for line in known["t"]?.lines() { print(line) }
+for line in known["n"]?.lines() ?? ["none"] { print(line) }
+for x in [known.n, known.l, known.i, known.d, {lines: 4}, {lines: () => null}] {
+    try {
+        for line in x.lines() { print("nothing is here", line) }
+    } catch e { print("${e.type}: ${e.message} (${e.line}:${e.col}) ${e.hint}") }
+}
+func lines_of(x) {
+    let n = 0
+    for line in x.lines() { n += 1 }
+    return n
+}
+print(["", "a", "a\n", "a\nb", "\n\n", own].map(lines_of))
+for wrong in [() => { for line in text.lines(1) { print(line) } }, () => { for line in known.t.lines(...[1]) { print(line) } }, () => { for line in text.lines(keep: true) { print(line) } }] {
+    try { wrong() } catch e { print(e.type, e.message) }
+}
+for line in "z".lines(...[]) { print(line) }
+
+// What a file and a program gave.
+let path = env("HOME") + "/lines.txt"
+write_file(path, "\u{feff}first\r\nsecond\n")
+for line in read_file(path).lines() { print(to_json(line)) }
+for i, line in exec(["cat", path, path]).stdout.lines() { print(i, len(line)) }
+let ran = exec(["sh", "-c", "echo out; echo err >&2; exit 3"])
+print(ran.code + 1, ran.stdout.trim() + ran.stderr.trim(), ran.keys(), len(ran))
+ran.code = "other"
+ran.more = 1
+print(ran.code, ran.more, [["printf", "m"], ["printf", "n"]].map(exec).map(r => r.stdout))
