@@ -9295,6 +9295,30 @@ fn a_built_program_finds_the_library_that_a_block_links() {
 }
 
 #[test]
+fn a_library_that_a_flag_names_by_its_path_is_that_file() {
+    // DOCS 11.1, INTERNALS 15.7: in a run not another one of its name, and the flags' own `-lNAME` look only where they
+    // did without it.
+    needs!("c");
+    let home = TempHome::new();
+    let at = |name: &str| home.0.join(name);
+    std::fs::create_dir(at("vendor")).unwrap();
+    std::fs::create_dir(at("other")).unwrap();
+    if !build_library("int foo(void) { return 1; }\n", &at("vendor/libfoo.so")) {
+        return;
+    }
+    build_library("int bar(void) { return 10; }\n", &at("libbar.so"));
+    build_library("int bar(void) { return 90; }\n", &at("other/libbar.so"));
+    let src = "@c n {\n    int foo(void); int bar(void);\n    int f(void) { return foo() + bar(); }\n    @export { f }\n}\nimport { f } from n\nprint(f())\n";
+    let flags = format!("[lang.c]\nflags = [\"-L./vendor\", \"-lfoo\", \"-Wl,-rpath,{}\", \"./libbar.so\"]\n", at("vendor").display());
+    write_files(&home.0, &[("app.v2", src), ("libfoo.a", "no library"), ("v2.toml", &flags)]);
+    let eleven = (Some(0), "11\n".to_string(), String::new());
+    assert_eq!(run_in_home(&home.0, &["app.v2"], &[("LD_LIBRARY_PATH", at("other").as_os_str())]), eleven);
+    let (code, out, err) = build_in(&home.0, &home.0, &["app.v2"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(run_packed(&at("app"), Some(&home.0), &[], &[]), eleven);
+}
+
+#[test]
 fn trial_runs_add_up_in_the_packlist() {
     // DOCS 15.1, INTERNALS 23.7: each trial run adds what it used to the list beside the script, and
     // the program has what every one of them used, a language that the last one never started too.
@@ -9646,12 +9670,23 @@ fn a_block_that_ends_with_exec_is_packed() {
     // but for one that is given the block too: then the language's command names a wrapper, which looked into it.
     let home = home_with(&[("wrap.sh", "#!/bin/sh\nread -r line < \"$1\"\nexec cat \"$@\"\n")]);
     executable(home.0.join("wrap.sh"));
-    for (run, block, says) in [("sh {file}", "exec uname -s", "  sh  starts uname: it must be on the machine\n"), ("./wrap.sh {file}", "Linux", "")] {
+    let starts = "  sh  starts uname: it must be on the machine\n";
+    for (run, block, says) in [("sh {file}", "exec uname -s", starts), ("sh -c '. {file}'", "exec uname -s", starts), ("./wrap.sh {file}", "Linux", "")] {
         write_files(&home.0, &[("app.v2", &format!("lang sh {{ run: \"{run}\" }}\n@sh {{ {block} }}\n"))]);
         let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
         assert!(code == Some(0) && out.starts_with("Linux\nbuilt app (1 file)\npacked:\n  sh  "), "{out}{err}");
         assert_eq!(out.split_once("\nnot packed:\n").map_or("", |(_, rest)| before_the_list(rest)), says, "{out}{err}");
         std::fs::remove_file(home.0.join("app.packlist")).unwrap();
+    }
+    // One that looked into it and starts the language in two steps, for each block: what the language reads goes in.
+    write_files(&home.0, &[("app.v2", "lang sh { run: \"./wrap.sh {file}\" }\n@sh { Linux }\n@sh { again }\n"), ("own.txt", "own\n"), ("wrap.sh", "#!/bin/sh\nread -r line < \"$1\"\nexport block=\"$1\"\nexec sh -c 'exec cat own.txt \"$block\"'\n")]);
+    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
+    assert!(code == Some(0) && out.contains("\n  project  own.txt, ") && !out.contains("starts"), "{out}{err}");
+    // A wrapper that the command names besides the program isn't the block.
+    for looks in ["", "read -r line < \"$1\"\n"] {
+        write_files(&home.0, &[("app.v2", "lang sh { run: \"sh ./run.sh {file}\" }\n@sh { Linux }\n"), ("run.sh", &format!("{looks}exec cat own.txt \"$1\"\n"))]);
+        let (code, _, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
+        assert!(code == Some(1) && err.contains("v2: nothing is built: sh can't be packed: its command starts another one with other arguments (/"), "{err}");
     }
 }
 

@@ -58,6 +58,8 @@ pub struct State {
     units: Vec<CompiledUnit>,
     /// The run's Go library, once a Go block with `@export` needed it (15.4).
     go: Option<Rc<GoGroup>>,
+    /// They go into a program of `v2 build`, which may be moved.
+    pub moves: bool,
 }
 
 /// One export of a block (15.2): its name, lowered signature, the `@export` item (or `*`) that
@@ -450,18 +452,8 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
     } else {
         args.push(format!("-I{dir}"));
     }
-    // A library of the folder that a flag names (`./libfoo.so`) goes in by its name: ld gives the block's library the
-    // path of one without a SONAME, and a program that is moved has none there.
-    let by_name = |f: &String| {
-        let name = Path::new(f).file_name().filter(|_| library && trial::is_library(Path::new(f)) && Path::new(f).parent() == Some(Path::new(&dir)))?;
-        Some(format!("-l:{}", name.to_str()?))
-    };
-    let named: Vec<String> = flags.iter().map(|f| by_name(f).unwrap_or_else(|| f.clone())).collect();
-    if named != flags {
-        args.push(format!("-L{dir}"));
-    }
     args.push("{src}".into());
-    args.extend(named);
+    args.extend(flags.iter().cloned());
     args.extend(["-o".into(), "{out}".into()]);
     // C++ links libm through libstdc++ (15.7: no -lm).
     if lang == Lang::C {
@@ -709,7 +701,14 @@ impl Interp {
             Vec::new()
         };
         // Step 3: the cache.
-        let (flags, command) = self.flags_and_command(tag);
+        let (mut flags, command) = self.flags_and_command(tag);
+        // ld gives the block's library the path of one without a SONAME that a flag names (`./libfoo.so`), where a
+        // program that was moved has none: one of the script's folder goes in by its name, from a link (`compile`).
+        if library && self.compiled.moves && lang != Lang::Rust {
+            for f in flags.iter_mut().filter(|f| trial::is_library(Path::new(f)) && Path::new(f).parent() == Some(&dir)) {
+                f.insert_str(0, "{link}");
+            }
+        }
         let tail = if crates.is_empty() { compile_args(lang, library, &dir, &flags) } else { cargo_args(library, &dir, &flags) };
         let headers = if lang.c_family() { cache::local_headers(&b.body, &dir) } else { Vec::new() };
         let crate_keys: Vec<String> = crates.iter().map(|c| c.path.as_ref().map_or_else(|| c.line.clone(), |p| format!("{} # {}", c.line, cache::folder_hash(p)))).collect();
@@ -925,6 +924,12 @@ impl Interp {
         let view = tmp.join(".v2-links");
         let dir = tail.iter().find_map(|a| a.strip_prefix("-I")).filter(|d| lang == Lang::Cpp && links_to_all_but_programs(Path::new(d), &view));
         for a in tail {
+            if let Some(path) = a.strip_prefix("{link}").map(Path::new) {
+                let name = path.file_name().unwrap_or_default();
+                let _ = std::os::unix::fs::symlink(path, tmp.join(name));
+                argv.push(name.into());
+                continue;
+            }
             match dir {
                 Some(d) if a.strip_prefix("-I") == Some(d) => argv.extend(["-iquote".into(), d.into(), OsString::from(format!("-I{}", view.display()))]),
                 _ => argv.push(a.replace("{src}", gen.file).replace("{out}", name).replace("{pkg}", &pkg).into()),
@@ -1896,15 +1901,5 @@ mod tests {
         assert!(zig.contains(" -rpath $ORIGIN/beside:/p "), "{zig}");
         let cargo = cargo_args(true, Path::new("/p"), &[]).join(" ");
         assert!(cargo.ends_with(" -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/p"), "{cargo}");
-        // A library of the folder by its name, and only one of the folder's own.
-        let flags = |library: bool, flags: &[&str]| {
-            let args = compile_args(Lang::Cpp, library, Path::new("/p"), &flags.iter().map(|f| f.to_string()).collect::<Vec<_>>()).join(" ");
-            args.split_once("-I/p ").unwrap().1.to_string()
-        };
-        let path = "-Xlinker -rpath -Xlinker $ORIGIN/beside:/p";
-        assert_eq!(flags(true, &["-L/q", "/p/./libone.so", "/p/two.so.1"]), format!("{path} -L/p {{src}} -L/q -l:libone.so -l:two.so.1 -o {{out}}"));
-        let others = ["/p/sub/libone.so", "/q/libone.so", "/p/my.source.c", "/p/one.o", "-lone"];
-        assert_eq!(flags(true, &others), format!("{path} {{src}} {} -o {{out}}", others.join(" ")));
-        assert_eq!(flags(false, &["/p/libone.so"]), "{src} /p/libone.so -o {out}");
     }
 }

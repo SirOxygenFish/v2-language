@@ -31,6 +31,8 @@ pub struct LangRun {
     /// version manager's shim and `#!/usr/bin/env` run the real program so).
     first: Vec<OsString>,
     last: Vec<OsString>,
+    /// The block, or the adapter, once that process has opened it.
+    block: Option<PathBuf>,
     /// Each file it named, by absolute path, in order, and whether it was opened (or run), not
     /// only asked about.
     pub files: IndexMap<PathBuf, bool>,
@@ -115,8 +117,6 @@ struct Proc {
     since: (usize, usize),
     /// Another program that a language or V2 started, or below one: its files are its own.
     other: bool,
-    /// It opened a file that V2's command for its language names: the block, or the adapter.
-    reads: bool,
     /// What the next process it starts belongs to.
     mark: Option<String>,
     /// The command of the `exec` it asked for last.
@@ -361,14 +361,16 @@ impl Recorder {
         let another = |run: &mut LangRun| run.others.extend(shebang(&program).map(|(p, _)| p.into()).into_iter().chain([program.clone()]));
         // A shim becomes the language's program; exec() and a compiled block have none. One that read the block was that
         // program already, and its block became another one, unless this one is given the block too (`pipx run`).
-        let given = argv.ends_with(run.first.get(1..).unwrap_or_default());
-        if p.first && !(p.runs && (lang == EXEC || lang == BLOCK || p.reads && !given)) {
+        let given = |b: &PathBuf| argv.iter().any(|a| a.to_string_lossy().contains(&*b.to_string_lossy()));
+        if p.first && !(p.runs && (lang == EXEC || lang == BLOCK || run.block.as_ref().is_some_and(|b| !given(b)))) {
+            p.other = false;
             if std::mem::replace(&mut p.runs, true) {
                 // What the shim before it used: the language starts without that.
                 run.files.truncate(p.since.0);
                 run.others.truncate(p.since.1);
             } else {
                 run.first = argv.clone();
+                run.block = None;
             }
             run.last = argv;
             if lang == EXEC {
@@ -434,7 +436,10 @@ impl Recorder {
             argv.splice(..argv.len().min(1), [path.into_os_string()]);
             p.exec = argv;
         } else {
-            p.reads |= opened && run.first.iter().skip(1).any(|a| *a == *path);
+            // (V2 wrote it into the program's run folder: 20.3.)
+            if opened && path.to_string_lossy().contains(&format!("/v2-{}-", self.main)) {
+                run.block.get_or_insert_with(|| path.clone());
+            }
             *run.files.entry(path).or_default() |= opened;
         }
     }

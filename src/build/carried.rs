@@ -1437,6 +1437,7 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
     let (mut it, sites) = host(sources, entry, cfg);
     // This one compiles.
     it.carried = false;
+    it.compiled.moves = true;
     // The languages `lang` statements declare, declared first; one the run refuses is left for
     // the run to refuse when the statement runs. Two for one tag are left so too, unless one of
     // them has `build:`: which one the program reaches decides how its blocks compile (23.1).
