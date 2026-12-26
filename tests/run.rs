@@ -641,24 +641,37 @@ fn v2_files() {
             .filter(|t| !t.is_empty())
             .collect(),
     };
-    let (mut passed, mut failed, mut skipped) = (0, Vec::new(), Vec::new());
     // `V2_TEST_ONLY=text`: the tests whose path holds it (22.2).
-    let only = std::env::var("V2_TEST_ONLY").ok();
-    for path in &tests {
-        let shown = path.strip_prefix(&root).unwrap_or(path).display().to_string();
-        if only.as_ref().is_some_and(|o| !shown.contains(o.as_str())) {
-            continue;
+    let only = std::env::var("V2_TEST_ONLY").unwrap_or_default();
+    let shown = |path: &Path| path.strip_prefix(&root).unwrap_or(path).display().to_string();
+    tests.retain(|path| shown(path).contains(&only));
+    // As many at once as there are cores.
+    let next = AtomicU64::new(0);
+    let runner = || std::iter::from_fn(|| tests.get(next.fetch_add(1, Ordering::Relaxed) as usize)).map(|path| (path, run_test(path, &engines))).collect::<Vec<_>>();
+    let mut outcomes = std::thread::scope(|s| {
+        let runners: Vec<_> = (0..std::thread::available_parallelism().map_or(1, |n| n.get())).map(|_| s.spawn(runner)).collect();
+        runners.into_iter().flat_map(|r| r.join().expect("a test's thread panicked")).collect::<Vec<_>>()
+    });
+    outcomes.sort_by_key(|(path, _)| *path);
+    let (mut passed, mut failed, mut skipped, mut again) = (0, Vec::new(), Vec::new(), Vec::new());
+    for (path, mut outcome) in outcomes {
+        // Beside the others a test can meet its time limit: such a one runs once more by itself, and that counts.
+        if let Outcome::Fail(why) = &outcome {
+            if why.starts_with("timed out") {
+                again.push(format!("AGAIN {}: {why}", shown(path)));
+                outcome = run_test(path, &engines);
+            }
         }
-        match run_test(path, &engines) {
+        match outcome {
             Outcome::Pass => passed += 1,
-            Outcome::Fail(why) => failed.push(format!("FAIL {shown}: {why}")),
-            Outcome::Skip(why) => skipped.push(format!("SKIP {shown} ({why})")),
+            Outcome::Fail(why) => failed.push(format!("FAIL {}: {why}", shown(path))),
+            Outcome::Skip(why) => skipped.push(format!("SKIP {} ({why})", shown(path))),
         }
     }
     // Written to the real stderr, not via eprintln!, so libtest doesn't hide the summary and the
     // skip list on passing runs (INTERNALS 22.2: a skip must never look like a pass).
     let mut err = std::io::stderr().lock();
-    for line in skipped.iter().chain(failed.iter()) {
+    for line in skipped.iter().chain(&again).chain(&failed) {
         let _ = writeln!(err, "{line}");
     }
     let _ = writeln!(err, ".v2 tests: {passed} passed, {} failed, {} skipped", failed.len(), skipped.len());

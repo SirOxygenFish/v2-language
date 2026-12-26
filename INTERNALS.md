@@ -913,7 +913,7 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 
 ### 22.2 The `.v2` harness
 
-Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`, and is empty without one. Fresh `HOME`. A test whose language is missing is a SKIP, or a failure when `V2_TEST_REQUIRE=py,js` names that language; `V2_TEST_ONLY=text` runs the tests whose path holds the text. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `PANIC_COPY`, `NO_TYPED`, `MAX_READ`, `EXEC_PAUSE`, `UID`, `VM_WHY`, `VM_DUMP`, `BUILD_OUT`, `BUILD_KEEP`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
+Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`, and is empty without one. Fresh `HOME`. A test whose language is missing is a SKIP, or a failure when `V2_TEST_REQUIRE=py,js` names that language; `V2_TEST_ONLY=text` runs the tests whose path holds the text. As many run at once as there are cores; one that meets its time limit so runs once more by itself, and that counts. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `PANIC_COPY`, `NO_TYPED`, `MAX_READ`, `EXEC_PAUSE`, `UID`, `VM_WHY`, `VM_DUMP`, `BUILD_OUT`, `BUILD_KEEP`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
 
 ### 22.3 Rust unit and protocol tests
 
