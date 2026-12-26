@@ -2180,10 +2180,14 @@ function toV2(x, depth = 0, open = new ValueWalk()) {
       }
     }
   }
-  // A way that works for this object: a date's ISO text, a Map's entries, a Set's items, else its
-  // own fields.
+  // A way that works for this object: a date's ISO text, an ArrayBuffer's bytes, what an iterable gives,
+  // the text of one with no fields (a URL), else its own fields.
   // Blocks make their values in a context of their own (14.1), where instanceof Date fails.
-  const form = util.types.isDate(x) ? (v) => `${v}.toISOString()` : (v) => `({ ...${v} })`;
+  let form = (v) => `({ ...${v} })`;
+  if (util.types.isDate(x)) form = (v) => `${v}.toISOString()`;
+  else if (util.types.isAnyArrayBuffer(x)) form = (v) => `new Uint8Array(${v})`;
+  else if (typeof x[Symbol.iterator] === 'function') form = (v) => `[...${v}]`;
+  else if (!Object.keys(x).length && !inheritsObjectToString(x)) form = (v) => `String(${v})`;
   if (depth === 0 && open.chain.length === 0) {
     throw new Fail('MarshalError', `to_data(): can't convert ${typeName(x)} to V2 data: make plain data of it in a block first, as in @js(h) { ${form('h')} }`);
   }

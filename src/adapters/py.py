@@ -9,7 +9,7 @@ if __name__ == "__main__":
     # 1. Every stdlib module the adapter uses, before any project folder is on sys.path (14.3).
     # Not inspect and traceback: 8 of the 16 ms these took, for what `is_awaitable`, `defined_here` and
     # `positions` do in a few lines.
-    import sys, os, io, json, ast, types, builtins, importlib, keyword, itertools
+    import sys, os, io, json, ast, types, builtins, importlib, keyword, itertools, enum
     import weakref, threading, signal, base64, codecs, collections, collections.abc, numbers, atexit
     import errno
 
@@ -2051,9 +2051,16 @@ if __name__ == "__main__":
                     path.hooks -= 1
                     path.chain = chain
                     path.discard(id(x))
-        # A way that works for this object: its ISO text, its items, its fields, else its text.
+        # A way that works for this object: its ISO text, an enum member's value, a database row's columns or a
+        # dataclass's fields by name, its items, its fields, else its text.
         if callable(getattr(x, "isoformat", None)):
             form = "%s.isoformat()"
+        elif is_a(x, enum.Enum):
+            form = "%s.value"
+        elif type_name(x) == "sqlite3.Row":
+            form = "dict(%s)"
+        elif hasattr(type(x), "__dataclass_fields__"):
+            form = '__import__("dataclasses").asdict(%s)'
         elif hasattr(x, "__iter__"):
             form = "list(%s)"
         elif hasattr(x, "__dict__"):

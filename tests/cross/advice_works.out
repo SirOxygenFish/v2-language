@@ -1,0 +1,24 @@
+@js(h) { [...h] }
+@js(h) { [...h] }
+@js(h) { [...h] }
+@js(h) { String(h) }
+@js(h) { String(h) }
+@js(h) { String(h) }
+@js(h) { new Uint8Array(h) }
+@js(h) { ({ ...h }) }
+[["a", "1"], ["b", "2"]] [["a", "1"]] [5]
+https://a.b/c?d=1 Error: bad /a+/g
+b"hi" {"x": 1}
+@py(h) { h.value }
+@py(h) { h.value }
+@py(h) { dict(h) }
+@py(h) { __import__("dataclasses").asdict(h) }
+@py(h) { vars(h) }
+@py(h) { [x.value for x in h] }
+r 4 {"id": 1, "name": "Ada"}
+{"start": {"x": 1}, "name": "a"} {"n": 1} ["r"]
+bytes has no method 'toString' — V2 writes x.decode()
+unsupported operand types for +: 'str' and 'bytes' — to join text, make text of the bytes: x.decode()
+unsupported operand types for +: 'bytes' and 'str' — to join text, make text of the bytes: x.decode()
+unsupported operand types for +: 'str' and 'int' — to join text, use "...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)
+b"hi\n" out: hi

@@ -142,6 +142,8 @@ static int unsupported(const char *op, V a, V b) {
         extra = " — add an item with xs.push(x), or join lists with xs + [x]";
     } else if (!strcmp(op, "+") && a.t == T_DICT && b.t == T_DICT) {
         extra = " — to merge two dicts, copy and set keys: let c = a.copy(), then for k, v in b { c[k] = v }";
+    } else if (!strcmp(op, "+") && ((a.t == T_STR && b.t == T_BYTES) || (a.t == T_BYTES && b.t == T_STR))) {
+        extra = " — to join text, make text of the bytes: x.decode()";
     } else if (!strcmp(op, "+") && (a.t == T_STR || b.t == T_STR)) {
         extra = " — to join text, use \"...${x}\" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)";
     } else if (text_and_number(a, b)) {

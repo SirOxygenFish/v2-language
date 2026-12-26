@@ -13,7 +13,7 @@ ConvertError: to_data(): an item of h has the type Event: make plain data of it 
 [{"n": 1}]
 ConvertError: to_data(): an item inside h has the type Date: make plain data of h in a block first, with x.toISOString() for each such item x
 ConvertError: to_data(): an item inside h has the type Date: make plain data of h in a block first, with x.toISOString() for each such item x
-ConvertError: to_data(): an item inside h has the type function: make plain data of h in a block first, with ({ ...x }) for each such item x
+ConvertError: to_data(): an item inside h has the type function: make plain data of h in a block first, with String(x) for each such item x
 ConvertError: to_data(): an item inside h has the type Date: make plain data of h in a block first, with x.toISOString() for each such item x
 ConvertError: to_data(): can't convert Date to V2 data: make plain data of it in a block first, as in @js(h) { h.toISOString() }
-ConvertError: to_data(): an item of h has the type URL: make plain data of it in a block first, as in @js(h) { [...h].map((x) => ({ ...x })) }
+ConvertError: to_data(): an item of h has the type URL: make plain data of it in a block first, as in @js(h) { [...h].map((x) => String(x)) }

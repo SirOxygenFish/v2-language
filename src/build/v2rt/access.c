@@ -31,7 +31,7 @@ const char *v2_habit(V o, const char *n, Buf *own) {
     if (seq && IS("includes", "contains", "__contains__")) return "V2 writes item in x";
     if (list && IS("find", "findIndex", "some", "every")) return "V2 writes xs.filter(f) (its first item: xs.filter(f)[0]), or xs.index_of(x) for a value";
     if (seq && IS("indexOf", "index", "find")) return "did you mean 'index_of'?";
-    if (IS("toString", "__str__", "to_string")) return "V2 writes str(x)";
+    if (IS("toString", "__str__", "to_string")) return o.t == T_BYTES ? "V2 writes x.decode()" : "V2 writes str(x)";
     if (list && IS("append", "add")) return "did you mean 'push'?";
     if (list && IS("extend", "concat")) return "V2 joins lists with +";
     if (list && IS("forEach", "each")) return "V2 loops with for item in x { ... }";

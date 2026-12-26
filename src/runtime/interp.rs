@@ -297,6 +297,7 @@ fn habit(o: &Value, n: &str) -> Option<String> {
         // A list's `find(f)` takes a function in JavaScript.
         "find" | "findIndex" | "some" | "every" if matches!(o, Value::List(_)) => "V2 writes xs.filter(f) (its first item: xs.filter(f)[0]), or xs.index_of(x) for a value",
         "indexOf" | "index" | "find" if seq => "did you mean 'index_of'?",
+        "toString" | "__str__" | "to_string" if matches!(o, Value::Bytes(_)) => "V2 writes x.decode()",
         "toString" | "__str__" | "to_string" => "V2 writes str(x)",
         "append" | "add" if matches!(o, Value::List(_)) => "did you mean 'push'?",
         "extend" | "concat" if matches!(o, Value::List(_)) => "V2 joins lists with +",

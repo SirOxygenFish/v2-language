@@ -172,6 +172,8 @@ fn unsupported<T>(op: &str, a: &Value, b: &Value) -> Exec<T> {
     } else if op == "+" && matches!((a, b), (Value::Dict(_), Value::Dict(_))) {
         msg.push_str(" — to merge two dicts, ");
         msg.push_str(crate::syntax::lexer::MERGE_HINT);
+    } else if op == "+" && matches!((a, b), (Value::Str(_), Value::Bytes(_)) | (Value::Bytes(_), Value::Str(_))) {
+        msg.push_str(" — to join text, make text of the bytes: x.decode()");
     } else if op == "+" && (matches!(a, Value::Str(_)) || matches!(b, Value::Str(_))) {
         msg.push_str(" — to join text, use \"...${x}\" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)");
     } else if text_and_number(a, b) {

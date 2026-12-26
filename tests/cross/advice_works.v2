@@ -1,0 +1,44 @@
+// requires: py js
+// What a message says to do fits the value at hand (DOCS 9.2, INTERNALS 11.5): the block that to_data's error names,
+// then what that block gives.
+func advice(h) {
+    try { to_data(h) } catch e { print(e.message.split(" as in ")[1]) }
+}
+let js = @js {
+    [new URLSearchParams("a=1&b=2"), new Headers({ a: "1" }), (function* () { yield 5; })(), new URL("https://a.b/c?d=1"),
+     new Error("bad"), /a+/g, new Uint8Array([104, 105]).buffer, new (class Own { constructor() { this.x = 1; } })()]
+}
+for h in js { advice(h) }
+print(@js(h: js[0]) { [...h] }, @js(h: js[1]) { [...h] }, @js(h: js[2]) { [...h] })
+print(@js(h: js[3]) { String(h) }, @js(h: js[4]) { String(h) }, @js(h: js[5]) { String(h) })
+print(@js(h: js[6]) { new Uint8Array(h) }, @js(h: js[7]) { ({ ...h }) })
+let py = @py {
+    import dataclasses, enum, sqlite3
+    class Color(enum.Enum):
+        RED = "r"
+    class Mode(enum.Flag):
+        READ = 4
+    @dataclasses.dataclass
+    class Point:
+        x: int
+    @dataclasses.dataclass
+    class Line:
+        start: Point
+        name: str
+    class Plain:
+        def __init__(self):
+            self.n = 1
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    row = db.execute("select 1 as id, 'Ada' as name").fetchone()
+    [Color.RED, Mode.READ, row, Line(Point(1), "a"), Plain(), {Color.RED}]
+}
+for h in py { advice(h) }
+print(@py(h: py[0]) { h.value }, @py(h: py[1]) { h.value }, @py(h: py[2]) { dict(h) })
+print(@py(h: py[3]) { __import__("dataclasses").asdict(h) }, @py(h: py[4]) { vars(h) }, @py(h: py[5]) { [x.value for x in h] })
+// Bytes, as a program run from a block gives its output: str(x) is their form in V2 code.
+let out = @js { require("child_process").execSync("echo hi") }
+for f in [() => out.toString(), () => "out: " + out, () => out + "!", () => "out: " + 1] {
+    try { f() } catch e { print(e.message) }
+}
+print(str(out), "out: " + out.decode().trim())
