@@ -357,7 +357,7 @@ On an orderly exit each live session, newest first, gets `bye` and stdin EOF. Th
 
 ## 9. The VEP/1 protocol
 
-VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side: `engines/vep.rs`, `codec/vep`; adapters: `adapters/py.py`, `js.js`, `lua.lua`, custom ones (17.5).
+VEP/1 is frozen: any change but a new member that may be ignored (9.1) is a VEP/2, announced by `hello`'s `vep`. Host side: `engines/vep.rs`, `codec/vep`; adapters: `adapters/py.py`, `js.js`, `lua.lua`, custom ones (17.5).
 
 ### 9.1 Transport and framing
 
@@ -372,7 +372,7 @@ VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side:
 | `t` | Dir | `id` | Members |
 | --- | --- | --- | --- |
 | `hello` | W→H | – | `vep`, `version`, `pid`, `caps` |
-| `init` | H→W | yes | `project_root`, `caps`, `terminals` |
+| `init` | H→W | yes | `project_root`, `argv`, `caps`, `terminals` |
 | `load` | H→W | yes | `unit`, `kind`, `lang`, `file`, `line`, `source`, `args`, `imports`, `exports`, `want_value` |
 | `module` | H→W | yes | `unit`, `name`, `from`, `names` |
 | `call` | both | yes | `target`, `args` (array), `kwargs` (object), both always present |
@@ -390,7 +390,7 @@ VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side:
 - `hello` comes before any user code. `vep` must be `1`, else fatal (`ProtocolError: language 'py' speaks VEP/2; this V2 speaks VEP/1`). `version` is the interpreter's (8.4 checks it); `pid` its own pid, or `0`.
 - `caps` are strings: `modules`, `handles`, `kwargs`, `reverse` (17.5); others are ignored. py sends all four, js and lua all but `kwargs`.
 - Before `hello`, stdout lines that aren't a JSON object, and text before `{"t":"hello"`, go to the host's stderr. Any other first frame is fatal: `ProtocolError: language 'py' sent 'ret' before hello`.
-- `init` is always the first request, answered with `ret` `null` (an `err` kills the worker). Its `caps` are the host's extras (`[]`; `buffer` is reserved). `project_root` is the canonical folder holding `v2.toml`, else the entry script's. `terminals` is `{"stdout": [columns, rows], "stderr": null}` (`null`: not a terminal).
+- `init` is always the first request, answered with `ret` `null` (an `err` kills the worker). Its `caps` are the host's extras (`[]`; `buffer` is reserved). `project_root` is the canonical folder holding `v2.toml`, else the entry script's. `argv` is the entry script's path, as in `load`, and its arguments, what `args()` gives (5.10): the blocks' `sys.argv`, `process.argv` (after Node's path) and `arg`. `terminals` is `{"stdout": [columns, rows], "stderr": null}` (`null`: not a terminal).
 
 ### 9.4 Units: `load` and `module`
 

@@ -7597,7 +7597,7 @@ fn the_python_adapter_runs_its_code_from_the_cache() {
 fn the_python_adapters_cache_follows_each_run() {
     // INTERNALS 14.1 (6.6's review): a cached file per optimization level and column ranges; its
     // name in boot.py's text (escaped, whatever the home is called), never in the environment;
-    // nothing cached with no usable home; __file__ and sys.argv[0] as Python made them.
+    // nothing cached with no usable home; __file__ as Python made it.
     needs!("py");
     let base = TempHome::new();
     let home = base.0.join("h\"o\\me");
@@ -7644,10 +7644,10 @@ fn the_python_adapters_cache_follows_each_run() {
     std::fs::create_dir_all(real.join("tmp")).unwrap();
     std::os::unix::fs::symlink(real.join("sub"), base.0.join("link")).unwrap();
     let tmp = base.0.join("link").join("..").join("tmp");
-    std::fs::write(home.join("argv.v2"), "print(@py {\n    import sys, os, __main__\n    [os.path.exists(sys.argv[0]), os.path.exists(__main__.__file__), \"/link/../tmp/\" in sys.argv[0]]\n})\n").unwrap();
+    std::fs::write(home.join("file.v2"), "print(@py {\n    import os, __main__\n    [os.path.exists(__main__.__file__), \"/link/../tmp/\" in __main__.__file__]\n})\n").unwrap();
     for env in [vec![("TMPDIR", tmp.as_os_str()), no_home], vec![("TMPDIR", tmp.as_os_str())]] {
-        let (code, stdout, stderr) = run_in_home(&home, &["argv.v2"], &env);
-        assert_eq!((code, stdout.as_str()), (Some(0), "[true, true, true]\n"), "{env:?}: {stderr}");
+        let (code, stdout, stderr) = run_in_home(&home, &["file.v2"], &env);
+        assert_eq!((code, stdout.as_str()), (Some(0), "[true, true]\n"), "{env:?}: {stderr}");
     }
 }
 

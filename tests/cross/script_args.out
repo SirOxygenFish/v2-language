@@ -1,0 +1,5 @@
+["Ada", "--times", "2", "--note=two"]
+hello hello Ada two script_args.v2 5
+[["Ada"], "2", "two", "script_args.v2", true]
+["Ada", "--times", "2", "--note=two"]
+["script_args.v2", 4, "Ada", "--note=two"]

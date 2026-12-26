@@ -1272,6 +1272,10 @@ local HANDLERS = {}
 HANDLERS.init = function(m)
   local root = m.map.project_root
   if type(root) == "string" then PROJECT_ROOT = root end
+  local argv = m.map.argv
+  if getmetatable(argv) == RAWARR then   -- as in a script that Lua runs: arg[0] is its path
+    G.arg = table.move(argv, 1, argv.n, 0, {})
+  end
   return ',"value":null'
 end
 

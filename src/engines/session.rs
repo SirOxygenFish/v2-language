@@ -622,7 +622,7 @@ impl Interp {
         if terminals.iter().any(Option::is_some) {
             process::TOLD_TERMINAL.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        let init = vep::init(&root, terminals);
+        let init = vep::init(&root, &self.argv(), terminals);
         match self.exchange(s, init.into(), startup, at) {
             Ok(_) => {
                 self.sessions[s].state = State::Ready;
@@ -641,6 +641,16 @@ impl Interp {
                 Err(f)
             }
         }
+    }
+
+    /// The script's path, as `load` frames have it, and its arguments: a block's `sys.argv` (9.3).
+    fn argv(&self) -> Vec<String> {
+        let path = self.sm.files().first().map_or(String::new(), |f| f.path.to_string_lossy().into_owned());
+        // A built program's `args()` is its compiled code's: every argument is the program's (23.6).
+        let given = || std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+        let mut all = if self.carried { given() } else { self.args.clone() };
+        all.insert(0, path);
+        all
     }
 
     /// 8.2's error for a session that has stopped; `None` while it runs.

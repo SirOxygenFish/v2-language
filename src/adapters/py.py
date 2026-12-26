@@ -1688,6 +1688,8 @@ if __name__ == "__main__":
             while root in sys.path:
                 sys.path.remove(root)
             sys.path.insert(0, root)
+        if m.get("argv"):
+            sys.argv[:] = m["argv"]  # as in a script that Python runs (argparse)
         terminals = m.get("terminals")
         for name in _terminals:
             size = terminals.get(name) if isinstance(terminals, dict) else None

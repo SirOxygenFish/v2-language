@@ -1,8 +1,8 @@
 # V2's Python worker starts here (INTERNALS 14.1, 14.3): it runs py.py, which V2 wrote next to
 # this file, from the code a run of this V2 compiled with this Python before, kept in V2's
 # owner-only cache, so py.py's 2,000 lines aren't compiled again at every start. A cache that
-# can't be read or written only costs the compile. py.py sees itself as the script: __file__ and
-# sys.argv[0] are what Python made them, with py.py's name.
+# can't be read or written only costs the compile. py.py sees itself as the script: __file__ is
+# what Python made it, with py.py's name.
 import sys, marshal
 
 # V2 writes the cache file's name here, up to this Python's part (b"": nothing is cached).
@@ -15,7 +15,6 @@ def __v2_boot():
 
     # Only the name changes: a temp path with "link/.." must still lead where the kernel goes.
     src = os.path.join(os.path.dirname(__file__), "py.py")
-    sys.argv[0] = os.path.join(os.path.dirname(sys.argv[0]), "py.py")
     path = b""
     if CACHE:
         # The code also depends on the optimization level (-O, -OO) and the column ranges

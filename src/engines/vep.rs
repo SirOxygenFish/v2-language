@@ -392,13 +392,13 @@ pub fn parse_frame(line: &[u8], caps: Caps) -> Result<Frame, String> {
 // ---------------------------------------------------------------------------------------------
 // Host → worker frames (9.2)
 
-/// `init`: the project root, the host's caps (none yet: `buffer` is reserved for zero-copy data),
-/// and which of V2's stdout and stderr are terminals, as `[columns, rows]` (`null`: not one),
-/// which blocks see as theirs (9.3, 9.9).
-pub fn init(project_root: &str, terminals: [Option<(u16, u16)>; 2]) -> Json {
+/// `init`: the project root, the script's path and arguments, the host's caps (none yet: `buffer` is
+/// reserved for zero-copy data), and which of V2's stdout and stderr are terminals, as `[columns, rows]`
+/// (`null`: not one), which blocks see as theirs (9.3, 9.9).
+pub fn init(project_root: &str, argv: &[String], terminals: [Option<(u16, u16)>; 2]) -> Json {
     let size = |t: Option<(u16, u16)>| t.map_or(Json::Null, |(columns, rows)| json!([columns, rows]));
     let terminals = json!({"stdout": size(terminals[0]), "stderr": size(terminals[1])});
-    json!({"t": "init", "project_root": project_root, "caps": [], "terminals": terminals})
+    json!({"t": "init", "project_root": project_root, "argv": argv, "caps": [], "terminals": terminals})
 }
 
 /// What a `load` frame carries (9.4, 12.2); `request` gives it its id.
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn init_says_which_of_v2s_streams_are_terminals() {
         // 9.3: [columns, rows] for a terminal, null for anything else.
-        let m = init("/p", [Some((132, 40)), None]);
+        let m = init("/p", &[], [Some((132, 40)), None]);
         assert_eq!(m["terminals"], json!({"stdout": [132, 40], "stderr": null}));
     }
 

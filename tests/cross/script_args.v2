@@ -1,0 +1,28 @@
+// requires: py js ts lua
+// args: Ada --times 2 --note=two
+// sys.argv, process.argv and Lua's arg are the script's path and what args() gives (DOCS chapter 5, INTERNALS 9.3), so
+// what reads them does what it does in a script of its language.
+print(args())
+@py {
+    import argparse, sys
+    p = argparse.ArgumentParser()
+    p.add_argument("name")
+    p.add_argument("--times", type=int, default=1)
+    p.add_argument("--note")
+    a = p.parse_args()
+    print("hello " * a.times + a.name, a.note, p.prog, len(sys.argv))
+}
+@js cli {
+    const { parseArgs } = require("node:util");
+    const path = require("path");
+    const options = { times: { type: "string" }, note: { type: "string" } };
+    function read() {
+        const { values, positionals } = parseArgs({ options, allowPositionals: true });
+        return [positionals, values.times, values.note, path.basename(process.argv[1]), path.isAbsolute(process.argv[0])];
+    }
+    @export { read }
+}
+import { read } from cli
+print(read())
+print(@ts { process.argv.slice(2) as string[] })
+print(@lua { {arg[0]:match("[^/]+$"), #arg, arg[1], arg[#arg]} })

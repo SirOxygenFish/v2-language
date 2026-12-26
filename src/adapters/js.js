@@ -1752,6 +1752,7 @@ function castHint(e, source) {
 }
 
 function doInit(m) {
+  if (Array.isArray(m.argv)) process.argv.splice(1, Infinity, ...m.argv); // as in a script that Node runs
   const given = m.terminals !== null && typeof m.terminals === 'object' ? m.terminals : {};
   for (const [name, w] of [['stdout', stdoutStream], ['stderr', stderrStream]]) {
     const size = given[name];

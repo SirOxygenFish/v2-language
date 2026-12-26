@@ -238,7 +238,7 @@ v2 main.v2      # V2 finds the v2.toml in the script's folder or a parent folder
 | `open(f).read()`, `fs.readFileSync(f, "utf8")` | `read_file(f)`, and `write_file(f, text)`  |
 | `json.loads(s)`, `JSON.parse(s)`          | `from_json(s)`, and `to_json(x, indent: 2)`     |
 | `sys.exit(1)`, `process.exit(1)`          | `exit(1)`                                       |
-| `sys.argv`, `process.argv`                | `args()` (what follows the file: `v2 x.v2 a b`); in a block, pass them in: `@py(a: args()) { ... }` |
+| `sys.argv`, `process.argv`                | `args()` (what follows the file: `v2 x.v2 a b`); in a `@py` or `@js` block they work as usual |
 | `input()`, `getpass.getpass()`            | `input()` (`null` at the end of input); `input("Password: ", echo: false)` |
 
 What V2 has no function for comes from the languages. Three that scripts often need:
@@ -1029,8 +1029,9 @@ with `@export` / `import`, plus the [built-in run languages](#built-in-run-langu
 | `go`                   | Go         | Go 1.21+                               | compiled    |
 
 Interpreted languages run in a **worker process** that starts the first time your program needs that
-language and stays until your program ends, so everything in it survives. Compiled languages build a
-native library (a program, for a block without `@export`:
+language and stays until your program ends, so everything in it survives. `sys.argv`, `process.argv`
+and Lua's `arg` hold your script's path and arguments, as in a script of that language. Compiled
+languages build a native library (a program, for a block without `@export`:
 [11.4](#114-compiled-action-blocks-run-a-program)) the first time a block is needed, cache it, and
 call the library directly inside the V2 process.
 
