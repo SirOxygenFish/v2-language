@@ -7689,6 +7689,36 @@ fn a_rust_command_with_more_words_builds_with_the_rustc_it_picks() {
 }
 
 #[test]
+fn a_rust_edition_in_the_flags_is_the_only_one() {
+    // 15.7: rustc takes one `--edition`, and with crates it is Cargo.toml's. A trait object without `dyn` needs one before
+    // 2021; `Future` is in the prelude of 2024, which also wants V2's own attributes `unsafe` (15.4). An integer wraps,
+    // unless a flag says otherwise (DOCS 11.7).
+    needs!("rust");
+    let ok = |program: &str, args: &[&str]| Command::new(program).args(args).output().is_ok_and(|o| o.status.success());
+    let with_crates = ok("cargo", &["--version"]);
+    let run = |flags: &str, body: &str| {
+        let toml = format!("[lang.rust]\nflags = [{flags}]\n");
+        let of = |line: &str| format!("try {{\n    @rust e {{\n        {line}\n        {body}\n        fn twice(x: i32) -> Vec<i32> {{ vec![x * 2] }}\n        @export {{ twice }}\n    }}\n    import {{ twice }} from e\n    print(twice(1), twice(2_000_000_000))\n}} catch e {{\n    print(e.type, e.line, e.message)\n}}\n");
+        let files = [("v2.toml", &*toml), ("one.v2", &of("")), ("two.v2", &of("// crate: mylib = { path = \"./mylib\" }")), ("mylib/Cargo.toml", "[package]\nname = \"mylib\"\nversion = \"0.1.0\"\n"), ("mylib/src/lib.rs", "")];
+        let mut out = Vec::new();
+        for script in if with_crates { &["one.v2", "two.v2"][..] } else { &["one.v2"] } {
+            let (code, stdout, stderr, _home) = run_with_files(&files, &[script]);
+            assert_eq!(code, Some(0), "{flags} {script}: {stderr}");
+            out.push(stdout);
+        }
+        out.dedup();
+        out.join("and ")
+    };
+    let old = "fn _shown(x: &std::fmt::Display) -> String { x.to_string() }";
+    assert!(run("", old).starts_with("BuildError "), "it needs an older edition");
+    assert_eq!(run("\"--edition=2018\"", old), "[2] [-294967296]\n");
+    assert_eq!(run("\"--edition\", \"2018\", \"-C\", \"overflow-checks=on\"", old), "ForeignError 5 attempt to multiply with overflow\n");
+    if ok("rustc", &["--edition=2024", "--print=sysroot"]) {
+        assert_eq!(run("\"--edition=2024\"", "fn _wait<F: Future>(_: F) {}"), "[2] [-294967296]\n");
+    }
+}
+
+#[test]
 fn a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target() {
     // The review of 2.5 (7.6): rustup's proxy answers for whatever toolchain a folder picks, so
     // it isn't probe-cached; a folder whose rust-toolchain.toml picks a toolchain for another

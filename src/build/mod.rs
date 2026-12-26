@@ -429,7 +429,8 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         return args;
     }
     if lang == Lang::Rust {
-        let mut args: Vec<String> = vec!["--crate-type".into(), if library { "cdylib" } else { "bin" }.into(), "--edition".into(), "2021".into(), "-C".into(), "opt-level=2".into()];
+        let (edition, flags) = rust::edition(flags);
+        let mut args: Vec<String> = vec!["--crate-type".into(), if library { "cdylib" } else { "bin" }.into(), "--edition".into(), edition, "-C".into(), "opt-level=2".into()];
         if library {
             // The .v2 folder in the library's dependency search; `-Xlinker`, as `-Wl,` would
             // split a folder's name at its commas.
@@ -438,7 +439,7 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
             }
         }
         args.extend(["--crate-name".into(), "v2block".into(), "--error-format=json".into(), "{src}".into()]);
-        args.extend(flags.iter().cloned());
+        args.extend(flags);
         args.extend(["-o".into(), "{out}".into()]);
         return args;
     }
@@ -485,10 +486,10 @@ struct Cargo {
 }
 
 /// 15.7's `Cargo.toml` for a block with crates, `{pkg}` for its package's name.
-fn cargo_manifest(library: bool, crates: &[rust::Crate]) -> String {
+fn cargo_manifest(library: bool, edition: &str, crates: &[rust::Crate]) -> String {
     let target = if library { "[lib]\npath = \"lib.rs\"\ncrate-type = [\"cdylib\"]\n" } else { "[[bin]]\nname = \"{pkg}\"\npath = \"main.rs\"\n" };
     let deps: String = crates.iter().map(|c| format!("{}\n", c.line)).collect();
-    format!("[package]\nname = \"{{pkg}}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{target}[dependencies]\n{deps}[workspace]\n")
+    format!("[package]\nname = \"{{pkg}}\"\nversion = \"0.0.0\"\nedition = {edition:?}\n{target}[dependencies]\n{deps}[workspace]\n")
 }
 
 /// 15.7's cargo command line: `cargo rustc` for the package `{pkg}`, V2's own rustc flags and the
@@ -506,7 +507,7 @@ fn cargo_args(library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
             args.extend(["-C".into(), format!("link-arg={a}")]);
         }
     }
-    args.extend(flags.iter().cloned());
+    args.extend(rust::edition(flags).1);
     args
 }
 
@@ -722,7 +723,7 @@ impl Interp {
         let tail = if crates.is_empty() { compile_args(lang, library, &dir, &flags) } else { cargo_args(library, &dir, &flags) };
         let headers = if lang.c_family() { cache::local_headers(&b.body, &dir) } else { Vec::new() };
         let crate_keys: Vec<String> = crates.iter().map(|c| c.path.as_ref().map_or_else(|| c.line.clone(), |p| format!("{} # {}", c.line, cache::folder_hash(p)))).collect();
-        let manifest = (!crates.is_empty()).then(|| cargo_manifest(library, &crates));
+        let manifest = (!crates.is_empty()).then(|| cargo_manifest(library, &rust::edition(&flags).0, &crates));
         let prelude = match &manifest {
             Some(m) => format!("{}\u{0}{m}", gen.prelude),
             None => gen.prelude.clone(),
@@ -807,7 +808,7 @@ impl Interp {
             let imports: Vec<&str> = imports.iter().map(|i| &**i).collect();
             let gen = match lang {
                 Lang::C | Lang::Cpp => shims::library(&b.body, &named, &imports, lang == Lang::Cpp, unlike),
-                Lang::Rust => rust::library(&b.body, &named, &imports),
+                Lang::Rust => rust::library(&b.body, &named, &imports, &rust::edition(&self.flags_and_command("rust").0).0),
                 Lang::Zig => zig::library(&b.body, &named, &imports),
                 Lang::Go => unreachable!("15.4: a Go block with @export is built into the run's Go library"),
             };
@@ -1927,6 +1928,12 @@ mod tests {
             "--crate-type cdylib --edition 2021 -C opt-level=2 -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=$ORIGIN/beside:/a,b --crate-name v2block --error-format=json {src} -C opt-level=3 -o {out}"
         );
         assert_eq!(compile_args(Lang::Rust, false, Path::new("/p"), &[]).join(" "), "--crate-type bin --edition 2021 -C opt-level=2 --crate-name v2block --error-format=json {src} -o {out}");
+        // rustc takes one edition: the flags' takes the place of V2's, or goes into Cargo.toml.
+        for named in [&["-g", "--edition=2024", "-O"][..], &["-g", "--edition", "2024", "-O"]] {
+            let named: Vec<String> = named.iter().map(|f| f.to_string()).collect();
+            assert_eq!(compile_args(Lang::Rust, false, Path::new("/p"), &named).join(" "), "--crate-type bin --edition 2024 -C opt-level=2 --crate-name v2block --error-format=json {src} -g -O -o {out}");
+            assert!(cargo_args(false, Path::new("/p"), &named).join(" ").ends_with(" -- -C opt-level=2 -g -O"));
+        }
         let zig = compile_args(Lang::Zig, true, Path::new("/p"), &[]).join(" ");
         assert!(zig.contains(" -rpath $ORIGIN/beside:/p "), "{zig}");
         let cargo = cargo_args(true, Path::new("/p"), &[]).join(" ");

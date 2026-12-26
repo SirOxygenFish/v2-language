@@ -872,8 +872,23 @@ pub extern "C" fn __v2_free_bytes(__v2_p: *mut u8, __v2_size: usize, __v2_align:
 }
 "#;
 
+/// The edition a block is compiled in, an `--edition` in the `flags` or else 2021, and the flags without it: rustc
+/// takes one, and with crates it is Cargo.toml's (15.7).
+pub fn edition(flags: &[String]) -> (String, Vec<String>) {
+    let (mut edition, mut rest) = ("2021".to_string(), Vec::new());
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        match flag.strip_prefix("--edition") {
+            Some("") => edition = flags.next().cloned().unwrap_or_default(),
+            Some(named) if named.starts_with('=') => edition = named[1..].into(),
+            _ => rest.push(flag.clone()),
+        }
+    }
+    (edition, rest)
+}
+
 /// Library mode (15.4): `lib.rs` = the body on lines 1..N, then `mod v2`, the shims and the tail.
-pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Generated {
+pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], edition: &str) -> Generated {
     let body_lines = body.lines().count() as u32;
     let nl = if body.ends_with('\n') || body.is_empty() { "" } else { "\n" };
     let mut gen = String::from(MOD_V2);
@@ -884,6 +899,10 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Genera
     gen.push_str(TAIL);
     if exports.iter().any(|(_, s)| s.ret_slice) {
         gen.push_str(FREE_BYTES);
+    }
+    // The edition 2024 wants it so; Rust 1.56 can't read it.
+    if edition >= "2024" {
+        gen = gen.replace("#[no_mangle]", "#[unsafe(no_mangle)]");
     }
     Generated { source: format!("{body}{nl}{gen}"), header: None, extra: Vec::new(), prelude: gen.clone(), shim_lines, import_lines, file: "lib.rs", body_line: 1, gen_line: body_lines + 1 }
 }
@@ -990,7 +1009,7 @@ mod tests {
         // A `Result` of the block's own isn't Rust's, which has its path then.
         let own = definitions("enum Result<T> { Win(T), Loss }\nfn f() -> Result<i64> { Result::Loss }\nfn g() -> std::result::Result<i64, String> { Ok(1) }");
         assert_eq!((own[0].unsupported.as_deref(), own[1].unsupported.as_deref()), (Some("the result has unsupported type Result<i64>"), None));
-        let lib = library("", &[("f", &one("io::Result<i64>").head.unwrap())], &[]).source;
+        let lib = library("", &[("f", &one("io::Result<i64>").head.unwrap())], &[], "2021").source;
         assert!(lib.contains("let __v2_k: i64 = match crate::f() {") && lib.contains("v2::name_of(&__v2_e, \"io::\")"), "{lib}");
     }
 
@@ -1021,11 +1040,11 @@ mod tests {
         let big = definitions("#[repr(C)] pub struct Big { data: [u64; 2305843009213693952] }\npub fn first(b: &Big) -> u64 { b.data[0] }\n");
         assert_eq!(big[0].unsupported.as_deref(), Some("parameter 1 has type Big, which is too large to lay out"));
         // The shim reads each from its slot; a Vec result goes out as its two words.
-        let lib = library(body, &[("f", f)], &[]);
+        let lib = library(body, &[("f", f)], &[], "2021");
         for want in ["::std::slice::from_raw_parts(*__v2_h1 as *const f64, *__v2_h1.add(1))", "::std::slice::from_raw_parts_mut(*__v2_h2 as *mut Pt", "let __v2_a3: ::std::vec::Vec<u8>", "::std::ptr::read_unaligned((*__v2_a.add(3)).p as *const Pt)", "&*((*__v2_a.add(4)).p as *const Pt)", "&mut *((*__v2_a.add(5)).p as *mut Pt)", "::std::mem::transmute::<*const ::std::ffi::c_void, extern \"C\" fn(i64, Pt) -> i64>", "let __v2_v: ::std::boxed::Box<[Pt]>", "pub extern \"C\" fn __v2_free_bytes"] {
             assert!(lib.source.contains(want), "{want}\n{}", lib.source);
         }
-        assert!(!library("fn a() {}", &[], &[]).source.contains("__v2_free_bytes"), "only for a Vec result");
+        assert!(!library("fn a() {}", &[], &[], "2021").source.contains("__v2_free_bytes"), "only for a Vec result");
     }
 
     #[test]

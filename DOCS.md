@@ -1201,9 +1201,9 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
 - Found as `cc`/`gcc`/`clang` (C) and `c++`/`g++`/`clang++` (C++). Rust is `rustc`, Zig is `zig`, Go
   is `go` (with cgo); Rust and Go need a C compiler too. Override with `[lang.c] program`, add flags
   with `[lang.c] flags`.
-- Standards: C11, C++17, Rust edition 2021, and for Go what the `go` you have builds by default. Zig
-  changes its language and standard library between versions: write a Zig block for the `zig` you
-  have.
+- Standards: C11, C++17, Rust edition 2021 (`flags = ["--edition=2024"]` in `[lang.rust]` takes
+  another, from 2018 on), and for Go what the `go` you have builds by default. Zig changes its
+  language and standard library between versions: write a Zig block for the `zig` you have.
 - See [chapter 11](#11-compiled-blocks) for how compiled blocks work.
 
 ### Built-in run languages
@@ -2130,6 +2130,8 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   `"panic"`) at the call and exits with status 1, and `try` can't catch it. Zig blocks build with
   `-O ReleaseSafe`, which keeps those checks; `flags = ["-O", "ReleaseFast"]` in `[lang.zig]`
   drops them.
+- A Rust block is a release build, where an integer that overflows wraps without an error;
+  `flags = ["-C", "overflow-checks=on"]` in `[lang.rust]` makes that a panic.
 - A Go panic in a goroutine of your own that nothing recovers ends the program (Go's rule), and
   so does one in a Go block's package initialization (`var re = regexp.MustCompile(…)` with a
   bad pattern), when the program's Go library loads; `os.Exit` ends V2 as C's `exit()` does. A
