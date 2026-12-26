@@ -873,9 +873,9 @@ pub fn main_go(units: &[(usize, usize)]) -> String {
     out
 }
 
-/// A module's `go.mod` (15.4, 15.5): its name, Go 1.21, the blocks' `// require:` lines.
+/// A module's `go.mod` (15.4, 15.5): its name, `{go}` for the Go that builds it, the blocks' `// require:` lines.
 pub fn go_mod(module: &str, requires: &[String]) -> String {
-    let mut out = format!("module {module}\n\ngo 1.21\n");
+    let mut out = format!("module {module}\n\ngo {{go}}\n");
     if !requires.is_empty() {
         out.push_str("\nrequire (\n");
         for r in requires {

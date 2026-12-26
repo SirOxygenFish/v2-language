@@ -1198,8 +1198,9 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
 - Found as `cc`/`gcc`/`clang` (C) and `c++`/`g++`/`clang++` (C++). Rust is `rustc`, Zig is `zig`, Go
   is `go` (with cgo); Rust and Go need a C compiler too. Override with `[lang.c] program`, add flags
   with `[lang.c] flags`.
-- Standards: C11, C++17, Rust edition 2021. Zig changes its language and standard library
-  between versions: write a Zig block for the `zig` you have.
+- Standards: C11, C++17, Rust edition 2021, and for Go what the `go` you have builds by default. Zig
+  changes its language and standard library between versions: write a Zig block for the `zig` you
+  have.
 - See [chapter 11](#11-compiled-blocks) for how compiled blocks work.
 
 ### Built-in run languages

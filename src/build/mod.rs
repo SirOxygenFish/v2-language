@@ -881,6 +881,12 @@ impl Interp {
                     if let Some(dir) = to.parent() {
                         std::fs::create_dir_all(dir)?;
                     }
+                    if name == "go.mod" {
+                        // As `go run` builds a file: by the rules of the Go that is there.
+                        let version = self.registry.resolve_tag("go").ok().and_then(|e| e.version).unwrap_or(crate::engines::spec::Version(1, 21, 0));
+                        std::fs::write(to, text.replace("{go}", &format!("{}.{}", version.0, version.1)))?;
+                        continue;
+                    }
                     std::fs::write(to, text)?;
                 }
                 Ok(())

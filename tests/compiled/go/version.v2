@@ -1,0 +1,35 @@
+// requires: go
+// DOCS 5: a block is built by the rules of the Go that builds it, as `go run` does: since 1.22 each
+// round of a loop has a variable of its own.
+@go v {
+    import (
+        "runtime"
+        "strconv"
+        "strings"
+    )
+    func minor() int {
+        n, _ := strconv.Atoi(strings.Split(runtime.Version(), ".")[1])
+        return n
+    }
+    func each() []int {
+        var fs []func() int
+        for i := 0; i < 3; i++ {
+            fs = append(fs, func() int { return i })
+        }
+        out := []int{}
+        for _, f := range fs {
+            out = append(out, f())
+        }
+        return out
+    }
+    @export { minor, each }
+}
+import { minor, each } from v
+print(each() == (minor() >= 22 ? [0, 1, 2] : [3, 3, 3]))
+let out = @go {
+    import "fmt"
+    fs := []func(){}
+    for i := 0; i < 2; i++ { fs = append(fs, func() { fmt.Print(i, " ") }) }
+    for _, f := range fs { f() }
+}
+print(out == (minor() >= 22 ? "0 1 " : "2 2 "))
