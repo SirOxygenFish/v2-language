@@ -447,8 +447,10 @@ print(answer)                                // 42
 - Rust exports take `i8`…`u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `&str`, `String` and
   `&String` (not `null`), and return those (not `&String`) or `()`; also lists as `&[T]`, `&Vec<T>`,
   `&mut [T]` (copied back) and `Vec<T>` (a result too), dicts as `#[repr(C)]` structs, `&S`,
-  `&mut S`, and callbacks as `extern "C" fn(i64) -> i64`. A panic is a `ForeignError` (`lang`
-  `"rust"`, `foreign_type` `"panic"`) at its line, and the library keeps working.
+  `&mut S`, and callbacks as `extern "C" fn(i64) -> i64`. A result may be a `Result` of them (not an
+  `Option`): an `Err` is a `ForeignError` (`lang` `"rust"`, `foreign_type` its type as `"String"` or
+  `"io::Error"`, message its text), and so is a panic (`"panic"`, at its line); the library keeps
+  working.
   `// crate: rand = "0.8"` lines (as in Cargo.toml; `{ path = "./mylib" }` too) build the block with
   cargo. A Rust program block may define helper functions without `main`.
 - Zig exports (`zig build-lib`, `-O ReleaseSafe`, linking libc) take `i8`…`u64`, `isize`, `usize`,

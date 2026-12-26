@@ -1,0 +1,39 @@
+8080
+ForeignError String bad port "99999": number too large to fit in target type
+ConvertError null argument 1 ('s', &str) of 'port': null is not a string
+ForeignError Box<dyn Error> No such file or directory (os error 2)
+ForeignError io::Error No such file or directory (os error 2)
+true
+ForeignError Mute an error without a text (its type has neither Display nor Debug)
+null
+ForeignError Odd At(3)
+ForeignError Odd Zero
+[false, true]
+ForeignError Shy shy
+{"x": 2, "y": 1}
+ForeignError &'static str the same x
+[5.0]
+ForeignError String two
+lines
+[10.0] [1.0, 2.0]
+value
+ForeignError String no ?
+ConvertError true
+ConvertError null the returned string has a NUL byte at index 1
+ForeignError panic boom
+-1
+ImportError null 'index_of' was left out of @export { * } in block 'kinds': the result has type Option<usize>: return a Result (.ok_or("not found") makes one), or a value that means none
+ImportError null 'count' was left out of @export { * } in block 'kinds': the result has unsupported type Result<std::collections::HashMap<String, i64>, String>
+ImportError null 'given' was left out of @export { * } in block 'kinds': parameter 1 has unsupported type Result<i64, String>
+12
+ForeignError Box<dyn Error + Send + Sync> invalid digit found in string
+ForeignError ParseError ParseError { at: 0 }
+ForeignError &str as it is
+3
+ForeignError String Error: 3 is odd
+{"from": 1, "to": 5}
+{"from": 5, "to": 8}
+rust 19 port (results.v2:19, in @rust kinds)
+3
+ForeignError String lost
+ImportError null 'play' was left out of @export { * } in block 'game': the result has unsupported type Result<i64>

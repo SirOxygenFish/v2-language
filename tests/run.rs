@@ -7149,6 +7149,11 @@ fn rust_blocks_build_with_crates_through_cargo() {
     std::os::unix::fs::symlink(".", proj.join("mylib").join("src").join("again")).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "50\nprog 25\n"), "{stderr}");
+    // A crate's own `Result` (DOCS 11.2): its error is a ForeignError.
+    std::fs::write(&lib_rs, "#[derive(Debug)]\npub struct Error(i64);\npub type Result<T> = std::result::Result<T, Error>;\npub fn half(x: i64) -> Result<i64> { if x % 2 == 0 { Ok(x / 2) } else { Err(Error(x)) } }\n").unwrap();
+    std::fs::write(proj.join("half.v2"), "@rust t {\n    // crate: mylib = { path = \"./mylib\" }\n    fn half(x: i64) -> mylib::Result<i64> { mylib::half(x) }\n    @export { half }\n}\nimport { half } from t\nprint(half(4))\ntry { half(3) } catch e { print(e.foreign_type, e.message) }\n").unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/half.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "2\nmylib::Error Error(3)\n"), "{stderr}");
     std::fs::write(proj.join("bad.v2"), "@rust t {\n    // crate: mylib 0.1\n    fn f() -> i64 { 1 }\n    @export { f }\n}\nimport { f } from t\nprint(f())\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["proj/bad.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");

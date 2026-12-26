@@ -403,6 +403,10 @@ fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>,
         [K::Punct('&'), K::Ident("mut"), K::Punct('['), .., K::Punct(']')] if !result => Kind::Slice { item: item_type(toks, &ty[3..ty.len() - 1], structs)?, mutable: true },
         [K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] => Kind::Slice { item: item_type(toks, &ty[2..ty.len() - 1], structs)?, mutable: false },
         [K::Punct('&'), K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] if !result => Kind::Slice { item: item_type(toks, &ty[3..ty.len() - 1], structs)?, mutable: false },
+        // (V2's result slot has no null for a number, 15.4.)
+        [K::Ident("Option"), K::Punct('<'), ..] if result => {
+            return Err(format!("type {}: return a Result (.ok_or(\"not found\") makes one), or a value that means none", text(body, toks, &ty)));
+        }
         [K::Punct('&'), K::Ident(w)] if !result && scalar(w).is_none() => Kind::Ptr(structs.layout(toks, w, 0)?, false),
         [K::Punct('&'), K::Ident("mut"), K::Ident(w)] if !result && scalar(w).is_none() && *w != "str" => Kind::Ptr(structs.layout(toks, w, 0)?, true),
         _ if !result && kinds.windows(2).any(|w| w == [K::Ident("fn"), K::Punct('(')]) => {
@@ -438,6 +442,22 @@ fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>,
         }
         _ => return Ok(None),
     }))
+}
+
+/// A result type `Result<T, E>`, or an alias of it with `T` alone (`io::Result<T>`): `T`'s tokens, and `E` as written,
+/// or the alias's path (`io::`, nothing for `Result<T>`), as only rustc knows its `E`. An enum or a struct `Result` of
+/// the block's own isn't one.
+fn fallible(body: &str, toks: &[T<'_>], ret: &[usize]) -> Option<(Vec<usize>, String)> {
+    let at = ret.windows(2).position(|w| toks[w[0]].kind == K::Ident("Result") && toks[w[1]].kind == K::Punct('<'))?;
+    let path = &ret[..at];
+    let own = path.is_empty() && toks.windows(2).any(|w| matches!(w[0].kind, K::Ident("enum" | "struct")) && w[1].kind == K::Ident("Result"));
+    if own || !path.iter().all(|&x| matches!(toks[x].kind, K::Ident(_) | K::Punct(':'))) || matching(toks, ret, at + 1, BRACKETS) != Some(ret.len() - 1) {
+        return None;
+    }
+    let mut args = split_commas(toks, &ret[at + 2..ret.len() - 1], BRACKETS).into_iter().filter(|a| toks[a[0]].kind != K::Lifetime);
+    let value = args.next()?;
+    let error = args.next();
+    Some((value, text(body, toks, error.as_deref().unwrap_or(path))))
 }
 
 /// An item's tokens (before its `{`) as a `fn` head, if it is one.
@@ -519,8 +539,14 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
         }
         params.push(param(pname, &spelling, n + 1, kind, &mut unsupported));
     }
-    let ret_spelling = if ret_toks.is_empty() { "()".to_string() } else { text(body, toks, ret_toks) };
-    let (ret, ret_c, ret_slice) = result(&ret_spelling, &ret_spelling, classify(body, toks, ret_toks, structs, true), &mut unsupported);
+    let mut ret_spelling = if ret_toks.is_empty() { "()".to_string() } else { text(body, toks, ret_toks) };
+    let failing = fallible(body, toks, ret_toks);
+    let value = failing.as_ref().map_or(ret_toks, |(value, _)| value);
+    let (ret, ret_c, ret_slice) = result(&ret_spelling, &text(body, toks, value), classify(body, toks, value, structs, true), &mut unsupported);
+    // As 15.4's shim reads it.
+    if let Some((value, error)) = &failing {
+        ret_spelling = format!("Result<{}, {error}>", without_lifetimes(&text(body, toks, value)));
+    }
     let sig = Sig { name: name.as_str().into(), ret, ret_spelling: ret_spelling.into(), params, ret_c, variadic: false, link: None, ret_slice };
     def(Ok(sig), unsupported)
 }
@@ -598,6 +624,36 @@ mod v2 {
         if let ::std::result::Result::Ok(c) = ::std::ffi::CString::new(text) {
             unsafe { *slot = c.into_raw(); }
         }
+    }
+    /// An `Err` as text: by its Display, else by its Debug. Of the methods `__v2_text` of a `&Shown`, a type's own
+    /// comes before a trait's, and that before one that needs another `&`.
+    pub struct Shown<'a, E: ?Sized>(pub &'a E);
+    impl<E: ::std::fmt::Display + ?Sized> Shown<'_, E> {
+        pub fn __v2_text(&self) -> ::std::string::String {
+            ::std::format!("{}", self.0)
+        }
+    }
+    pub trait Debugged {
+        fn __v2_text(&self) -> ::std::string::String;
+    }
+    impl<E: ::std::fmt::Debug + ?Sized> Debugged for Shown<'_, E> {
+        fn __v2_text(&self) -> ::std::string::String {
+            ::std::format!("{:?}", self.0)
+        }
+    }
+    pub trait Textless {
+        fn __v2_text(&self) -> ::std::string::String;
+    }
+    impl<E: ?Sized> Textless for &Shown<'_, E> {
+        fn __v2_text(&self) -> ::std::string::String {
+            ::std::string::String::from("an error without a text (its type has neither Display nor Debug)")
+        }
+    }
+    /// The name of the error type of `io::Result<T>`, say: without its paths (`Box<dyn Error>`), but `io::Error`.
+    pub fn name_of<E: ?Sized>(_: &E, path: &str) -> ::std::string::String {
+        let words = ::std::any::type_name::<E>().split_inclusive(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'));
+        let name: ::std::string::String = words.map(|w| w.rsplit("::").next().unwrap_or(w)).collect();
+        if name == "Error" { ::std::format!("{}Error", path) } else { name }
     }
     pub fn payload(p: &(dyn ::std::any::Any + ::std::marker::Send)) -> ::std::string::String {
         if let ::std::option::Option::Some(s) = p.downcast_ref::<&str>() {
@@ -682,24 +738,33 @@ fn shim(name: &str, sig: &Sig) -> String {
         }
         args.push(format!("__v2_a{n}"));
     }
-    let call = format!("crate::{name}({})", args.join(", "));
+    let mut call = format!("crate::{name}({})", args.join(", "));
+    let mut ret_type = &*sig.ret_spelling;
+    if let Some((value, error)) = ret_type.strip_prefix("Result<").and_then(|r| r.strip_suffix('>')?.split_once(", ")) {
+        let alias = error.is_empty() || error.ends_with("::");
+        let error = if alias { format!("&v2::name_of(&__v2_e, {error:?})") } else { format!("{error:?}") };
+        setup.push_str(&format!(
+            "        let __v2_k: {value} = match {call} {{\n            ::std::result::Result::Ok(__v2_k) => __v2_k,\n            ::std::result::Result::Err(__v2_e) => {{\n                use crate::v2::*;\n                set_err(__v2_err, {error}, 0, &(&Shown(&__v2_e)).__v2_text());\n                return ::std::result::Result::Ok(());\n            }}\n        }};\n"
+        ));
+        (call, ret_type) = ("__v2_k".to_string(), value);
+    }
     let store = |field: &str, cast: &str| format!("        let __v2_v = {call};\n        unsafe {{ (*__v2_ret).{field} = __v2_v{cast}; }}\n        ::std::result::Result::Ok(())\n");
     let value = match sig.ret {
         // A `Vec<T>`: its pointer and length into the two words V2's result slot points at.
         CType::Ptr if sig.ret_slice => format!(
             "        let __v2_v: ::std::boxed::Box<[{item}]> = {call}.into_boxed_slice();\n        let __v2_n = __v2_v.len();\n        let __v2_d = ::std::boxed::Box::into_raw(__v2_v) as *mut {item} as usize;\n        unsafe {{\n            let __v2_w = (*__v2_ret).p as *mut usize;\n            __v2_w.write(__v2_d);\n            __v2_w.add(1).write(__v2_n);\n        }}\n        ::std::result::Result::Ok(())\n",
-            item = inside(&sig.ret_spelling, '<', '>')
+            item = inside(ret_type, '<', '>')
         ),
         // A struct into V2's buffer.
-        CType::Struct => format!("        let __v2_v = {call};\n        unsafe {{ ::std::ptr::write_unaligned((*__v2_ret).p as *mut {}, __v2_v); }}\n        ::std::result::Result::Ok(())\n", sig.ret_spelling),
-        CType::Void => format!("        {call};\n        ::std::result::Result::Ok(())\n"),
+        CType::Struct => format!("        let __v2_v = {call};\n        unsafe {{ ::std::ptr::write_unaligned((*__v2_ret).p as *mut {ret_type}, __v2_v); }}\n        ::std::result::Result::Ok(())\n"),
+        CType::Void => format!("        let _ = {call};\n        ::std::result::Result::Ok(())\n"),
         CType::OwnedStr => format!(
             "        match ::std::ffi::CString::new({call}) {{ ::std::result::Result::Ok(__v2_c) => {{ unsafe {{ (*__v2_ret).p = __v2_c.into_raw() as *const ::std::ffi::c_void; }} ::std::result::Result::Ok(()) }} ::std::result::Result::Err(__v2_e) => ::std::result::Result::Err((\"V2:ConvertError\", ::std::format!(\"the returned string has a NUL byte at index {{}}\", __v2_e.nul_position()))) }}\n"
         ),
         CType::Int { signed: true, .. } | CType::Bool => store("i", " as i64"),
         CType::Int { signed: false, .. } => store("u", " as u64"),
         CType::F64 => store("d", ""),
-        // F32 (a `&str` result is refused, 15.3).
+        // F32 (text is `OwnedStr`, 15.3).
         _ => store("d", " as f64"),
     };
     // A panic's payload is forgotten, not dropped: a payload whose Drop panics would abort V2.
@@ -763,13 +828,13 @@ fn inside(spelling: &str, open: char, close: char) -> &str {
 /// V2's two words `{data, len}`, a struct read from V2's copy, a reference to it, a callback's
 /// pointer transmuted.
 fn rich_arg(p: &Param, k: usize, n: usize) -> Option<String> {
-    let slot = format!("unsafe {{ (*__v2_a.add({k})).p }}");
+    let slot = format!("(*__v2_a.add({k})).p");
     let s = &*p.spelling;
     Some(if p.slice {
         // `Vec<T>` or `&Vec<T>`, else a slice.
         let vec = s.contains('<');
         let item = if vec { inside(s, '<', '>') } else { inside(s, '[', ']') };
-        let head = format!("        let __v2_h{n} = {slot} as *const usize;\n");
+        let head = format!("        let __v2_h{n} = unsafe {{ {slot} }} as *const usize;\n");
         let body = if vec {
             let by_ref = if s.starts_with('&') { format!(" let __v2_a{n} = &__v2_a{n};") } else { String::new() };
             format!("let __v2_a{n}: ::std::vec::Vec<{item}> = unsafe {{ let __v2_d = *__v2_h{n} as *const {item}; (0..*__v2_h{n}.add(1)).map(|__v2_i| ::std::ptr::read(__v2_d.add(__v2_i))).collect() }};{by_ref}")
@@ -891,6 +956,37 @@ mod tests {
     }
 
     #[test]
+    fn results_that_can_fail() {
+        // `T` is the result's type, `E` or an alias's path what the shim names the error by (15.4).
+        let one = |ret: &str| definitions(&format!("fn f() -> {ret} {{ todo!() }}")).remove(0);
+        for (ret, ty, read) in [
+            ("Result<u16, String>", CType::Int { size: 2, signed: false }, "Result<u16, String>"),
+            ("std::result::Result<(), Box<dyn Fn(i32, i32) -> i32>>", CType::Void, "Result<(), Box<dyn Fn(i32, i32) -> i32>>"),
+            ("Result<&'static str, &'static str>", CType::OwnedStr, "Result<&str, &'static str>"),
+            ("std::io::Result<Vec<i64>>", CType::Ptr, "Result<Vec<i64>, std::io::>"),
+            ("Result<'_, bool>", CType::Bool, "Result<bool, >"),
+        ] {
+            let d = one(ret);
+            let s = d.head.unwrap();
+            assert_eq!((d.unsupported, s.ret, &*s.ret_spelling), (None, ty, read), "{ret}");
+        }
+        for (ret, why) in [
+            ("Result<Vec<String>, String>", "the result has unsupported type Vec<String>"),
+            ("MyResult<i64>", "the result has unsupported type MyResult<i64>"),
+            ("fn() -> Result<i64, String>", "the result has unsupported type fn() -> Result<i64, String>"),
+            ("Option<i64>", "the result has type Option<i64>: return a Result (.ok_or(\"not found\") makes one), or a value that means none"),
+            ("io::Result<Option<&'static str>>", "the result has type Option<&'static str>: return a Result (.ok_or(\"not found\") makes one), or a value that means none"),
+        ] {
+            assert_eq!(one(ret).unsupported.as_deref(), Some(why));
+        }
+        // A `Result` of the block's own isn't Rust's, which has its path then.
+        let own = definitions("enum Result<T> { Win(T), Loss }\nfn f() -> Result<i64> { Result::Loss }\nfn g() -> std::result::Result<i64, String> { Ok(1) }");
+        assert_eq!((own[0].unsupported.as_deref(), own[1].unsupported.as_deref()), (Some("the result has unsupported type Result<i64>"), None));
+        let lib = library("", &[("f", &one("io::Result<i64>").head.unwrap())], &[]).source;
+        assert!(lib.contains("let __v2_k: i64 = match crate::f() {") && lib.contains("v2::name_of(&__v2_e, \"io::\")"), "{lib}");
+    }
+
+    #[test]
     fn rich_types() {
         // 15.3: slices, Vec, #[repr(C)] structs (in any order), references to them, callbacks.
         let body = "fn f(a: &[f64], b: &mut [Pt], c: Vec<u8>, d: Pt, e: &Pt, g: &mut Pt, h: extern \"C\" fn(i64, Pt) -> i64) -> Vec<Pt> { todo!() }\n#[derive(Clone, Copy)]\n#[repr(C)]\npub struct Pt { pub x: i32, inner: [u8; 3], w: Wide }\n#[repr(C)] struct Wide { v: f64 }\nstruct Plain { x: i32 }\nfn g(p: Plain) {}\nfn h(x: &[String]) {}\nfn k(f: fn(i64) -> i64) {}\nfn m(f: extern \"C\" fn(&str)) {}\nfn n() -> &'static [u8] { &[] }\n";
@@ -918,7 +1014,7 @@ mod tests {
         assert_eq!(big[0].unsupported.as_deref(), Some("parameter 1 has type Big, which is too large to lay out"));
         // The shim reads each from its slot; a Vec result goes out as its two words.
         let lib = library(body, &[("f", f)], &[]);
-        for want in ["::std::slice::from_raw_parts(*__v2_h1 as *const f64, *__v2_h1.add(1))", "::std::slice::from_raw_parts_mut(*__v2_h2 as *mut Pt", "let __v2_a3: ::std::vec::Vec<u8>", "::std::ptr::read_unaligned(unsafe { (*__v2_a.add(3)).p } as *const Pt)", "&*(unsafe { (*__v2_a.add(4)).p } as *const Pt)", "&mut *(unsafe { (*__v2_a.add(5)).p } as *mut Pt)", "::std::mem::transmute::<*const ::std::ffi::c_void, extern \"C\" fn(i64, Pt) -> i64>", "let __v2_v: ::std::boxed::Box<[Pt]>", "pub extern \"C\" fn __v2_free_bytes"] {
+        for want in ["::std::slice::from_raw_parts(*__v2_h1 as *const f64, *__v2_h1.add(1))", "::std::slice::from_raw_parts_mut(*__v2_h2 as *mut Pt", "let __v2_a3: ::std::vec::Vec<u8>", "::std::ptr::read_unaligned((*__v2_a.add(3)).p as *const Pt)", "&*((*__v2_a.add(4)).p as *const Pt)", "&mut *((*__v2_a.add(5)).p as *mut Pt)", "::std::mem::transmute::<*const ::std::ffi::c_void, extern \"C\" fn(i64, Pt) -> i64>", "let __v2_v: ::std::boxed::Box<[Pt]>", "pub extern \"C\" fn __v2_free_bytes"] {
             assert!(lib.source.contains(want), "{want}\n{}", lib.source);
         }
         assert!(!library("fn a() {}", &[], &[]).source.contains("__v2_free_bytes"), "only for a Vec result");

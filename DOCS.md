@@ -1837,8 +1837,8 @@ print(shout("hi"))              // HI!
 ```
 
 You don't write `extern "C"`, `#[no_mangle]`, Zig's `export` or any other export boilerplate: V2
-generates a small C-compatible wrapper for each exported function. The wrapper also catches Rust
-panics, C++ exceptions, Zig errors and Go errors and panics and turns them into a `ForeignError`
+generates a small C-compatible wrapper for each exported function. The wrapper also catches C++
+exceptions, Zig errors, and the errors and panics of Rust and Go, and turns them into a `ForeignError`
 instead of crashing your program.
 
 **Files next to the script.** The `.v2` file's folder is an include directory for C and C++, so
@@ -1936,6 +1936,9 @@ print(points)                               // [{"x": 11.0, "y": 1.0}, {"x": 12.
   as a list (of bytes, as `bytes`), a C pointer to a type V2 knows as a typed pointer
   ([12.2](#122-pointers-out-parameters-and-arrays)), a callback V2 made as its V2 function, any
   other as a native pointer.
+- A Rust function may return a `Result<T, E>` or an alias of it (`io::Result<T>`): an `Err` comes
+  back as a `ForeignError` whose `foreign_type` is the error's type (`String`, `io::Error`,
+  `Box<dyn Error>`) and whose message is its text (its `Display`, else its `Debug`).
 - A Zig function may return an error union (`!T`, `E!T`): an error comes back as a `ForeignError`
   whose `foreign_type` is `"error"` and whose message is the error's name (`DivisionByZero`).
 - A Go function may return an `error` last (`(T, error)` or `error`): a non-nil one comes back as a
@@ -2133,7 +2136,8 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   goroutine can't call V2: only the call V2 made, on its thread, can. A Go block may use cgo
   (`import "C"` after its preamble).
 - Unions, the other types of C++'s library (`std::map`, `std::optional`, `std::pair`), a callback
-  that takes a C++ reference or `std::string`, Rust `Option`, Zig optionals, Go maps, interfaces and
+  that takes a C++ reference or `std::string`, Rust `Option` (as a result too: return a `Result`, as
+  `.ok_or("not found")` makes, or a value that means none), Zig optionals, Go maps, interfaces and
   channels, tuples, generic types (Zig's `anytype` and `comptime` parameters) and, in Rust, Zig and
   Go, enums and strings inside lists or structs (C and C++ take `const char*` there) are not
   supported as parameters; use JSON text.
