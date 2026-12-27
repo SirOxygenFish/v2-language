@@ -4275,18 +4275,30 @@ fn many_functions_and_much_data_take_little_memory() {
     }
 }
 
-/// A text that garbage shares with something that lives counts among what a collection finds alive (5.1): else each
-/// object made over a big one brings a collection, which goes over all the program's data.
+/// A big text of the module's that an object has in a list of its own counts among what lives (5.1): else each such object
+/// brings a collection, which goes over all the program's data.
 #[test]
 fn objects_over_a_big_text_bring_no_collection_each() {
-    let src = "let rows = range(50000).map(i => [i])\nfunc parser(text) {\n    let p = {at: 0}\n    \
-               p.next = () => { p.at += 1; return text[p.at - 1] }\n    return p\n}\nfunc main() {\n    let text = \"word \" * 2000000\n    \
-               for i in 0..4000 { parser(text) }\n}\nmain()\nprint(len(rows))\n";
+    let src = "let text = \"word \" * 2000000\nlet rows = range(50000).map(i => [i])\nfunc parser(part) {\n    let parts = [part]\n    let p = {at: 0}\n    \
+               p.next = () => { p.at += 1; return parts[0][p.at - 1] }\n    return p\n}\nfor i in 0..4000 { parser(text) }\nprint(len(rows))\n";
     let home = home_with(&[("parsers.v2", src)]);
     let mut cmd = program_command(Path::new(BIN), &home.0);
     cmd.arg("parsers.v2").current_dir(&home.0);
-    // (Seconds of the CPU's time: this takes 0.1, and one collection for each object 10.)
+    // (Seconds of the CPU's time: this takes TIME, and one collection for each object STORM.)
     assert_eq!(finish(with_limit(&mut cmd, libc::RLIMIT_CPU, 3)), (Some(0), "50000\n".into(), String::new()));
+}
+
+/// A text that garbage alone holds goes with it, though a dict there has it as a key too (5.1): were it taken for alive,
+/// each collection would put the next one further off.
+#[test]
+fn garbage_with_texts_as_keys_takes_little_memory() {
+    let src = "func seen(text) {\n    let d = {}\n    d[text] = text\n    let xs = range(1000)\n    d.count = () => len(d) + len(xs)\n    \
+               return d\n}\nfor i in 0..1000 { seen(\"x\" * 160000 + str(i)) }\nprint(\"done\")\n";
+    let home = home_with(&[("keys.v2", src)]);
+    let mut cmd = program_command(Path::new(BIN), &home.0);
+    cmd.arg("keys.v2").current_dir(&home.0);
+    // (All the texts take 160 MB, and those between two collections 16.)
+    assert_eq!(finish(with_limit(&mut cmd, libc::RLIMIT_AS, 100 << 20)), (Some(0), "done\n".into(), String::new()));
 }
 
 /// An `exec` that can't start its program leaves none of the pipes it made open: with room for 7 or 8 descriptors

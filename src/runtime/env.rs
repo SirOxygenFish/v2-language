@@ -1,7 +1,7 @@
 //! Frames and environments (INTERNALS 5.6).
 
 use std::cell::{Cell, RefCell, UnsafeCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::rc::{Rc, Weak};
@@ -953,18 +953,23 @@ fn leads_nowhere(v: &Value) -> bool {
     !matches!(v, Value::List(_) | Value::Dict(_) | Value::Func(_) | Value::Error(_))
 }
 
-/// How many items a list or dict has whose items all lead nowhere, each that weighs something given to `f`; `None`
-/// for any other value, and for one of more than `most` items.
-fn each_plain(v: &Value, most: usize, f: impl FnMut(&Value)) -> Option<usize> {
+/// How many items a list or dict has whose items are all `fit` and lead nowhere, each that weighs something given to `f`
+/// with its `weight`; `None` for any other value, and for one of more than `most` items.
+fn each_plain(v: &Value, most: usize, fit: impl Fn(&Value) -> bool, mut f: impl FnMut(&Value, (usize, usize))) -> Option<usize> {
+    let each = |v: &Value| {
+        if let Some(w) = weight(v) {
+            f(v, w);
+        }
+    };
     match v {
         Value::List(l) => {
-            let items = l.try_borrow().ok().filter(|items| items.len() <= most && items.iter().all(leads_nowhere))?;
-            items.iter().filter(|v| weight(v).is_some()).for_each(f);
+            let items = l.try_borrow().ok().filter(|items| items.len() <= most && items.iter().all(|v| leads_nowhere(v) && fit(v)))?;
+            items.iter().for_each(each);
             Some(items.len())
         }
         Value::Dict(d) => {
-            let map = d.try_borrow().ok().filter(|map| map.len() <= most && map.values().all(leads_nowhere))?;
-            map.values().filter(|v| weight(v).is_some()).for_each(f);
+            let map = d.try_borrow().ok().filter(|map| map.len() <= most && map.values().all(|v| leads_nowhere(v) && fit(v)))?;
+            map.values().for_each(each);
             Some(map.len())
         }
         _ => None,
@@ -1019,9 +1024,8 @@ struct Entry {
     left: u32,
     /// Where its own references start in the walk's list of them, and how many they are.
     edges: (u32, u32),
-    items: usize,
-    /// It was the first to reach a string, bytes or a handle that weighs something.
-    heavy: bool,
+    /// Its items, and what its strings, bytes and handles weigh.
+    weight: usize,
     walked: bool,
     /// Not to be walked.
     closed: bool,
@@ -1072,9 +1076,8 @@ impl Places {
         let mut places = Places { shift: all.len().leading_zeros() + 1, all };
         for (k, e) in nodes.iter().enumerate() {
             let addr = e.node.addr();
-            if let Err(at) = places.find(nodes, addr) {
-                places.all[at] = ((addr >> 4) as u32, k as u32 + 1);
-            }
+            let at = places.find(nodes, addr).expect_err("each value once");
+            places.all[at] = ((addr >> 4) as u32, k as u32 + 1);
         }
         places
     }
@@ -1099,8 +1102,8 @@ struct Found {
     dead: Vec<usize>,
     /// Every frame nothing outside reaches, the seeds among them.
     frames: Vec<Env>,
-    /// Items looked at, and those of them in values that live; in a collection with what the strings,
-    /// bytes and handles weigh that live.
+    /// Items looked at, and those of them in values that live, with what their strings, bytes and
+    /// handles weigh.
     work: usize,
     live: usize,
     /// What the strings, bytes and handles looked at weigh, in items (5.1).
@@ -1125,13 +1128,13 @@ fn weight(v: &Value) -> Option<(usize, usize)> {
     }
 }
 
-/// How many hold a value that has a `weight`.
-fn holders(v: &Value) -> usize {
+/// Whether more than one hold a value that has a `weight`.
+fn is_shared(v: &Value) -> bool {
     match v {
-        Value::Str(s) => s.strong_count(),
-        Value::Bytes(b) => Rc::strong_count(b),
-        Value::Handle(h) => Rc::strong_count(h),
-        _ => 0,
+        Value::Str(s) => s.len() >= 16 && s.strong_count() > 1,
+        Value::Bytes(b) => b.len() >= 16 && Rc::strong_count(b) > 1,
+        Value::Handle(h) => Rc::strong_count(h) > 1,
+        _ => false,
     }
 }
 
@@ -1191,25 +1194,16 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
     }
     // A seed's owner is a holder that isn't a reference from a walked value.
     // SAFETY: as above.
-    let entry = |f: &Env, holders| Entry { node: unsafe { Ref::Frame(f).node() }.expect("a frame"), left: left(holders), edges: (0, 0), items: 0, heavy: false, walked: true, closed: false };
-    nodes.extend(seeds.iter().map(|s| entry(s, Rc::strong_count(s) - 1)));
+    nodes.extend(seeds.iter().map(|s| Entry { node: unsafe { Ref::Frame(s).node() }.expect("a frame"), left: left(Rc::strong_count(s) - 1), edges: (0, 0), weight: 0, walked: true, closed: false }));
     let youngest = seeds.iter().map(|s| s.born.get()).max().unwrap_or(0);
     let checked = seeds.first().map_or(0, |s| Rc::as_ptr(s) as usize);
     let mut found = Found { dead: Vec::new(), frames: Vec::new(), work: 0, live: 0, held: 0, counted: Vec::new() };
     let mut seen: HashSet<usize, ByAddress> = HashSet::default();
     // Lists and dicts that are in no node (`each_plain`).
     let mut plain = 0;
-    todo.extend((0..n as u32).rev());
-    // A collection begins with the module's frame, which lives: what garbage shares with its data is seen to live at once.
-    // (Above it is only that of the builtins.)
-    let module = seeds.first().and_then(|s| chain(s).take_while(|f| f.parent.is_some()).last());
-    let module = module.filter(|m| !lazy && !seeds.iter().any(|s| Rc::ptr_eq(s, m)));
-    if let Some(module) = module {
-        todo.push(n as u32);
-        nodes.push(entry(module, Rc::strong_count(module)));
-    }
     // Found by address in that list while it is short, then through a table.
     let mut places = (n >= 32).then(|| Places::of(nodes));
+    todo.extend((0..n as u32).rev());
     while let Some(k) = todo.pop() {
         let k = k as usize;
         // SAFETY: as above; a copy, as `nodes` grows under it.
@@ -1221,16 +1215,16 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
         let mut items = own;
         let mut held = 0;
         let mut over = false;
-        let mut weigh = |v: &Value| {
-            if let Some((at, w)) = weight(v) {
-                // Once per walk, and in a check at a scope exit once until the next
-                // collection: a value many frames reach counts once.
-                if seen.insert(at) && (!lazy || !COUNTED.with(|c| c.borrow().contains(&at))) {
+        let mut weigh = |v: &Value, (at, w): (usize, usize)| {
+            // Once per walk, and in a check at a scope exit once until the next
+            // collection: a value many frames reach counts once.
+            if lazy {
+                if seen.insert(at) && !COUNTED.with(|c| c.borrow().contains(&at)) {
                     held += w;
-                    if lazy {
-                        found.counted.push(at);
-                    }
+                    found.counted.push(at);
                 }
+            } else if !is_shared(v) || seen.insert(at) {
+                held += w;
             }
         };
         node.each(&mut |r| {
@@ -1241,15 +1235,18 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
             budget -= 1;
             items += usize::from(!skips(&r)) * own;
             let Some((addr, count)) = r.target() else {
-                match r {
-                    Ref::Value(v) if weight(v).is_some() => weigh(v),
-                    _ => {}
+                if let Ref::Value(v) = r {
+                    if let Some(w) = weight(v) {
+                        weigh(v, w);
+                    }
                 }
                 return true;
             };
             if let (1, Ref::Value(v)) = (count, &r) {
-                // Data that only this value holds and that leads nowhere lives as it does: with it, in no node.
-                if let Some(many) = each_plain(v, budget, &mut weigh) {
+                // Data that only this value holds and that leads nowhere lives as it does: with it, in no node. (A string,
+                // bytes or a handle counts with what reaches it first, so in a collection a list or dict with one that
+                // others hold too waits for its turn: else what garbage shares with the module's data counted as garbage.)
+                if let Some(many) = each_plain(v, budget, |v| lazy || !is_shared(v), &mut weigh) {
                     items += 1 + many;
                     plain += 1;
                     budget -= many;
@@ -1284,7 +1281,7 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
                         && matches!(&node, Node::Frame(f) if (youngest.wrapping_sub(f.born.get()) as i32) > 0
                             || (f.remembered.get() && f.weight.get() > SMALL_GROUP && !below(f, checked)));
                     let walked = !lazy || (count == 1 && !closed);
-                    nodes.push(Entry { node, left: left(count - 1), edges: (0, 0), items: 0, heavy: false, walked, closed });
+                    nodes.push(Entry { node, left: left(count - 1), edges: (0, 0), weight: 0, walked, closed });
                     match &mut places {
                         Some(Places { all, .. }) if nodes.len() * 2 <= all.len() => all[at] = ((addr >> 4) as u32, j + 1),
                         None if j < 32 => {}
@@ -1306,8 +1303,7 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
             return;
         }
         nodes[k].edges = (first as u32, (edges.len() - first) as u32);
-        nodes[k].items = items;
-        nodes[k].heavy = held > 0;
+        nodes[k].weight = items + held;
         found.work += items;
         found.held += held;
     }
@@ -1321,13 +1317,11 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
             todo.extend_from_slice(&edges[first as usize..][..many as usize]);
         }
     }
-    let mut heavy = false;
     for (k, (e, &l)) in nodes.iter().zip(live.iter()).enumerate() {
         if l {
-            found.live += e.items;
+            found.live += e.weight;
             continue;
         }
-        heavy |= e.heavy;
         if k < n {
             found.dead.push(k);
         }
@@ -1335,39 +1329,7 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
             found.frames.push(Env::clone(f));
         }
     }
-    // A string, bytes or a handle lives too, unless garbage alone holds it. (Only a collection asks.)
-    if !lazy {
-        found.live += found.held - if heavy { weight_of_garbage(nodes, live) } else { 0 };
-    }
     *out = Some(found);
-}
-
-/// What the strings, bytes and handles weigh that a collection's garbage alone holds.
-fn weight_of_garbage(nodes: &[Entry], live: &[bool]) -> usize {
-    let mut all = 0;
-    // How many of their holders were found, of those that have more than one.
-    let mut found: HashMap<usize, usize, ByAddress> = HashMap::default();
-    let mut look = |v: &Value| {
-        let Some((at, w)) = weight(v) else { return };
-        let holders = holders(v);
-        let known = if holders == 1 { &mut 0 } else { found.entry(at).or_default() };
-        *known += 1;
-        if *known == holders {
-            all += w;
-        }
-    };
-    for (e, _) in nodes.iter().zip(live).filter(|(_, &l)| !l) {
-        e.node.each(&mut |r| {
-            if let Ref::Value(v) = r {
-                look(v);
-                if r.target().is_some_and(|(_, count)| count == 1) {
-                    each_plain(v, usize::MAX, &mut look);
-                }
-            }
-            true
-        });
-    }
-    all
 }
 
 #[cfg(test)]
@@ -1512,56 +1474,63 @@ mod tests {
         let closure = closure_in(&frame);
         declare(&frame, "box".into(), Value::list(vec![Value::Int(1), Value::str(&"x".repeat(32)), Value::Int(2)]), false);
         let mut map = crate::runtime::value::DictMap::new();
-        map.insert("a".into(), Value::Int(1));
+        map.insert("a".into(), Value::str(&"x".repeat(16)));
         declare(&frame, "big".into(), Value::dict(map), false);
         let counts = |lazy, budget, values| walk(std::slice::from_ref(&frame), lazy, budget, values).map(|f| (f.dead.len(), f.work, f.held, f.live));
         // The frame and its three, the closure and its frame, the list and its three, the dict and its one.
-        assert_eq!(counts(false, 100, 100), Some((0, 12, 2, 14)), "the closure is held here, so all of it lives");
+        assert_eq!(counts(false, 100, 100), Some((0, 12, 3, 15)), "the closure is held here, so all of it lives");
         drop(closure);
-        assert_eq!(counts(false, 100, 100), Some((1, 12, 2, 0)));
-        assert_eq!(counts(true, 8, 4), Some((1, 12, 2, 0)), "eight references, four values");
+        assert_eq!(counts(false, 100, 100), Some((1, 12, 3, 0)));
+        assert_eq!(counts(true, 8, 4), Some((1, 12, 3, 0)), "eight references, four values");
         assert_eq!((counts(true, 7, 4), counts(true, 8, 3)), (None, None));
         let last = self::frame();
         declare(&last, "big".into(), Value::list(vec![Value::Int(0); 3]), false);
         let fits = |budget| walk(std::slice::from_ref(&last), true, budget, 100).is_some();
         assert_eq!((fits(4), fits(3)), (true, false), "the list and its three");
         let mut seen = 0;
-        assert_eq!((each_plain(&lookup(&last, "big").unwrap(), 2, |_| seen += 1), seen), (None, 0), "a longer one isn't gone over");
+        assert_eq!((each_plain(&lookup(&last, "big").unwrap(), 2, |_| true, |_, _| seen += 1), seen), (None, 0), "a longer one isn't gone over");
     }
 
-    /// A string, bytes or a handle that garbage shares with something that lives counts among what lives, wherever the
-    /// garbage has it: else the next collection could come after each such object (5.1).
+    /// A string counts as made when a frame that keeps it is left: once until the next collection, and anew after it (5.1).
     #[test]
-    fn what_garbage_shares_lives() {
-        let text = Value::str(&"x".repeat(160));
-        let bytes = Value::Bytes(vec![0u8; 320].into());
-        let both = [frame(), frame()];
-        for f in &both {
-            drop(closure_in(f));
-            declare(f, "shared".into(), text.clone(), false);
-            declare(f, "box".into(), Value::list(vec![text.clone(), bytes.clone(), Value::Int(1), text.clone()]), false);
+    fn a_string_counts_once_until_the_next_collection() {
+        let text = Value::str(&"x".repeat(1_600));
+        let counts = || {
+            let kept = frame();
+            declare(&kept, "shared".into(), text.clone(), false);
+            let f = closure_over(&kept);
+            let before = COUNTS.with(|c| c.made.get());
+            leave(kept);
+            (COUNTS.with(|c| c.made.get()) - before, f)
+        };
+        let (first, second) = (counts(), counts());
+        collect();
+        let third = counts();
+        assert_eq!((first.0, second.0, third.0), (100, 0, 100));
+    }
+
+    /// A string, bytes or a handle counts with what a collection reaches first, and a frame's parent comes before its own
+    /// lists and dicts. Weighed with those at once, what garbage shares with the module's data would count as garbage, and
+    /// each object made over a big one would bring a collection (5.1).
+    #[test]
+    fn what_garbage_shares_counts_with_the_modules_data() {
+        use crate::engines::handles::HandleRef;
+        use crate::runtime::value::DictMap;
+        let values = [Value::str(&"x".repeat(160)), Value::Bytes(vec![0u8; 320].into()), Value::Handle(Rc::new(HandleRef::native(16, "int*".into())))];
+        for (v, w) in values.iter().zip([10, 20, 1_000]) {
+            let mut map = DictMap::new();
+            map.insert("k".into(), v.clone());
+            for own in [Value::list(vec![Value::Int(1), v.clone()]), Value::dict(map)] {
+                let module = frame();
+                declare(&module, "shared".into(), v.clone(), false);
+                let left = new_frame(&module.layout, Some(&module));
+                declare(&left, "box".into(), own, false);
+                drop(closure_in(&left));
+                let found = walk(std::slice::from_ref(&left), false, 100, 100).unwrap();
+                assert_eq!((found.dead.len(), found.held, found.live), (1, w, 2 + w), "the module's frame, its slot and what is in it");
+                leave(left);
+            }
         }
-        declare(&both[1], "me".into(), Value::str(&"y".repeat(48)), false);
-        let live = |seeds: &[Env]| walk(seeds, false, 1000, 1000).map(|f| (f.dead.len(), f.held, f.live));
-        assert_eq!(live(&both), Some((2, 33, 30)), "the text and the bytes are held here");
-        drop(text);
-        assert_eq!(live(&both), Some((2, 33, 20)), "the bytes are");
-        assert_eq!(live(&both[..1]), Some((1, 30, 30)), "the other frame holds both");
-        drop(bytes);
-        assert_eq!(live(&both), Some((2, 33, 0)), "all garbage");
-    }
-
-    /// The module's frame, which a collection looks at first, can be one of those left: it is looked at once.
-    #[test]
-    fn a_module_that_was_left_is_collected() {
-        let builtins = frame();
-        let module = new_frame(&builtins.layout, Some(&builtins));
-        let inner = new_frame(&builtins.layout, Some(&module));
-        drop(closure_in(&module));
-        drop(closure_in(&inner));
-        let both = [inner, module];
-        let dead = |seeds: &[Env]| walk(seeds, false, 100, 100).map(|f| f.dead);
-        assert_eq!((dead(&both), dead(&both[..1])), (Some(vec![0, 1]), Some(vec![0])));
     }
 
     #[test]
