@@ -336,6 +336,14 @@ fn with_limit(cmd: &mut Command, what: libc::__rlimit_resource_t, bytes: libc::r
     unsafe { std::os::unix::process::CommandExt::pre_exec(cmd, set) }
 }
 
+/// `cmd` without huge pages, for a test that measures memory: with them what a program touches is 2 MB more or less, by what
+/// the kernel has at hand.
+fn without_huge_pages(cmd: &mut Command) -> &mut Command {
+    // SAFETY: prctl is async-signal-safe and touches only the child.
+    let set = || if unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    unsafe { std::os::unix::process::CommandExt::pre_exec(cmd, set) }
+}
+
 /// `cmd` run to its end with stdout on a full disk: exit code and stderr.
 #[track_caller]
 fn on_a_full_disk(cmd: &mut Command) -> (Option<i32>, String) {
@@ -4265,20 +4273,26 @@ fn long_texts_and_their_lines_take_their_memory_once() {
 
 /// Big values made one after the other take the memory of those before (5.1), where malloc alone maps each anew, or gives
 /// the kernel its heap's free end back each round: many lists of some KB, a dict that grows, two texts of one size, a text
-/// cut to its length (`rows`), and ones a little longer each time, from each place in v2rt that asks malloc for them.
+/// cut to its length (`rows`), and ones a little longer each time, from each place in v2rt that asks malloc for them. What a
+/// program has let go of teaches malloc too, though its heap has a hole at first (`hole`). Small ones of another size each
+/// time take those of before too, also where malloc has them in several heaps.
 #[test]
 fn values_made_anew_take_the_memory_of_those_before() {
     let src = r#"func new_pages() { return int(read_file("/proc/self/stat").split(") ")[1].split(" ")[7]) }
 let way = args()[0]
 let s = way in ["both", "part"] ? "abcdefg hi" * 400000 : ""
 let falling = way == "sort" ? range(200000).map(i => -i) : []
-let names = way in ["dict", "join"] ? range(20000).map(i => str(i)) : []
+let names = way in ["dict", "join", "pushed"] ? range(way == "pushed" ? 60000 : 20000).map(i => str(i)) : []
 let grid = way == "grid" ? range(300).map(y => range(200).map(x => x * y)) : []
 let line = "x" * 4000
 let rows = way == "rows" ? range(800).map(y => line) : []
-func texts(pad) {
+let load = n => range(way == "hole" ? n : 0).map(y => range(y, y + 400))
+let clean = load(1500).map(r => r.copy())
+let scaled = clean.map(r => r.copy())
+let small = load(200)
+func texts(pad, n) {
     let xs = []
-    for k in 0..80000 { xs.push("${pad}${k}") }
+    for k in 0..n { xs.push("${pad}${k}") }
     return len(xs)
 }
 let ways = {
@@ -4291,7 +4305,10 @@ let ways = {
     join: i => names.join("-" * (120 + div(i, 4))),
     range: i => range(400000 + i * 500),
     times: i => "ab" * (1200000 + i * 1000),
-    lengths: i => i % 5 == 0 ? [100, 80, 60, 40].map(n => texts("x" * n)) : 0,
+    lengths: i => i % 5 == 0 ? [100, 80, 60, 40].map(n => texts("x" * n, 80000)) : 0,
+    heaps: i => i % 2 == 0 ? texts("x" * [100, 80, 60, 40][div(i, 2) % 4], 500000) : 0,
+    hole: i => small.map(r => r.copy()),
+    pushed: i => { names.push(str(i)); names.sort() },
 }
 let make = ways[way]
 // (From the first ones malloc learns the size.)
@@ -4304,16 +4321,18 @@ print(n < 1500 ? "few" : n)
     let home = home_with(&[("anew.v2", src)]);
     ok(run_in_home(&home.0, &["build", "anew.v2"], &[]));
     // (Each way in a process of its own: what comes first teaches malloc for all that follow.)
-    for way in ["grid", "dict", "both", "rows", "part", "sort", "join", "range", "times", "lengths"] {
-        for (program, args) in [(PathBuf::from(BIN), vec!["anew.v2", way]), (home.0.join("anew"), vec![way])] {
+    for way in ["grid", "dict", "both", "rows", "part", "sort", "join", "range", "times", "lengths", "hole", "pushed", "heaps"] {
+        // (A debug build would take long over `heaps`: `alloc.rs` has a test of that.)
+        for (program, args) in [(PathBuf::from(BIN), vec!["anew.v2", way]), (home.0.join("anew"), vec![way])].into_iter().skip((way == "heaps") as usize) {
             let mut cmd = program_command(&program, &home.0);
             cmd.args(&args).current_dir(&home.0);
-            assert_eq!(finish(&mut cmd), (Some(0), "few\n".into(), String::new()), "{program:?} {way}");
+            assert_eq!(finish(without_huge_pages(&mut cmd)), (Some(0), "few\n".into(), String::new()), "{program:?} {way}");
         }
     }
 }
 
-/// Texts that grow side by side aren't there twice: a block that grows teaches malloc nothing (5.1). Free chunks of small
+/// Texts that grow side by side aren't there twice: a block that grows teaches malloc nothing (5.1), and gets one of its own
+/// where malloc was taught by others that were let go of (`later`). Free chunks of small
 /// blocks serve again though those between them are in use, and though malloc has holes that are others'. A copy made by
 /// `parallel()` leaves alone what the program had freed before.
 #[test]
@@ -4339,6 +4358,12 @@ if way == "grow" {
     let before = mb("status", "VmRSS:")
     let ys = texts(div(n * 9, 20), "y" * 100)
     took.push(mb("status", "VmRSS:") - before)
+} elif way == "later" {
+    for i in 0..4000 { let row = "x" * 1600 }
+    let before = mb("status", "VmRSS:")
+    let grown = range(8).map(i => "")
+    for i in 0..n { for k in 0..8 { grown[k] += "0123456789abcdef" } }
+    took.push(mb("status", "VmHWM:") - before)
 } elif way == "columns" {
     let before = mb("status", "VmRSS:")
     let columns = range(8).map(i => [])
@@ -4354,18 +4379,18 @@ if way == "grow" {
         return mb("smaps_rollup", "Private_Dirty:") - before
     })
 }
-print(max(took) < {grow: 22, holes: 5, columns: n > 100000 ? 11 : 18, copies: 7}[way] ? "little" : took)
+print(max(took) < {grow: 22, holes: 5, later: 12.5, columns: n > 100000 ? 11 : 18, copies: 7}[way] ? "little" : took)
 "#;
     // (A program with a block carries the runtime, which makes its copies.)
     let home = home_with(&[("memory.v2", src), ("carried.v2", &format!("let lua = has_lang(\"lua\")\n{src}"))]);
     ok(run_in_home(&home.0, &["build", "memory.v2"], &[]));
     ok(run_in_home(&home.0, &["build", "carried.v2"], &[]));
     // (The chunks are looked at when they have doubled, and those of a run hold more texts: a number for each.)
-    for (way, run, built) in [("grow", "9400", "9400"), ("holes", "616000", "494000"), ("copies", "240000", "240000"), ("columns", "66000", "132000")] {
+    for (way, run, built) in [("grow", "9400", "9400"), ("holes", "616000", "494000"), ("copies", "240000", "240000"), ("later", "70000", "70000"), ("columns", "66000", "132000")] {
         for (program, args) in [(PathBuf::from(BIN), vec!["memory.v2", way, run]), (home.0.join("memory"), vec![way, built]), (home.0.join("carried"), vec![way, built])] {
             let mut cmd = program_command(&program, &home.0);
             cmd.args(&args).current_dir(&home.0);
-            assert_eq!(finish(&mut cmd), (Some(0), "little\n".into(), String::new()), "{program:?} {way}");
+            assert_eq!(finish(without_huge_pages(&mut cmd)), (Some(0), "little\n".into(), String::new()), "{program:?} {way}");
         }
     }
 }

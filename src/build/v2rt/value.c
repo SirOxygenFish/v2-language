@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <float.h>
 
+#include <malloc.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,9 +25,15 @@ _Noreturn static void out_of_memory(size_t n) {
 /* malloc asks the kernel for each big block by itself (its data is 16 bytes into a page) and gives it the free end of its heap
  * back: a loop's values then cost a page fault for every 4 KB, each round. Once a block that it mapped so is freed whole, those of
  * up to its size come from the heap, and twice as much stays there. */
-static void at_hand(size_t n) {
+static size_t taught, most_gone = 1 << 16; /* the biggest block of its own that malloc was taught, the biggest that was let go of */
+
+/* Whether malloc mapped the empty block of n bytes: one from a hole in its heap teaches it nothing. */
+static int at_hand(size_t n) {
     void *volatile whole = malloc(n);
+    int mapped = (uintptr_t)whole % 4096 == 16;
     free(whole);
+    if (n > taught) taught = n;
+    return mapped;
 }
 
 /* p has n bytes. A big block may never be freed whole (a text is cut to its length), or the next one is longer, or there are two:
@@ -44,7 +51,19 @@ void *v2_alloc(size_t n) {
     return p;
 }
 
+/* One that grows past twice the biggest that was let go of gets a block of its own, as if malloc had been taught nothing: there it
+ * grows without a copy, and many side by side leave no holes. (One over malloc's limit is cut, before any of it is touched.) */
 void *v2_realloc(void *p, size_t n) {
+    if (n < taught && n > 2 * most_gone && p && (uintptr_t)p % 4096 != 16) {
+        size_t old = malloc_usable_size(p);
+        void *volatile q = old < n ? malloc(taught + 4096) : NULL;
+        if (q) {
+            q = realloc(q, n);
+            memcpy(q, p, old);
+            free(p);
+            return q;
+        }
+    }
     void *q = realloc(p, n ? n : 1);
     if (!q) out_of_memory(n);
     return q;
@@ -99,10 +118,11 @@ void v2_look_later(void) { look_at = nchunks > 64 ? nchunks * 2 : 128; }
 
 /* A freed block serves its own size only, so chunks that are free again go back to malloc. The free blocks of the others come back
  * into the lists in the order they lie in: in any other one each is a cache miss, for the values made of them and at the next look.
- * The empty chunk that lies last becomes the next one: malloc would give the end of its heap to the kernel, a page fault for each
- * 4 KB when the next values need it. */
-static Chunk *give_back(void) {
-    Chunk *last = NULL;
+ * In each 64 MB (malloc's heap for a thread is made of such pieces) the free one that lies last stays: malloc would give the end of
+ * its heap to the kernel, a page fault for each 4 KB when the next values need it. */
+#define PIECE(p) ((uintptr_t)(p) >> 26 & 63)
+static void give_back(void) {
+    Chunk *last[64] = {0};
     for (size_t c = 1; c < SMALL; c++)
         for (Obj *o = v2_freed[c]; o; o = *(Obj **)o) {
             Chunk *p = CHUNK_OF(o);
@@ -112,11 +132,12 @@ static Chunk *give_back(void) {
             ((size_t *)o)[1] = c;
         }
     memset(v2_freed, 0, sizeof v2_freed);
+    for (Chunk *p = chunks; p; p = p->next)
+        if (p->free == p->cut && p > last[PIECE(p)]) last[PIECE(p)] = p;
     for (Chunk **at = &chunks, *p; (p = *at);) {
-        if (p->free == p->cut) {
+        if (p->free == p->cut && p != last[PIECE(p)]) {
             *at = p->next;
-            free(p > last ? last : p);
-            if (p > last) last = p;
+            free(p);
             nchunks--;
             v2_held -= CHUNK;
             continue;
@@ -130,7 +151,6 @@ static Chunk *give_back(void) {
         at = &p->next;
     }
     v2_look_later();
-    return last;
 }
 
 /* The first block of a batch of class c, or NULL and `fresh` has room again. */
@@ -143,7 +163,8 @@ static __attribute__((noinline)) Obj *batch(size_t c) {
         return o;
     }
     if (chunks) chunks->cut = (uint32_t)(ROOM - fresh_left);
-    void *p = nchunks >= look_at ? give_back() : NULL, *others[3] = {0};
+    if (nchunks >= look_at) give_back();
+    void *p = NULL, *others[3] = {0};
     /* (Asked for a multiple of 64 KB, malloc looks for twice as much, so the hole that one chunk left would never serve again.
      * The first holes it finds may be others': those are held while it looks on.) */
     for (int i = 0; i < 3 && !p && (p = malloc(CHUNK - 16)) && (uintptr_t)p % CHUNK; i++) others[i] = p, p = NULL;
@@ -207,7 +228,8 @@ static void gone(void *p, size_t n) {
     static size_t sum;
     v2_held -= n;
     free(p);
-    if (sum < 4 << 20 && (sum += n) >= 4 << 20) at_hand(2 << 20);
+    if (n > most_gone) most_gone = n;
+    if (sum < 4 << 20 && (sum += n) >= 4 << 20 && !at_hand(2 << 20)) sum = 0;
 }
 
 void v2_obj_free(Obj *o) {

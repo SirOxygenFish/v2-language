@@ -151,15 +151,11 @@ impl Lists {
         if p.is_null() {
             return false;
         }
-        unsafe { self.begin(p.cast(), chunks) };
-        true
-    }
-
-    /// Cuts from an empty chunk, a new one or one that was free again.
-    unsafe fn begin(&mut self, p: *mut Chunk, chunks: &mut Chunks) {
+        let p = p.cast::<Chunk>();
         unsafe { p.write(Chunk { next: chunks.first, cut: 1, free: 0, at: [0; _] }) };
         (chunks.first, chunks.len) = (p, chunks.len + 1);
         (self.fresh, self.left) = (unsafe { p.add(1) }.cast(), ROOM);
+        true
     }
 }
 
@@ -248,9 +244,9 @@ impl Shared {
 
     /// A freed block serves its own size only, so each time the chunks have doubled those that are free again go back to
     /// malloc. The free blocks of the others come back into the lists in the order they lie in: in any other one each is a
-    /// cache miss, for the values made of them and at the next look. The empty chunk that lies last becomes the next one: malloc
-    /// would give the end of its heap to the kernel, a page fault for each 4 KB when the next values need it. `own`: the lists
-    /// of the interpreter's thread, which this is.
+    /// cache miss, for the values made of them and at the next look. In each 64 MB (malloc's heap for a thread is made of such
+    /// pieces) the free one that lies last stays: malloc would give the end of its heap to the kernel, a page fault for each 4 KB
+    /// when the next values need it. `own`: the lists of the interpreter's thread, which this is.
     unsafe fn give_back(&mut self, own: &mut Lists) {
         unsafe {
             for class in 1..CLASSES {
@@ -263,16 +259,20 @@ impl Shared {
             }
             *own = Lists::new(0);
             (self.batches, self.lists.first, self.lists.len) = ([null_mut(); CLASSES], [null_mut(); CLASSES], [0; CLASSES]);
-            let (mut at, mut last) = (&raw mut self.chunks.first, null_mut());
+            let piece = |c: *mut Chunk| c.addr() >> 26 & 63;
+            let (mut last, mut c) = ([null_mut(); 64], self.chunks.first);
+            while !c.is_null() {
+                if (*c).free == (*c).cut {
+                    last[piece(c)] = c.max(last[piece(c)]);
+                }
+                c = (*c).next;
+            }
+            let mut at = &raw mut self.chunks.first;
             while !(*at).is_null() {
                 let c = *at;
-                if (*c).free == (*c).cut {
+                if (*c).free == (*c).cut && c != last[piece(c)] {
                     *at = (*c).next;
-                    let (first, other) = (c.min(last), c.max(last));
-                    if !first.is_null() {
-                        System.dealloc(first.cast(), Layout::from_size_align_unchecked(CHUNK - 16, CHUNK));
-                    }
-                    last = other;
+                    System.dealloc(c.cast(), Layout::from_size_align_unchecked(CHUNK - 16, CHUNK));
                     self.chunks.len -= 1;
                     continue;
                 }
@@ -291,9 +291,6 @@ impl Shared {
                 at = &raw mut (*c).next;
             }
             self.chunks.look_later();
-            if !last.is_null() {
-                own.begin(last, &mut self.chunks);
-            }
         }
     }
 }
@@ -374,9 +371,19 @@ fn big(p: *mut u8, n: usize) -> *mut u8 {
     p
 }
 
-fn at_hand(n: usize) {
+/// The biggest block of its own that malloc was taught (`at_hand`), and the biggest that was let go of.
+static TAUGHT: AtomicUsize = AtomicUsize::new(0);
+static GONE: AtomicUsize = AtomicUsize::new(1 << 16);
+
+/// Whether malloc mapped the empty block of `n` bytes: one from a hole in its heap teaches it nothing.
+fn at_hand(n: usize) -> bool {
+    TAUGHT.fetch_max(n, Ordering::Relaxed);
     // SAFETY: what malloc gives, a block or null.
-    unsafe { libc::free(std::hint::black_box(libc::malloc(n))) }
+    unsafe {
+        let p = std::hint::black_box(libc::malloc(n));
+        libc::free(p);
+        p as usize % 4096 == 16
+    }
 }
 
 // (Not in line: they would be in all the places that take memory.)
@@ -384,12 +391,25 @@ fn at_hand(n: usize) {
 unsafe fn large(l: Layout) -> *mut u8 {
     big(unsafe { System.alloc(l) }, l.size())
 }
+/// One that grows past twice the biggest that was let go of gets a block of its own, as if malloc had been taught nothing: there it
+/// grows without a copy, and many side by side leave no holes. (One over malloc's limit is cut, before any of it is touched.)
 #[inline(never)]
 unsafe fn larger(p: *mut u8, l: Layout, size: usize) -> *mut u8 {
-    if size < l.size() {
-        big(p, l.size());
+    unsafe {
+        let taught = TAUGHT.load(Ordering::Relaxed);
+        if size < l.size() {
+            big(p, l.size());
+        } else if size < taught && size > 2 * GONE.load(Ordering::Relaxed) && p as usize % 4096 != 16 && l.align() <= 16 {
+            let q = std::hint::black_box(libc::malloc(taught + 4096));
+            if !q.is_null() {
+                let q = libc::realloc(q, size) as *mut u8;
+                std::ptr::copy_nonoverlapping(p, q, l.size());
+                System.dealloc(p, l);
+                return q;
+            }
+        }
+        System.realloc(p, l, size)
     }
-    unsafe { System.realloc(p, l, size) }
 }
 /// Once 4 MB of malloc's blocks were let go of, 4 MB stay at the end of its heap, for a program that makes many values anew (a
 /// table in each round). Not from the start: lists that only grow, side by side, take less while they are mapped.
@@ -397,12 +417,13 @@ unsafe fn larger(p: *mut u8, l: Layout, size: usize) -> *mut u8 {
 unsafe fn gone(p: *mut u8, l: Layout) {
     static SUM: AtomicUsize = AtomicUsize::new(0);
     unsafe { System.dealloc(p, l) };
+    if l.size() > GONE.load(Ordering::Relaxed) {
+        GONE.store(l.size(), Ordering::Relaxed);
+    }
     let sum = SUM.load(Ordering::Relaxed);
     if sum < 4 << 20 {
-        SUM.store(sum + l.size(), Ordering::Relaxed);
-        if sum + l.size() >= 4 << 20 {
-            at_hand(2 << 20);
-        }
+        let sum = sum + l.size();
+        SUM.store(if sum >= 4 << 20 && !at_hand(2 << 20) { 0 } else { sum }, Ordering::Relaxed);
     }
 }
 
@@ -554,6 +575,53 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// 100 MB of blocks, each time of another size, take the pages of those before: malloc has them in two heaps, and gives the end
+    /// of neither back to the kernel.
+    #[test]
+    fn chunks_in_two_heaps_keep_their_pages() {
+        // In a process of its own: a thread here may get the heap that another test's thread had.
+        if std::env::var_os("V2_ALLOC_CHILD").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "alloc::tests::chunks_in_two_heaps_keep_their_pages", "--nocapture"])
+                .env("V2_ALLOC_CHILD", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let pages = std::thread::spawn(|| unsafe {
+            mine();
+            // (A huge page counts as one, or as 512 small ones if the kernel has none at hand.)
+            libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+            let new_pages = || {
+                let mut u = std::mem::zeroed::<libc::rusage>();
+                libc::getrusage(libc::RUSAGE_THREAD, &mut u);
+                u.ru_minflt
+            };
+            let mut before = 0;
+            for (i, size) in [128, 112, 96, 80].into_iter().cycle().take(24).enumerate() {
+                // (Then it has all the memory it takes: two rounds'.)
+                if i == 12 {
+                    before = new_pages();
+                }
+                let mut last = null_mut::<Block>();
+                for _ in 0..(100 << 20) / size {
+                    let p = Small.alloc(layout(size)).cast::<Block>();
+                    (*p).next = last;
+                    last = p;
+                }
+                while !last.is_null() {
+                    let next = (*last).next;
+                    Small.dealloc(last.cast(), layout(size));
+                    last = next;
+                }
+            }
+            new_pages() - before
+        });
+        let pages = pages.join().unwrap();
+        assert!(pages < 5000, "{pages} new pages");
     }
 
     /// Blocks made by one thread and dropped by the other come back to the first: in 200 rounds of
