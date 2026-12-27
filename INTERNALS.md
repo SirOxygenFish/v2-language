@@ -1029,7 +1029,7 @@ So walking what lives costs each mark and each byte O(1). `v2_held` counts the v
 
 ### 23.4 Conformance
 
-`V2_TEST_BUILD=1` runs each test built that `v2 build` takes (a test it refuses by 23.1 skips, and one with a `built:` header). CI runs it and `V2_TEST_BUILT_RUN=now`. `bench/diff.py --build-b` compares built against run.
+`V2_TEST_BUILD=1` runs each test built that `v2 build` takes (a test it refuses by 23.1 skips, and one with a `built:` header); the C runtime is compiled once for all of them. CI runs it and `V2_TEST_BUILT_RUN=now`. `bench/diff.py --build-b` compares built against run.
 
 ### 23.5 Scripts run as their programs
 

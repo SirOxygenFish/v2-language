@@ -411,7 +411,18 @@ fn ok((code, stdout, stderr): (Option<i32>, String, String)) -> (String, String)
     (stdout, stderr)
 }
 
-fn run_test(path: &Path, engines: &Engines) -> Outcome {
+/// The C runtime of built programs (23.3), and the one of those with blocks, compiled in a home of their own: each
+/// test would compile them again in its new one, 5 seconds of a CPU.
+fn compiled_runtime() -> TempHome {
+    let home = home_with(&[("plain.v2", "print(1)\n"), ("blocks.v2", "print(has_lang(\"py\"))\n")]);
+    for name in ["plain.v2", "blocks.v2"] {
+        // (Where they don't compile, the tests say why.)
+        let _ = v2_command(&home.0).args(["build", name]).current_dir(&home.0).output();
+    }
+    home
+}
+
+fn run_test(path: &Path, engines: &Engines, runtime: Option<&TempHome>) -> Outcome {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => return Outcome::Fail(format!("cannot read test: {e}")),
@@ -438,6 +449,10 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
     let stdin_data = std::fs::read(path.with_extension("in")).unwrap_or_default();
 
     let home = TempHome::new();
+    if let Some(runtime) = runtime {
+        let copy = "cp -a --parents .v2/cache/build/rt-* \"$1\"";
+        let _ = Command::new("sh").args(["-c", copy, "sh"]).arg(&home.0).current_dir(&runtime.0).stderr(Stdio::null()).status();
+    }
     // `V2_TEST_BUILD=1` (23.4): the test built with `v2 build`, next to it so `script_dir()` is
     // its folder, and the built program run in its place; one that can't be built is skipped.
     let built = std::env::var_os("V2_TEST_BUILD").is_some().then(|| {
@@ -653,9 +668,11 @@ fn v2_files() {
     let only = std::env::var("V2_TEST_ONLY").unwrap_or_default();
     let shown = |path: &Path| path.strip_prefix(&root).unwrap_or(path).display().to_string();
     tests.retain(|path| shown(path).contains(&only));
+    let built = ["V2_TEST_BUILD", "V2_TEST_BUILT_RUN"].iter().any(|v| std::env::var_os(v).is_some());
+    let runtime = built.then(compiled_runtime);
     // As many at once as there are cores.
     let next = AtomicU64::new(0);
-    let runner = || std::iter::from_fn(|| tests.get(next.fetch_add(1, Ordering::Relaxed) as usize)).map(|path| (path, run_test(path, &engines))).collect::<Vec<_>>();
+    let runner = || std::iter::from_fn(|| tests.get(next.fetch_add(1, Ordering::Relaxed) as usize)).map(|path| (path, run_test(path, &engines, runtime.as_ref()))).collect::<Vec<_>>();
     let mut outcomes = std::thread::scope(|s| {
         let runners: Vec<_> = (0..std::thread::available_parallelism().map_or(1, |n| n.get())).map(|_| s.spawn(runner)).collect();
         runners.into_iter().flat_map(|r| r.join().expect("a test's thread panicked")).collect::<Vec<_>>()
@@ -667,7 +684,7 @@ fn v2_files() {
         if let Outcome::Fail(why) = &outcome {
             if why.starts_with("timed out") {
                 again.push(format!("AGAIN {}: {why}", shown(path)));
-                outcome = run_test(path, &engines);
+                outcome = run_test(path, &engines, runtime.as_ref());
             }
         }
         match outcome {
