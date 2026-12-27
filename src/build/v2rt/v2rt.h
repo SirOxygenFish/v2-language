@@ -104,12 +104,14 @@ typedef struct List {
  * store of an item changes none. What takes them for `V`s doesn't get far in a debug build. */
 #ifdef V2_DEBUG
 #define V2_OFF (INT64_C(1) << 62)
-void v2_fits(int form, int got); /* aborts unless what goes into a list of that form is of it */
-#else
-#define V2_OFF 0
-#endif
 #define V2_HIDE(p) ((V *)((uintptr_t)(p) + V2_OFF))
 #define V2_NUMS(l) ((void *)((uintptr_t)(l)->items - V2_OFF))
+void v2_fits(int form, int got); /* aborts unless what goes into a list of that form is of it */
+#else
+/* (Not through a number: the C compiler would know less of where the items are.) */
+#define V2_HIDE(p) ((V *)(p))
+#define V2_NUMS(l) ((void *)(l)->items)
+#endif
 #define V2_AS(T, p) (*(T *)(p))
 /* The kind of a new list of the form, for its head; and the bytes that an item takes. */
 #define V2_LIST_OF(form) (T_LIST | (form) << 24)
