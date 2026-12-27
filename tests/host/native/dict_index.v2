@@ -72,3 +72,14 @@ let lost = 0
 for i in 0..250000 { if both.get("${i}") != i || "${i}" not in both { lost += 1 } }
 for i in 0..80000 { if both.get("${i}${tail}") != -i { lost += 1 } }
 print(len(both), lost)
+// Ever new keys, each removed at once: the places they leave are counted, or in the end there is no free one, where the
+// search for a key that isn't in ends.
+for n in [9, 20, 100] {
+    let few = {}
+    for i in 0..n { few["k${i}"] = i }
+    for i in 0..3000 {
+        few["other ${i}"] = i
+        few.remove("other ${i}")
+    }
+    print(len(few), "none" in few, few.get("other 7"), few.k8)
+}
