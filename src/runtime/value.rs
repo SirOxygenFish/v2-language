@@ -231,6 +231,13 @@ impl Str {
         a.addr() == b.addr()
     }
 
+    pub fn strong_count(&self) -> usize {
+        match &self.0 {
+            Repr::Fixed(s) => Rc::strong_count(s),
+            Repr::Growing(s) => Rc::strong_count(s),
+        }
+    }
+
     pub fn downgrade(&self) -> WeakStr {
         match &self.0 {
             Repr::Fixed(s) => WeakStr::Fixed(Rc::downgrade(s)),

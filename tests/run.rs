@@ -4275,6 +4275,20 @@ fn many_functions_and_much_data_take_little_memory() {
     }
 }
 
+/// A text that garbage shares with something that lives counts among what a collection finds alive (5.1): else each
+/// object made over a big one brings a collection, which goes over all the program's data.
+#[test]
+fn objects_over_a_big_text_bring_no_collection_each() {
+    let src = "let rows = range(50000).map(i => [i])\nfunc parser(text) {\n    let p = {at: 0}\n    \
+               p.next = () => { p.at += 1; return text[p.at - 1] }\n    return p\n}\nfunc main() {\n    let text = \"word \" * 2000000\n    \
+               for i in 0..4000 { parser(text) }\n}\nmain()\nprint(len(rows))\n";
+    let home = home_with(&[("parsers.v2", src)]);
+    let mut cmd = program_command(Path::new(BIN), &home.0);
+    cmd.arg("parsers.v2").current_dir(&home.0);
+    // (Seconds of the CPU's time: this takes 0.1, and one collection for each object 10.)
+    assert_eq!(finish(with_limit(&mut cmd, libc::RLIMIT_CPU, 3)), (Some(0), "50000\n".into(), String::new()));
+}
+
 /// An `exec` that can't start its program leaves none of the pipes it made open: with room for 7 or 8 descriptors
 /// (three are the standard streams) a file can still be read after several.
 #[test]
