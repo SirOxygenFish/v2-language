@@ -47,14 +47,31 @@ let kinds = {
     "backwards, two the same": (x, i) => -div(i + 1, 2),
     "backwards texts": (x, i) => "abcdefgh" + str(2000 - i),
     "backwards but the last": (x, i) => i % 32 == 31 ? 9 : -i,
+    "backwards texts, two the same": (x, i) => "abcdefgh" + str(2000 - div(i, 2)),
+    "texts, each a start of the one before": (x, i) => "*" * (1500 - i),
+    "texts that differ at 32 and at 64": (x, i) => "=" * 32 + "ab"[x % 2] + "-" * 31 + str(x % 5000),
+    "texts that differ at 1024 and at 2048": (x, i) => "=" * 1024 + "ab"[x % 2] + "-" * 1023 + str(x % 5000),
+    "texts in order but for a few": (x, i) => "abcdefgh" + str(i % 40 == 39 ? 1000 + x % 1000 : 1000 + i),
+    "texts in order at first": (x, i) => i < 150 ? "a" + str(1000 + i) : "a" + str(x),
+    "texts in order in the middle": (x, i) => i < 60 ? "a" + str(x) : "a" + str(1000 + i),
+    "texts in order, then backwards": (x, i) => "a" + str(i < 100 ? 1000 + i : 3000 - i),
     "a few runs": (x, i) => i % 200 * 4294967296 + i % 200 * 65537,
     "a few runs of texts": (x, i) => str(i),
+    "texts in order and more at the end": (x, i) => "a" + str(i < 90 ? 1000 + div(i, 2) : 1000 + x % 60),
+    "texts backwards and more at the end": (x, i) => "a" + str(i < 90 ? 3000 - i : 2900 + x % 120),
+    "texts in order but for each 32nd": (x, i) => "a" + str(i % 32 == 0 ? x % 3000 : 1000 + i),
+    "many sorted parts of texts": (x, i) => "a" + str(1000 + i % 50),
+    "texts of a few kinds": (x, i) => ["INFO", "INFO", "DEBUG", "INFO", "WARNING"][x % 5],
     "one out of place": (x, i) => i % 100 == 60 ? 7 : i * 4294967296 + i * 65537,
+}
+for same in [31, 32, 33, 64, 1023, 1024, 1025, 1056, 1057] {
+    let start = "=" * same
+    kinds["texts that are the same for ${same}"] = (x, i) => start + str(x % 5000)
 }
 let x = 12345
 for name, key in kinds {
     let bad = []
-    for n in [0, 1, 2, 3, 8, 9, 31, 32, 33, 63, 64, 65, 95, 96, 97, 128, 129, 255, 256, 257, 600] {
+    for n in [0, 1, 2, 3, 8, 9, 11, 12, 13, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 128, 129, 255, 256, 257, 600] {
         let keys = []
         for i in 0..n {
             x = (x * 1103515245 + 12345) % 2147483648

@@ -579,6 +579,19 @@ static inline int goes_before(const Order *o, Ranked a, Ranked b) {
     return c != 2 && (o->reverse ? c > 0 : c < 0);
 }
 
+/* The first m of the n, in order, and the others, in order too, into one. */
+static void merge(const Order *o, Ranked *x, Ranked *tmp, size_t m, size_t n) {
+    memcpy(tmp, x, m * sizeof *x);
+    size_t i = 0, j = m, k = 0;
+    while (i < m && j < n) {
+        int later = goes_before(o, x[j], tmp[i]);
+        x[k++] = later ? x[j] : tmp[i];
+        j += (size_t)later;
+        i += (size_t)!later;
+    }
+    memcpy(x + k, tmp + i, (m - i) * sizeof *x);
+}
+
 static void merge_sort(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
     if (n <= 8) {
         for (size_t i = 1; i < n; i++) {
@@ -592,16 +605,7 @@ static void merge_sort(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
     size_t m = n / 2;
     merge_sort(o, x, tmp, m);
     merge_sort(o, x + m, tmp, n - m);
-    if (!goes_before(o, x[m], x[m - 1])) return;
-    memcpy(tmp, x, m * sizeof *x);
-    size_t i = 0, j = m, k = 0;
-    while (i < m && j < n) {
-        int later = goes_before(o, x[j], tmp[i]);
-        x[k++] = later ? x[j] : tmp[i];
-        j += (size_t)later;
-        i += (size_t)!later;
-    }
-    memcpy(x + k, tmp + i, (m - i) * sizeof *x);
+    if (goes_before(o, x[m], x[m - 1])) merge(o, x, tmp, m, n);
 }
 
 /* By rank, equal ones as they were: a pass for each byte in which any two differ. 0, nothing done, when
@@ -634,32 +638,56 @@ static int byte_sort(Ranked *x, Ranked *tmp, size_t n, size_t back) {
 
 static void sort_texts(const Order *o, Ranked *x, Ranked *tmp, size_t n, int again);
 
+/* What is in the opposite order, with no two the same. */
+static void turn_around(Ranked *x, size_t n) {
+    for (size_t a = 0, b = n - 1; a < b; a++, b--) {
+        Ranked k = x[a];
+        x[a] = x[b];
+        x[b] = k;
+    }
+}
+
 /* By rank, then those of one rank by their keys, `again` as below. `tmp` has room for n. */
 static void sort_ranked(const Order *o, Ranked *x, Ranked *tmp, size_t n, int again) {
     size_t back = 0;
     for (size_t i = 1; i < n; i++) back += x[i].rank < x[i - 1].rank;
-    if (back && back == n - 1) { /* in the opposite order, with no two the same */
-        for (size_t a = 0, b = n - 1; a < b; a++, b--) {
-            Ranked k = x[a];
-            x[a] = x[b];
-            x[b] = k;
-        }
+    if (back && back == n - 1) {
+        turn_around(x, n);
     } else if (back && !byte_sort(x, tmp, n, back)) {
         merge_sort(&(Order){.exact = 1}, x, tmp, n);
     }
     for (size_t from = 0, to; !o->exact && from < n; from = to) {
         for (to = from + 1; to < n && x[to].rank == x[from].rank;) to++;
-        if (to - from > 16 && again) sort_texts(o, x + from, tmp, to - from, again - 1);
-        else merge_sort(o, x + from, tmp, to - from);
+        if (to - from <= 16 || !again) merge_sort(o, x + from, tmp, to - from);
+        else sort_texts(o, x + from, tmp, to - from, again - 1);
     }
 }
 
 /* Strings, all of one rank so far: by the eight bytes after what all of them begin with. Many that are the same there too go by
- * the next ones, up to `again` times. */
+ * the next ones, up to `again` times. A few are only merged. Where they only go up or only go down for the first half or more
+ * (a list that was sorted and got some more), what comes after that is sorted by itself, then both are merged. */
 static void sort_texts(const Order *o, Ranked *x, Ranked *tmp, size_t n, int again) {
+    if (n < 12) {
+        merge_sort(o, x, tmp, n);
+        return;
+    }
     size_t i = 1;
-    while (i < n && !goes_before(o, x[i], x[i - 1])) i++;
-    if (i >= n) return; /* in order already */
+    int down = goes_before(o, x[1], x[0]);
+    while (i < n && goes_before(o, x[i], x[i - 1]) == down) i++;
+    if (i >= n / 2) {
+        if (down) turn_around(x, i);
+        if (i == n) return;
+        sort_texts(o, x + i, tmp, n - i, again);
+        for (size_t k = i; k < n; k++) x[k].rank = x[0].rank;
+        size_t from = 0;
+        for (size_t to = i; from < to;) { /* (What of the first ones stays where it is.) */
+            size_t mid = (from + to) / 2;
+            if (goes_before(o, x[i], x[mid])) to = mid;
+            else from = mid + 1;
+        }
+        merge(o, x + from, tmp, i - from, n - from);
+        return;
+    }
 #define TEXT(i) ((const Str *)o->keys[x[i].at].o)
     const Str *first = TEXT(0);
     size_t same = first->len;
@@ -667,7 +695,10 @@ static void sort_texts(const Order *o, Ranked *x, Ranked *tmp, size_t n, int aga
         const Str *s = TEXT(i);
         if (s->len >= same && v2_same(s->p, first->p, same)) continue;
         size_t most = s->len < same ? s->len : same;
-        for (same = 0; same < most && s->p[same] == first->p[same];) same++;
+        same = 0;
+        for (size_t by = 1024; by > 1; by /= 32)
+            while (same + by <= most && v2_same(s->p + same, first->p + same, by)) same += by;
+        while (same < most && s->p[same] == first->p[same]) same++;
     }
     for (i = 0; i < n; i++) {
         const Str *s = TEXT(i);

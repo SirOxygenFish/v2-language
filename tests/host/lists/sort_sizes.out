@@ -18,9 +18,31 @@ backwards: sorted
 backwards, two the same: sorted
 backwards texts: sorted
 backwards but the last: sorted
+backwards texts, two the same: sorted
+texts, each a start of the one before: sorted
+texts that differ at 32 and at 64: sorted
+texts that differ at 1024 and at 2048: sorted
+texts in order but for a few: sorted
+texts in order at first: sorted
+texts in order in the middle: sorted
+texts in order, then backwards: sorted
 a few runs: sorted
 a few runs of texts: sorted
+texts in order and more at the end: sorted
+texts backwards and more at the end: sorted
+texts in order but for each 32nd: sorted
+many sorted parts of texts: sorted
+texts of a few kinds: sorted
 one out of place: sorted
+texts that are the same for 31: sorted
+texts that are the same for 32: sorted
+texts that are the same for 33: sorted
+texts that are the same for 64: sorted
+texts that are the same for 1023: sorted
+texts that are the same for 1024: sorted
+texts that are the same for 1025: sorted
+texts that are the same for 1056: sorted
+texts that are the same for 1057: sorted
 TypeError: cannot sort a list containing null (only numbers or strings)
 TypeError: cannot sort a list mixing int and str
 TypeError: cannot sort a list mixing str and int

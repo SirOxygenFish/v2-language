@@ -14,9 +14,10 @@ use crate::syntax::ast::{EngineImport, FuncDecl, UnitId};
 /// A V2 value. Cloning is O(1): lists and dicts are shared, everything else is immutable (5.1).
 /// Its tag is a word: a value is copied word by word right after it is made, and a word read back
 /// from a tag written as one byte waits until the byte is in memory.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 #[repr(u64)]
 pub enum Value {
+    #[default]
     Null,
     Bool(bool),
     Int(i64),

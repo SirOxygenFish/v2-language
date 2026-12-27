@@ -1,6 +1,7 @@
 //! Methods of str, bytes, list and dict (INTERNALS 5.11).
 
 use std::fmt::Write as _;
+use std::mem::take;
 use std::rc::Rc;
 
 use super::builtins::{bool_arg, str_arg};
@@ -274,10 +275,6 @@ pub fn table(v: &Value) -> Option<&'static [MethodDef]> {
     }
 }
 
-fn take(v: &mut Value) -> Value {
-    std::mem::replace(v, Value::Null)
-}
-
 fn the_str(v: &Value) -> &Str {
     match v {
         Value::Str(s) => s,
@@ -450,22 +447,97 @@ fn by_rank(ranked: &mut [(u64, usize)]) {
     }
 }
 
-/// The places in `ranked` in the order of their `keys`, all strings, equal ones as they were: by the eight bytes
-/// after what all of them begin with. Many that are the same there too go by the next ones, up to `again` times.
+/// Whether `n` texts are short and of a few kinds, as 32 from all over the list tell (at places in step with nothing): merging
+/// them is less work than ranks.
+fn of_few_kinds<'a>(n: usize, text: impl Fn(usize) -> &'a [u8]) -> bool {
+    let mut kinds: Vec<&[u8]> = Vec::new();
+    n >= 64 && (1..=32).all(|i| {
+        let t = text(((i * 2654435769 % (1 << 32) * n as u64) >> 32) as usize);
+        if !kinds.contains(&t) {
+            kinds.push(t);
+        }
+        t.len() < 64 && kinds.len() <= 8
+    })
+}
+
+/// Sorts a few texts, and those that only go up or only go down for the first half or more (a list that was sorted and got
+/// some more): `rest` sorts what comes after that by itself, then both are merged. False: nothing is done.
+fn nearly_in_order<T: Default>(x: &mut [T], order: impl Fn(&T, &T) -> std::cmp::Ordering, rest: impl FnOnce(&mut [T])) -> bool {
+    if x.len() < 12 {
+        x.sort_by(order);
+        return true;
+    }
+    let down = order(&x[0], &x[1]).is_gt();
+    let n = 1 + x.windows(2).take_while(|w| order(&w[0], &w[1]).is_gt() == down).count();
+    if n < x.len() / 2 {
+        return false;
+    }
+    if down {
+        x[..n].reverse();
+    }
+    if n < x.len() {
+        rest(&mut x[n..]);
+        // (What of the first ones stays where it is is found by halves.)
+        let mut to = x[..n].partition_point(|y| order(y, &x[n]).is_le());
+        let mut first: Vec<T> = x[to..n].iter_mut().map(take).collect();
+        let mut first = &mut first[..];
+        for next in n..x.len() {
+            let before = first.iter().take_while(|y| order(y, &x[next]).is_le()).count();
+            let (these, others) = first.split_at_mut(before);
+            x[to..to + before].swap_with_slice(these);
+            x.swap(to + before, next);
+            (to, first) = (to + before + 1, others);
+        }
+        x[to..].swap_with_slice(first);
+    }
+    true
+}
+
+/// `x`, all strings, in order, equal ones as they were: without a table of their places where they need no ranks.
+fn sort_texts(x: &mut [Value], reverse: bool) {
+    let order = |x: &Value, y: &Value| match (x, y) {
+        (Value::Str(x), Value::Str(y)) => if reverse { y.cmp(x) } else { x.cmp(y) },
+        _ => unreachable!("only strings"),
+    };
+    if nearly_in_order(x, order, |rest| sort_texts(rest, reverse)) {
+    } else if of_few_kinds(x.len(), |i| the_str(&x[i]).as_bytes()) {
+        x.sort_by(order);
+    } else {
+        let mut places: Vec<_> = (0..x.len()).map(|i| (0, i)).collect();
+        texts_by_rank(x, &mut places, reverse, 2);
+        let mut sorted: Vec<_> = places.into_iter().map(|(_, i)| take(&mut x[i])).collect();
+        x.swap_with_slice(&mut sorted);
+    }
+}
+
+/// The places in `ranked` in the order of their `keys`, all strings, equal ones as they were.
 fn texts_in_order(keys: &[Value], ranked: &mut [(u64, usize)], reverse: bool, again: usize) {
+    let order = |x: &(u64, usize), y: &(u64, usize)| if reverse { the_str(&keys[y.1]).cmp(the_str(&keys[x.1])) } else { the_str(&keys[x.1]).cmp(the_str(&keys[y.1])) };
+    if nearly_in_order(ranked, order, |rest| texts_in_order(keys, rest, reverse, again)) {
+    } else if of_few_kinds(ranked.len(), |i| the_str(&keys[ranked[i].1]).as_bytes()) {
+        ranked.sort_by(order);
+    } else {
+        texts_by_rank(keys, ranked, reverse, again);
+    }
+}
+
+/// `texts_in_order` by the eight bytes after what all of them begin with. Many that are the same there too go by the next
+/// ones, up to `again` times.
+fn texts_by_rank(keys: &[Value], ranked: &mut [(u64, usize)], reverse: bool, again: usize) {
     let text = |x: &(u64, usize)| match &keys[x.1] {
         Value::Str(s) => s.as_bytes(),
         _ => unreachable!("only strings"),
     };
     let order = |x: &(u64, usize), y: &(u64, usize)| if reverse { text(y).cmp(text(x)) } else { text(x).cmp(text(y)) };
-    if ranked.is_sorted_by(|x, y| order(x, y).is_le()) {
-        return;
-    }
     let first = text(&ranked[0]);
     let mut same = first.len();
     for t in ranked.iter().map(text) {
         if !t.starts_with(&first[..same]) {
-            same = first.iter().zip(t).take_while(|(a, b)| a == b).count();
+            same = 0;
+            for by in [1024, 32] {
+                same += first[same..].chunks_exact(by).zip(t[same..].chunks_exact(by)).take_while(|(a, b)| a == b).count() * by;
+            }
+            same += first[same..].iter().zip(&t[same..]).take_while(|(a, b)| a == b).count();
         }
     }
     let turn = if reverse { u64::MAX } else { 0 };
@@ -478,10 +550,10 @@ fn texts_in_order(keys: &[Value], ranked: &mut [(u64, usize)], reverse: bool, ag
     }
     by_rank(ranked);
     for alike in ranked.chunk_by_mut(|x, y| x.0 == y.0) {
-        if alike.len() > 16 && again > 0 {
-            texts_in_order(keys, alike, reverse, again - 1);
-        } else {
+        if alike.len() <= 16 || again == 0 {
             alike.sort_by(order);
+        } else {
+            texts_in_order(keys, alike, reverse, again - 1);
         }
     }
 }
@@ -566,6 +638,10 @@ fn list_sort(it: &mut Interp, r: &Value, a: &mut [Value], at: Span) -> Exec<Valu
             items.iter_mut().zip(ints).for_each(|(v, n)| *v = Value::Int(n));
             return Ok(Value::Null);
         }
+        if items.iter().all(|v| matches!(v, Value::Str(_))) {
+            sort_texts(&mut items, reverse);
+            return Ok(Value::Null);
+        }
         let places = in_order(&items, reverse)?;
         *items = places.into_iter().map(|(_, i)| take(&mut items[i])).collect();
         return Ok(Value::Null);
@@ -587,6 +663,41 @@ fn list_sort(it: &mut Interp, r: &Value, a: &mut [Value], at: Span) -> Exec<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_list_of_texts_is_like_tells_how_it_is_sorted() {
+        // How many `rest` got, when they were nearly in order.
+        let nearly = |f: fn(usize) -> usize| {
+            let mut x: Vec<_> = (0..1000).map(f).collect();
+            let (mut right, mut n) = (x.clone(), 0);
+            right.sort();
+            let done = nearly_in_order(&mut x, usize::cmp, |rest| {
+                n = rest.len();
+                rest.sort();
+            });
+            assert!(!done || x == right);
+            done.then_some(n)
+        };
+        assert_eq!(nearly(|i| i / 3), Some(0), "in order");
+        assert_eq!(nearly(|i| 1000 - i), Some(0), "in the opposite one");
+        assert_eq!(nearly(|i| if i < 999 { i } else { 5 }), Some(1), "one more");
+        assert_eq!(nearly(|i| if i < 500 { i } else { i * 7919 % 1009 }), Some(500), "as many again");
+        assert_eq!(nearly(|i| if i < 700 { 2000 - i } else { i * 3 }), Some(300), "down, then others");
+        assert_eq!(nearly(|i| i % 500), Some(500), "two sorted parts");
+        assert_eq!(nearly(|i| if i < 498 { i } else { i * 7919 % 1009 }), None, "less than half in order");
+        assert_eq!(nearly(|i| i % 50), None, "many sorted parts");
+
+        let few = |f: fn(usize) -> String| {
+            let x: Vec<_> = (0..1000).map(f).collect();
+            of_few_kinds(x.len(), |i| x[i].as_bytes())
+        };
+        assert!(few(|i| (i / 125).to_string()), "eight kinds");
+        assert!(!few(|i| (i / 111).to_string()), "nine");
+        assert!(!few(|i| (i * 7919 % 1009 % 40).to_string()), "forty");
+        assert!(!few(|i| (i % 125 * 7919 % 1009).to_string()), "the same rows eight times");
+        assert!(!few(|i| if i * 7919 % 1009 % 2 == 0 { "".into() } else { i.to_string() }), "half of them empty");
+        assert!(!few(|i| (i % 2).to_string().repeat(64)), "long ones");
+    }
 
     #[test]
     fn a_dict_knows_each_of_its_methods_names() {
