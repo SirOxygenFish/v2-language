@@ -827,3 +827,14 @@ if env("V2_TEST_BUILD") == null {
     }
     print(pages() - was < 200 ? "let go" : "kept")
 }
+
+// -- a const, a loop's name and an error's: each has its value from where it is made
+func through(rows) {
+    const sums = {n: 0, all: [1, 2]}
+    for row in rows {
+        sums.n += row.n
+        sums.all[0] = row.n
+    }
+    try { throw error("E", "m", {k: sums.n}) } catch e { return [e.data.k, sums.all] }
+}
+print(through([{n: 1}, {n: 2}]))

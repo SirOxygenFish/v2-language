@@ -177,3 +177,17 @@ unknown.xs = shared
 print(shared[2], unknown.xs.pop(), shared[-1], tried(() => shared[2]))
 unknown.xs.push(7)
 print(shared[-1], shared[2], len(shared))
+
+// -- how many items that aren't numbers are in the list's own block, and more; then the same for numbers
+let texts = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o"]
+let words = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"]
+for xs in [texts, words] { xs[14] += "!"; xs[any == "b" ? 1 : 0] = "z" }
+texts.sort(reverse: true)
+words.sort()
+print(texts[0], texts[14], texts[-1], words[15], words[-16], words)
+let thirty = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+let longer = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+for xs in [thirty, longer] { xs[29] += 100; xs[any == "b" ? 1 : 0] = 50 }
+thirty.sort(reverse: true)
+longer.sort()
+print(thirty[0], thirty[29], thirty[-2], longer[30], longer[-31], longer[28])
