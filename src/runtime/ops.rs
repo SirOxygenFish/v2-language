@@ -124,7 +124,7 @@ pub fn order(a: &Value, b: &Value, op: &str) -> Exec<Option<Ordering>> {
     })
 }
 
-/// The total order `sort()` uses: numbers exactly with NaN last, or strings (5.11).
+/// The total order `sort()` uses for numbers: exact, NaN last (5.11).
 pub fn sort_key_cmp(a: &Value, b: &Value) -> Ordering {
     let nan = |v: &Value| matches!(v, Value::Float(x) if x.is_nan());
     match (nan(a), nan(b)) {

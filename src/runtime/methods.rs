@@ -1,6 +1,5 @@
 //! Methods of str, bytes, list and dict (INTERNALS 5.11).
 
-use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -410,34 +409,86 @@ fn str_index_of(it: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Va
 /// `ranked` by rank, equal ones as they were: a pass for each byte in which any two differ. False, nothing
 /// done, when there are too few for passes over 256 counts, or so few places (`back`) where one goes before
 /// the one ahead of it that merging what lies between them is less work.
-fn byte_sort(ranked: &mut Vec<(u64, usize)>, back: usize) -> bool {
+fn byte_sort(ranked: &mut [(u64, usize)], back: usize) -> bool {
     let differ = ranked.iter().fold(0, |d, x| d | (x.0 ^ ranked[0].0));
     let passes = (0..64).step_by(8).filter(|s| differ >> s & 255 != 0);
     let n = passes.clone().count();
     if ranked.len() < 32 * n || back < 1 << n >> 2 {
         return false;
     }
-    let mut to = vec![(0, 0); ranked.len()];
+    let mut other = vec![(0, 0); ranked.len()];
+    let (mut from, mut to) = (&mut *ranked, &mut other[..]);
     for shift in passes {
         let byte = |x: &(u64, usize)| (x.0 >> shift) as usize & 255;
         let mut at = [0; 256];
-        ranked.iter().for_each(|x| at[byte(x)] += 1);
+        from.iter().for_each(|x| at[byte(x)] += 1);
         let mut before = 0;
         for n in &mut at {
             before += std::mem::replace(n, before);
         }
-        for x in ranked.iter() {
+        for x in from.iter() {
             to[at[byte(x)]] = *x;
             at[byte(x)] += 1;
         }
-        std::mem::swap(ranked, &mut to);
+        std::mem::swap(&mut from, &mut to);
+    }
+    if n % 2 == 1 {
+        ranked.copy_from_slice(&other);
     }
     true
 }
 
+/// `ranked` by rank, equal ones as they were.
+fn by_rank(ranked: &mut [(u64, usize)]) {
+    // None: in order already. All: in the opposite one, with no two the same.
+    let back = ranked.windows(2).filter(|w| w[1].0 < w[0].0).count();
+    if back == 0 {
+    } else if back == ranked.len() - 1 {
+        ranked.reverse();
+    } else if !byte_sort(ranked, back) {
+        ranked.sort_by_key(|x| x.0);
+    }
+}
+
+/// The places in `ranked` in the order of their `keys`, all strings, equal ones as they were: by the eight bytes
+/// after what all of them begin with. Many that are the same there too go by the next ones, up to `again` times.
+fn texts_in_order(keys: &[Value], ranked: &mut [(u64, usize)], reverse: bool, again: usize) {
+    let text = |x: &(u64, usize)| match &keys[x.1] {
+        Value::Str(s) => s.as_bytes(),
+        _ => unreachable!("only strings"),
+    };
+    let order = |x: &(u64, usize), y: &(u64, usize)| if reverse { text(y).cmp(text(x)) } else { text(x).cmp(text(y)) };
+    if ranked.is_sorted_by(|x, y| order(x, y).is_le()) {
+        return;
+    }
+    let first = text(&ranked[0]);
+    let mut same = first.len();
+    for t in ranked.iter().map(text) {
+        if !t.starts_with(&first[..same]) {
+            same = first.iter().zip(t).take_while(|(a, b)| a == b).count();
+        }
+    }
+    let turn = if reverse { u64::MAX } else { 0 };
+    for x in ranked.iter_mut() {
+        let rest = &text(x)[same..];
+        let mut next = [0; 8];
+        let n = rest.len().min(8);
+        next[..n].copy_from_slice(&rest[..n]);
+        x.0 = u64::from_be_bytes(next) ^ turn;
+    }
+    by_rank(ranked);
+    for alike in ranked.chunk_by_mut(|x, y| x.0 == y.0) {
+        if alike.len() > 16 && again > 0 {
+            texts_in_order(keys, alike, reverse, again - 1);
+        } else {
+            alike.sort_by(order);
+        }
+    }
+}
+
 /// The places of `keys`, all numbers or all strings (else a TypeError), in their order, equal ones as they
-/// were, each after the number it is compared by first, in the same order: an int's or a float's own, a
-/// string's first eight bytes. Where two are the same and the keys may still differ, the keys decide.
+/// were, each after the number it was compared by first, in the same order. Where two ints or floats have
+/// the same one and may still differ, the keys decide.
 fn in_order(keys: &[Value], reverse: bool) -> Exec<Vec<(u64, usize)>> {
     // Ints, floats, strings, others.
     let mut kinds = [0; 4];
@@ -451,6 +502,11 @@ fn in_order(keys: &[Value], reverse: bool) -> Exec<Vec<(u64, usize)>> {
     if kinds[3] > 0 || (kinds[2] > 0 && kinds[2] < keys.len()) {
         return Err(cannot_sort(keys));
     }
+    if kinds[2] > 0 {
+        let mut places: Vec<_> = (0..keys.len()).map(|i| (0, i)).collect();
+        texts_in_order(keys, &mut places, reverse, 2);
+        return Ok(places);
+    }
     let float = |x: f64| {
         // NaN last; -0.0 is 0.0.
         let b = (x + 0.0).to_bits();
@@ -463,31 +519,16 @@ fn in_order(keys: &[Value], reverse: bool) -> Exec<Vec<(u64, usize)>> {
             Value::Int(n) if ints => *n as u64 ^ 1 << 63,
             Value::Int(n) => float(*n as f64),
             Value::Float(x) => float(*x),
-            Value::Str(s) => {
-                let mut first = [0; 8];
-                let n = s.len().min(8);
-                first[..n].copy_from_slice(&s.as_bytes()[..n]);
-                u64::from_be_bytes(first)
-            }
-            _ => unreachable!("numbers or strings"),
+            _ => unreachable!("only numbers"),
         };
         (if reverse { !rank } else { rank }, i)
     }).collect();
-    let order = |&(x, i): &(u64, usize), &(y, j): &(u64, usize)| {
-        x.cmp(&y).then_with(|| match exact {
-            true => Ordering::Equal,
-            false if reverse => sort_key_cmp(&keys[j], &keys[i]),
-            false => sort_key_cmp(&keys[i], &keys[j]),
-        })
-    };
-    // None: in order already. All: in the opposite one, with no two the same.
-    let back = ranked.windows(2).filter(|w| order(&w[1], &w[0]).is_lt()).count();
-    if back == 0 {
-    } else if back == ranked.len() - 1 {
-        ranked.reverse();
-    } else if !byte_sort(&mut ranked, back) {
-        ranked.sort_by(order);
-    } else if !exact {
+    by_rank(&mut ranked);
+    if !exact {
+        let order = |x: &(u64, usize), y: &(u64, usize)| {
+            let (a, b) = if reverse { (y, x) } else { (x, y) };
+            sort_key_cmp(&keys[a.1], &keys[b.1])
+        };
         ranked.chunk_by_mut(|x, y| x.0 == y.0).for_each(|same| same.sort_by(order));
     }
     Ok(ranked)

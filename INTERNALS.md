@@ -210,7 +210,7 @@ DOCS 3.11 is the behavior. Builtins live in the builtins frame, so user names sh
 - `float(s)` and float literals read through `lexer::parse_float`: Rust's parser stops reading an exponent at 655,360, so a number whose exponent is that big is folded first (`lexer::folded`), and reads as v2rt's `strtod` reads it.
 - **`Out`** (its own 64 KiB buffer, written to fd 1 and not through std's stdout, which keeps an unfinished line) is stdout's only writer. It flushes every write to a terminal; else at 64 KiB, after 100 ms (`flusher`, under the same lock), and before native calls, worker frames, spawns, `sleep`, `input` and stderr writes. A closed pipe stops the run (6.5).
 ### 5.11 Methods
-Messages name the type (`list.get()`). `sort`'s comparator is total and runs no user code. **Borrow rule:** no `RefCell` borrow of a list, dict or frame is held across user code or a session round trip; `map`, `filter`, `join` (unless all are strings), keyed `sort` and `str()` clone elements out first.
+Messages name the type (`list.get()`). `sort`'s comparator is total and runs no user code. It sorts numbers that go in the keys' order (`by_rank`; v2rt's `sort_ranked`), by their bytes when there are many, then compares the keys of those that are the same: a string's is the eight bytes after what all the strings begin with, and more than 16 with the same ones are sorted so once more among themselves, twice at most (`texts_in_order`, `sort_texts`). **Borrow rule:** no `RefCell` borrow of a list, dict or frame is held across user code or a session round trip; `map`, `filter`, `join` (unless all are strings), keyed `sort` and `str()` clone elements out first.
 
 ---
 

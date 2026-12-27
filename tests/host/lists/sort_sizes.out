@@ -7,6 +7,11 @@ ints next to floats: sorted
 texts: sorted
 texts with one start: sorted
 texts with NULs: sorted
+a long start and NULs: sorted
+one start of another: sorted
+a few long texts: sorted
+alike for eight bytes at a time: sorted
+paths: sorted
 all the same: sorted
 in order: sorted
 backwards: sorted

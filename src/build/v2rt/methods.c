@@ -549,7 +549,7 @@ int v2m_list_copy(V *self, V *a, int site, V *out) {
 
 /* sort: 5.2's order over numbers (NaN last) or strings, stable. An item to sort: its place, and its
  * key as a number in the same order. Where two numbers are the same the keys may still differ
- * (`exact` 0): a string's is its first eight bytes, an int's next to floats the float nearest to it. */
+ * (`exact` 0): a string's is eight of its bytes, an int's next to floats the float nearest to it. */
 typedef struct Ranked {
     uint64_t rank;
     size_t at;
@@ -566,12 +566,6 @@ static uint64_t float_rank(double x) {
     x += 0.0; /* -0.0 is 0.0 */
     memcpy(&b, &x, 8);
     return b >> 63 ? ~b : b | 1ull << 63;
-}
-
-static uint64_t text_rank(Str *s) {
-    uint64_t first = 0;
-    memcpy(&first, s->p, s->len < 8 ? s->len : 8);
-    return __builtin_bswap64(first);
 }
 
 static inline int goes_before(const Order *o, Ranked a, Ranked b) {
@@ -635,27 +629,52 @@ static int byte_sort(Ranked *x, Ranked *tmp, size_t n, size_t back) {
     return 1;
 }
 
-/* `tmp` has room for n. */
-static void sort_ranked(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
+static void sort_texts(const Order *o, Ranked *x, Ranked *tmp, size_t n, int again);
+
+/* By rank, then those of one rank by their keys, `again` as below. `tmp` has room for n. */
+static void sort_ranked(const Order *o, Ranked *x, Ranked *tmp, size_t n, int again) {
     size_t back = 0;
-    for (size_t i = 1; i < n; i++) back += (size_t)goes_before(o, x[i], x[i - 1]);
-    if (!back) return; /* in order already */
-    if (back == n - 1) { /* in the opposite one, with no two the same */
+    for (size_t i = 1; i < n; i++) back += x[i].rank < x[i - 1].rank;
+    if (back && back == n - 1) { /* in the opposite order, with no two the same */
         for (size_t a = 0, b = n - 1; a < b; a++, b--) {
             Ranked k = x[a];
             x[a] = x[b];
             x[b] = k;
         }
-        return;
-    }
-    if (!byte_sort(x, tmp, n, back)) {
-        merge_sort(o, x, tmp, n);
-        return;
+    } else if (back && !byte_sort(x, tmp, n, back)) {
+        merge_sort(&(Order){.exact = 1}, x, tmp, n);
     }
     for (size_t from = 0, to; !o->exact && from < n; from = to) {
         for (to = from + 1; to < n && x[to].rank == x[from].rank;) to++;
-        merge_sort(o, x + from, tmp, to - from);
+        if (to - from > 16 && again) sort_texts(o, x + from, tmp, to - from, again - 1);
+        else merge_sort(o, x + from, tmp, to - from);
     }
+}
+
+/* Strings, all of one rank so far: by the eight bytes after what all of them begin with. Many that are the same there too go by
+ * the next ones, up to `again` times. */
+static void sort_texts(const Order *o, Ranked *x, Ranked *tmp, size_t n, int again) {
+    size_t i = 1;
+    while (i < n && !goes_before(o, x[i], x[i - 1])) i++;
+    if (i >= n) return; /* in order already */
+#define TEXT(i) ((const Str *)o->keys[x[i].at].o)
+    const Str *first = TEXT(0);
+    size_t same = first->len;
+    for (i = 1; i < n; i++) {
+        const Str *s = TEXT(i);
+        if (s->len >= same && v2_same(s->p, first->p, same)) continue;
+        size_t most = s->len < same ? s->len : same;
+        for (same = 0; same < most && s->p[same] == first->p[same];) same++;
+    }
+    for (i = 0; i < n; i++) {
+        const Str *s = TEXT(i);
+        uint64_t next = 0;
+        memcpy(&next, s->p + same, s->len - same < 8 ? s->len - same : 8);
+        next = __builtin_bswap64(next);
+        x[i].rank = o->reverse ? ~next : next;
+    }
+#undef TEXT
+    sort_ranked(o, x, tmp, n, again);
 }
 
 /* The error for keys that aren't all numbers or all strings. */
@@ -670,11 +689,11 @@ static int cannot_sort(List *keys) {
     return v2_fail("TypeError", "cannot sort a list mixing %s and %s", v2_type_name(first), v2_type_name(other));
 }
 
-/* The rank of each key; `ints`: they are all ints. */
+/* The rank of each key, a number (of a string: 0); `ints`: they are all ints. */
 static inline __attribute__((always_inline)) int rank(int form, const List *keys, int ints, int reverse, Ranked *x) {
     for (size_t i = 0; i < keys->len; i++) {
         V k = v2_it_as(form, keys, i);
-        uint64_t r = ints ? (uint64_t)k.i ^ 1ull << 63 : k.t == T_STR ? text_rank((Str *)k.o) : float_rank(k.t == T_INT ? (double)k.i : k.f);
+        uint64_t r = ints ? (uint64_t)k.i ^ 1ull << 63 : k.t == T_STR ? 0 : float_rank(k.t == T_INT ? (double)k.i : k.f);
         x[i] = (Ranked){reverse ? ~r : r, i};
     }
     return 0;
@@ -719,7 +738,9 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
     if (!r) {
         Ranked *ix = v2_alloc((n + 1) * sizeof *ix), *tmp = v2_alloc((n + 1) * sizeof *tmp);
         V2_BY_FORM(keys, rank, keys, ints == n, reverse, ix);
-        sort_ranked(&(Order){keys->items, ints == n || floats == n, reverse}, ix, tmp, n);
+        const Order o = {keys->items, ints == n || floats == n, reverse};
+        if (texts) sort_texts(&o, ix, tmp, n, 2);
+        else sort_ranked(&o, ix, tmp, n, 0);
         if (l->h.form) {
             char *to = (char *)tmp;
             if (l->h.form == T_BOOL) pick(to, V2_NUMS(items), ix, n, sizeof(_Bool));
