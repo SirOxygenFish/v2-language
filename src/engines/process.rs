@@ -1738,10 +1738,16 @@ pub(crate) mod tests {
     fn a_reaped_child_is_never_signalled() {
         let _serial = crate::engines::process::tests::serial();
         // A session reaps a dead worker while its request still holds the timer (8.5, 8.6).
-        let child = start("exit:0", Pipe::Null);
-        child.wait_exit();
-        let timer = push_timer(Some(Duration::from_millis(200)), child.kill_handle());
-        child.reap();
+        let timer = loop {
+            let child = start("exit:0", Pipe::Null);
+            child.wait_exit();
+            let begin = Instant::now();
+            let timer = push_timer(Some(Duration::from_millis(200)), child.kill_handle());
+            child.reap();
+            if begin.elapsed() < Duration::from_millis(200) {
+                break timer; // (A busy machine may stop this thread for longer: then the timer came first.)
+            }
+        };
         std::thread::sleep(Duration::from_millis(600));
         assert!(!timer.fired(), "the watchdog killed a reaped child");
         let w = lock();
