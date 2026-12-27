@@ -466,12 +466,16 @@ fn of_few_kinds<'a>(n: usize, text: impl Fn(usize) -> &'a [u8]) -> bool {
     })
 }
 
-/// Whether `x` only goes up, or only down, but for two places at most.
+/// Whether `x` is a few parts that go up, or down, and merge in no more steps than three as long as each other. (Names as they are
+/// counted, "item 1" to "item 30000", are five, of which two hold nearly all.)
 fn of_few_parts<T>(x: &[T], order: impl Fn(&T, &T) -> Ordering) -> bool {
-    let mut steps = [0, 0];
-    x.windows(2).all(|w| {
-        steps[order(&w[0], &w[1]).is_gt() as usize] += 1;
-        steps[0].min(steps[1]) <= 2
+    [false, true].into_iter().any(|down| {
+        let mut parts = x.chunk_by(|x, y| order(x, y).is_gt() == down).enumerate();
+        parts.try_fold(0.0, |steps, (i, part)| {
+            let of = x.len() as f64 / part.len() as f64;
+            let steps = steps + of.log2() / of;
+            (i < 8 && steps < 1.6).then_some(steps)
+        }).is_some()
     })
 }
 
@@ -741,6 +745,14 @@ mod tests {
         assert!(!parts(|i| i % 250), "four");
         assert!(parts(|i| if i == 300 || i == 600 { 5 } else { i }), "two changed");
         assert!(parts(|i| 2000 - i % 334), "three parts that go down");
+        assert!(parts(|i| if i < 7 { 2000 - i } else { i }), "seven short ones and a long one");
+        assert!(!parts(|i| if i < 8 { 2000 - i } else { i }), "eight");
+        for i in [1, 4, 25] {
+            let mut names: Vec<_> = (0..i * 1200).map(|i| i.to_string()).collect();
+            assert!(of_few_parts(&names, String::cmp), "names as they are counted");
+            names.reverse();
+            assert!(of_few_parts(&names, String::cmp), "and down");
+        }
         assert!(!parts(mixed), "in no order");
     }
 
