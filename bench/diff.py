@@ -128,7 +128,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=60)
     ap.add_argument("--out", default=os.path.join(ROOT, "target", "diff"))
     o = ap.parse_args()
-    o.a, o.b = os.path.abspath(o.a), os.path.abspath(o.b)
+    o.a, o.b, o.out = os.path.abspath(o.a), os.path.abspath(o.b), os.path.abspath(o.out)
     env_a = dict(e.split("=", 1) for e in o.env_a)
     env_b = dict(e.split("=", 1) for e in o.env_b)
     files = [] if o.only_gen else list(programs(o.paths or [os.path.join(ROOT, "tests")]))
