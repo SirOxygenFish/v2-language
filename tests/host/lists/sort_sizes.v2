@@ -63,6 +63,11 @@ let kinds = {
     "many sorted parts of texts": (x, i) => "a" + str(1000 + i % 50),
     "texts of a few kinds": (x, i) => ["INFO", "INFO", "DEBUG", "INFO", "WARNING"][x % 5],
     "one out of place": (x, i) => i % 100 == 60 ? 7 : i * 4294967296 + i * 65537,
+    "texts in order but for one": (x, i) => "a" + str(i == 70 ? 1000 + x % 600 : 1000 + div(i, 2)),
+    "two sorted parts of texts": (x, i) => "a" + str(i < 100 ? 2000 + 3 * i : 1000 + 5 * i),
+    "two parts of texts that go down": (x, i) => "a" + str(i < 100 ? 5000 - 2 * i : 6000 - div(i, 2)),
+    "texts of a few kinds that begin alike": (x, i) => "https://www.example.com/shop/" + ["products/garden/chairs", "products/garden/tables", "products/kitchen", "customers"][x % 4],
+    "most texts empty": (x, i) => x % 10 > 0 ? "" : str(x),
 }
 for same in [31, 32, 33, 64, 1023, 1024, 1025, 1056, 1057] {
     let start = "=" * same

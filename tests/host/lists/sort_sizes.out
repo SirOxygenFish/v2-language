@@ -34,6 +34,11 @@ texts in order but for each 32nd: sorted
 many sorted parts of texts: sorted
 texts of a few kinds: sorted
 one out of place: sorted
+texts in order but for one: sorted
+two sorted parts of texts: sorted
+two parts of texts that go down: sorted
+texts of a few kinds that begin alike: sorted
+most texts empty: sorted
 texts that are the same for 31: sorted
 texts that are the same for 32: sorted
 texts that are the same for 33: sorted

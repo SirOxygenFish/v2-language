@@ -1,5 +1,6 @@
 //! Methods of str, bytes, list and dict (INTERNALS 5.11).
 
+use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::mem::take;
 use std::rc::Rc;
@@ -451,33 +452,51 @@ fn by_rank(ranked: &mut [(u64, usize)]) {
     }
 }
 
-/// Whether `n` texts are short and of a few kinds, as 32 from all over the list tell (at places in step with nothing): merging
-/// them is less work than ranks.
+/// Whether `n` texts are of twelve kinds at most, none long, as 32 from all over the list tell (at places in step with nothing):
+/// merging them is less work than ranks.
 fn of_few_kinds<'a>(n: usize, text: impl Fn(usize) -> &'a [u8]) -> bool {
-    let mut kinds: Vec<&[u8]> = Vec::new();
-    n >= 64 && (1..=32).all(|i| {
-        let t = text(((i * 2654435769 % (1 << 32) * n as u64) >> 32) as usize);
+    let (mut kinds, mut at) = (Vec::new(), 1u64);
+    (0..32).all(|_| {
+        at = at.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+        let t = text((((at >> 32) * n as u64) >> 32) as usize);
         if !kinds.contains(&t) {
             kinds.push(t);
         }
-        t.len() < 64 && kinds.len() <= 8
+        t.len() < 256 && kinds.len() <= 12
+    })
+}
+
+/// Whether `x` only goes up, or only down, but for two places at most.
+fn of_few_parts<T>(x: &[T], order: impl Fn(&T, &T) -> Ordering) -> bool {
+    let mut steps = [0, 0];
+    x.windows(2).all(|w| {
+        steps[order(&w[0], &w[1]).is_gt() as usize] += 1;
+        steps[0].min(steps[1]) <= 2
     })
 }
 
 /// Sorts a few texts, and those that only go up or only go down for the first half or more (a list that was sorted and got
 /// some more): `rest` sorts what comes after that by itself, then both are merged. False: nothing is done.
-fn nearly_in_order<T: Default>(x: &mut [T], order: impl Fn(&T, &T) -> std::cmp::Ordering, rest: impl FnOnce(&mut [T])) -> bool {
+fn nearly_in_order<T: Default>(x: &mut [T], order: impl Fn(&T, &T) -> Ordering, rest: impl FnOnce(&mut [T])) -> bool {
     if x.len() < 12 {
         x.sort_by(order);
         return true;
     }
-    let down = order(&x[0], &x[1]).is_gt();
-    let n = 1 + x.windows(2).take_while(|w| order(&w[0], &w[1]).is_gt() == down).count();
+    let (mut way, mut same) = (Ordering::Equal, false);
+    let n = 1 + x.windows(2).take_while(|w| {
+        let step = order(&w[0], &w[1]);
+        same |= step.is_eq();
+        way = way.then(step);
+        step == way || step.is_eq()
+    }).count();
     if n < x.len() / 2 {
         return false;
     }
-    if down {
+    if way.is_gt() {
         x[..n].reverse();
+        if same { // (Equal ones as they were.)
+            x[..n].chunk_by_mut(|x, y| order(x, y).is_eq()).for_each(<[T]>::reverse);
+        }
     }
     if n < x.len() {
         rest(&mut x[n..]);
@@ -504,7 +523,7 @@ fn sort_texts(x: &mut [Value], reverse: bool) {
         _ => unreachable!("only strings"),
     };
     if nearly_in_order(x, order, |rest| sort_texts(rest, reverse)) {
-    } else if of_few_kinds(x.len(), |i| the_str(&x[i]).as_bytes()) {
+    } else if x.len() >= 64 && of_few_kinds(x.len(), |i| the_str(&x[i]).as_bytes()) || x.len() >= 256 && of_few_parts(x, order) {
         x.sort_by(order);
     } else {
         let mut places: Vec<_> = (0..x.len()).map(|i| (0, i)).collect();
@@ -518,7 +537,8 @@ fn sort_texts(x: &mut [Value], reverse: bool) {
 fn texts_in_order(keys: &[Value], ranked: &mut [(u64, usize)], reverse: bool, again: usize) {
     let order = |x: &(u64, usize), y: &(u64, usize)| if reverse { the_str(&keys[y.1]).cmp(the_str(&keys[x.1])) } else { the_str(&keys[x.1]).cmp(the_str(&keys[y.1])) };
     if nearly_in_order(ranked, order, |rest| texts_in_order(keys, rest, reverse, again)) {
-    } else if of_few_kinds(ranked.len(), |i| the_str(&keys[ranked[i].1]).as_bytes()) {
+    } else if again < 2 && of_few_kinds(ranked.len(), |i| the_str(&keys[ranked[i].1]).as_bytes()) {
+        // (Not at the first look: eight bytes most often put few kinds in order, for less.)
         ranked.sort_by(order);
     } else {
         texts_by_rank(keys, ranked, reverse, again);
@@ -691,16 +711,37 @@ mod tests {
         assert_eq!(nearly(|i| if i < 498 { i } else { i * 7919 % 1009 }), None, "less than half in order");
         assert_eq!(nearly(|i| i % 50), None, "many sorted parts");
 
-        let few = |f: fn(usize) -> String| {
-            let x: Vec<_> = (0..1000).map(f).collect();
-            of_few_kinds(x.len(), |i| x[i].as_bytes())
+        assert_eq!(nearly(|i| 1000 - i.max(2)), Some(0), "down, the first ones the same");
+        let mut x: Vec<_> = (0..1000).map(|i| ((1100 - i) / 3, i)).collect();
+        assert!(nearly_in_order(&mut x, |x, y| x.0.cmp(&y.0), |_| panic!("all of it goes down")));
+        assert!(x.is_sorted(), "down, each three times: these stay as they were");
+
+        fn mixed(i: usize) -> usize {
+            i * 7919 % 1009
+        }
+        let few = |n: usize, f: fn(usize) -> String| {
+            let x: Vec<_> = (0..n).map(f).collect();
+            of_few_kinds(n, |i| x[i].as_bytes())
         };
-        assert!(few(|i| (i / 125).to_string()), "eight kinds");
-        assert!(!few(|i| (i / 111).to_string()), "nine");
-        assert!(!few(|i| (i * 7919 % 1009 % 40).to_string()), "forty");
-        assert!(!few(|i| (i % 125 * 7919 % 1009).to_string()), "the same rows eight times");
-        assert!(!few(|i| if i * 7919 % 1009 % 2 == 0 { "".into() } else { i.to_string() }), "half of them empty");
-        assert!(!few(|i| (i % 2).to_string().repeat(64)), "long ones");
+        assert!(few(800, |i| (i % 12).to_string()), "twelve kinds");
+        assert!(!few(1000, |i| (i / 50).to_string()), "twenty");
+        assert!(few(1000, |i| if mixed(i) < 800 { "".into() } else { i.to_string() }), "most of them empty");
+        assert!(!few(1000, |i| if mixed(i) < 500 { "".into() } else { i.to_string() }), "half of them");
+        assert!(few(100, |i| (i % 2).to_string().repeat(255)), "long ones");
+        assert!(!few(100, |i| (i % 2).to_string().repeat(256)), "longer ones");
+        for times in [8, 12, 16, 24, 31, 36, 144, 288, 366] {
+            for rows in [25, 38, 40, 60, 100] {
+                let x: Vec<_> = (0..rows).map(|i| mixed(i).to_string()).collect();
+                assert!(!of_few_kinds(times * rows, |i| x[i % rows].as_bytes()), "the same {rows} rows {times} times");
+            }
+        }
+
+        let parts = |f: fn(usize) -> usize| of_few_parts(&(0..1000).map(f).collect::<Vec<_>>(), usize::cmp);
+        assert!(parts(|i| i % 334), "three parts in order");
+        assert!(!parts(|i| i % 250), "four");
+        assert!(parts(|i| if i == 300 || i == 600 { 5 } else { i }), "two changed");
+        assert!(parts(|i| 2000 - i % 334), "three parts that go down");
+        assert!(!parts(mixed), "in no order");
     }
 
     #[test]
