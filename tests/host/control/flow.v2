@@ -52,3 +52,13 @@ let total = 0
 for i in 0..5 { total += i }
 print(total)
 print(score > 50 ? "pass" : "fail", null ?? "default", 0 ?? "zero stays", false || "or", 1 && "and")
+// Two variables: the index and the item, of whatever is gone through.
+for i, b in b"\x80\xffA" { print(i, b) }
+for i, ch in "hé!" { print(i, ch) }
+for i, n in range(10, 0, -3) { print(i, n) }
+func pairs(v) {
+    let got = []
+    for i, x in v { got.push([i, x]) }
+    return got
+}
+print(pairs(b"\x80\xffA"), pairs("hé!"), pairs(range(10, 0, -3)), pairs([[1], null]), pairs({a: 1, b: [2]}))

@@ -781,7 +781,8 @@ int v2m_dict_keys(V *self, V *a, int site, V *out) {
     for (size_t i = 0; i < d->used; i++)
         if (d->e[i].k) {
             d->e[i].k->h.rc++;
-            l->items[l->len++] = v2_str(d->e[i].k);
+            V2_LIT(l->items[l->len], T_STR, d->e[i].k);
+            l->len++;
         }
     v2_put(out, v2_obj(T_LIST, l));
     return 0;

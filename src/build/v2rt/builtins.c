@@ -907,7 +907,7 @@ static inline __attribute__((always_inline)) int range_list(V *args, int n, int 
     uint64_t i = (uint64_t)start; /* (A step past the last may be out of an int's range.) */
     for (size_t k = 0; k < l->len; k++, i += (uint64_t)step) {
         if (form) ((long long *)V2_NUMS(l))[k] = (long long)i;
-        else l->items[k] = v2_int((int64_t)i);
+        else V2_SET(l->items[k], T_INT, i, (int64_t)i);
     }
     v2_put(out, v2_obj(T_LIST, l));
     return 0;
@@ -1078,6 +1078,7 @@ static inline __attribute__((always_inline)) int sum_of(int form, const List *l,
         int64_t n;
         if (x.t == T_INT && total.t == T_INT && !__builtin_add_overflow(total.i, x.i, &n)) total.i = n;
         else if (x.t == T_FLOAT && total.t == T_FLOAT) total.f += x.f;
+        else if (x.t == T_INT && total.t == T_FLOAT) total.f += (double)x.i;
         else if (x.t != T_INT && x.t != T_FLOAT) return v2_fail("TypeError", "sum() needs a list of numbers, got %s at [%zu]", v2_type_name(x), i);
         else {
             V p = total, q = x; /* (The two themselves stay in registers.) */

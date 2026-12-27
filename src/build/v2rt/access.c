@@ -569,7 +569,8 @@ int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const ch
         for (size_t i = 0; i < d->used; i++) {
             if (!d->e[i].k) continue;
             d->e[i].k->h.rc++;
-            snap->items[snap->len++] = v2_str(d->e[i].k);
+            V2_LIT(snap->items[snap->len], T_STR, d->e[i].k);
+            snap->len++;
             v2_inc(d->e[i].v);
             snap->items[snap->len++] = d->e[i].v;
         }
@@ -639,22 +640,22 @@ int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b) {
     case IT_LINES: {
         Str *s = (Str *)x->o;
         if (it->i >= s->len) return 0;
-        if (two) *a = v2_int((int64_t)it->n);
+        if (two) V2_SET(*a, T_INT, i, (int64_t)it->n);
         v2_put(b, v2_str(it->kind == IT_STR ? v2_next_char(s, it) : v2_next_line(s, it)));
         return 1;
     }
     case IT_RANGE: {
         if (it->i >= it->n) return 0;
         /* start + i * step, which stays in range for every item (no step past the last) */
-        *b = v2_int((int64_t)((__int128)it->a + (__int128)it->i * it->step));
-        if (two) *a = v2_int((int64_t)it->i);
+        V2_SET(*b, T_INT, i, (int64_t)((__int128)it->a + (__int128)it->i * it->step));
+        if (two) V2_SET(*a, T_INT, i, (int64_t)it->i);
         it->i++;
         return 1;
     }
     case IT_BYTES: {
         if (it->i >= it->n) return 0;
-        *b = v2_int(((Bytes *)x->o)->p[it->i]);
-        if (two) *a = v2_int((int64_t)it->i);
+        V2_SET(*b, T_INT, i, ((Bytes *)x->o)->p[it->i]);
+        if (two) V2_SET(*a, T_INT, i, (int64_t)it->i);
         it->i++;
         return 1;
     }
