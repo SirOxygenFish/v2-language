@@ -322,13 +322,6 @@ impl From<String> for Str {
         if s.len() < LONG {
             return Str(Repr::Fixed(s.into()));
         }
-        // (malloc maps a big block by itself, its data 16 bytes into a page, until one of that size is let go of whole.
-        // One cut to its text never is, and each of many would be mapped anew, so an empty one is.)
-        if s.as_ptr() as usize % 4096 == 16 {
-            let mut whole = String::new();
-            let _ = whole.try_reserve_exact(s.capacity());
-            drop(std::hint::black_box(whole));
-        }
         s.shrink_to_fit();
         let chars = s.chars().count();
         Str(Repr::Growing(Rc::new(Grown { text: s, chars })))

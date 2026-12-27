@@ -21,9 +21,26 @@ _Noreturn static void out_of_memory(size_t n) {
     abort();
 }
 
+/* malloc asks the kernel for each big block by itself (its data is 16 bytes into a page) and gives it the free end of its heap
+ * back: a loop's values then cost a page fault for every 4 KB, each round. Once a block that it mapped so is freed whole, those of
+ * up to its size come from the heap, and twice as much stays there. */
+static void at_hand(size_t n) {
+    void *volatile whole = malloc(n);
+    free(whole);
+}
+
+/* p has n bytes. A big block may never be freed whole (a text is cut to its length), or the next one is longer, or there are two:
+ * so where one came mapped, an empty one of four times its size is freed (twice as much may be free in the heap, which would teach
+ * nothing), of up to 32 MB, where malloc stops learning. */
+static void big(const void *p, size_t n) {
+    const size_t most = ((size_t)32 << 20) - 8192;
+    if (n >= 1 << 17 && n < most && (uintptr_t)p % 4096 == 16) at_hand(4 * n < most ? 4 * n : most);
+}
+
 void *v2_alloc(size_t n) {
     void *p = malloc(n ? n : 1);
     if (!p) out_of_memory(n);
+    big(p, n);
     return p;
 }
 
@@ -122,6 +139,15 @@ void v2_sweep(int on) {
     }
 }
 
+/* A block of malloc's, of n bytes, is let go of: once 4 MB went so, 4 MB stay at the end of its heap, for a program that makes many
+ * values anew (a table in each round). Not from the start: lists that only grow, side by side, take less while they are mapped. */
+static void gone(void *p, size_t n) {
+    static size_t sum;
+    v2_held -= n;
+    free(p);
+    if (sum < 4 << 20 && (sum += n) >= 4 << 20) at_hand(2 << 20);
+}
+
 void v2_obj_free(Obj *o) {
     if (o->small) {
         block_free(o, o->small);
@@ -134,8 +160,7 @@ void v2_obj_free(Obj *o) {
         abort();
     }
 #endif
-    v2_held -= c * 16;
-    free(o);
+    gone(o, c * 16);
 }
 
 /* An array of so many bytes (NULL for 0), its free, and it with room for more. */
@@ -152,8 +177,7 @@ void v2_arr_free(void *p, size_t bytes) {
         block_free(p, c);
         return;
     }
-    v2_held -= bytes;
-    free(p);
+    gone(p, bytes);
 }
 
 /* own: it is in its object's block, which keeps the room. */
@@ -188,9 +212,7 @@ void v2_items_free(List *l) {
 
 static inline __attribute__((always_inline)) void dict_arrays_free(Dict *d) {
     if (!d->own) v2_arr_free(d->e, d->cap * sizeof(DEnt));
-    if (!d->idx) return;
-    v2_held -= INDEX_SIZE(d->idx->cap);
-    free(d->idx);
+    if (d->idx) gone(d->idx, INDEX_SIZE(d->idx->cap));
 }
 
 void v2_free_flat(Obj *o) {
@@ -283,10 +305,7 @@ void v2_let_go_plain(Obj *o) { let_go(o, 1); }
 int v2_freeing(void) { return freeing; }
 
 static __attribute__((noinline)) void str_free(Str *s) {
-    if (s->cap) {
-        v2_held -= s->cap;
-        free(s->p);
-    }
+    if (s->cap) gone(s->p, s->cap);
     v2_obj_free(&s->h);
 }
 
@@ -570,6 +589,7 @@ List *v2_list_try(int form, size_t cap) {
     if (cap * width < SMALL * 16 && cap < SMALL * 16) return v2_nums_new(form, cap);
     void *items = cap <= SIZE_MAX / width ? malloc(cap * width) : NULL;
     if (!items) return NULL;
+    big(items, cap * width);
     v2_held += cap * width;
     List *l = v2_nums_new(form, 0);
     l->cap = cap;
@@ -583,6 +603,7 @@ Str *v2_str_try(size_t n) {
     if (c < SMALL) return v2_str_alloc(n);
     Str *s = malloc(c * 16);
     if (!s) return NULL;
+    big(s, c * 16);
     v2_held += c * 16;
     s->h = (Obj){1, {{.kind = T_STR, .at = (uint32_t)c}}};
     s->len = n;
@@ -1122,16 +1143,6 @@ void v2_buf_fmt(Buf *b, const char *fmt, ...) {
 /* From this many bytes on what a buffer holds stays where it is: a copy would take its time, and its memory twice. */
 #define LONG 16384
 
-/* The room bytes at p cut to the n in use. (malloc maps a big block by itself, its data 16 bytes into a page, until one of that
- * size is freed whole. A cut one never is, and each of many would be mapped anew, so an empty one is.) */
-static void *cut_to(void *p, size_t room, size_t n) {
-    if ((uintptr_t)p % 4096 == 16) {
-        void *volatile whole = malloc(room);
-        free(whole);
-    }
-    return v2_realloc(p, n);
-}
-
 Str *v2_buf_take(Buf *b) {
     Str *s;
     if (b->len < LONG) {
@@ -1142,7 +1153,8 @@ Str *v2_buf_take(Buf *b) {
         s->len = b->len;
         s->cap = b->len + 1;
         s->chars = -1;
-        s->p = cut_to(b->p, b->cap, s->cap);
+        big(b->p, b->cap);
+        s->p = v2_realloc(b->p, s->cap);
         s->p[s->len] = 0;
         v2_held += s->cap;
     }
@@ -1158,7 +1170,7 @@ Bytes *v2_buf_bytes(Buf *b) {
     } else {
         s = obj_new(sizeof(Bytes), T_BYTES);
         s->len = b->len;
-        s->p = cut_to(b->p, b->cap, s->len);
+        s->p = v2_realloc(b->p, s->len);
         v2_held += s->len;
     }
     *b = (Buf){0};

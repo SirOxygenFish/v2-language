@@ -4263,6 +4263,85 @@ fn long_texts_and_their_lines_take_their_memory_once() {
     }
 }
 
+/// Big values made one after the other take the memory of those before (5.1), where malloc alone maps each anew, or gives
+/// the kernel its heap's free end back each round: many lists of some KB, a dict that grows, two texts of one size, a text
+/// cut to its length (`rows`), and ones a little longer each time, from each place in v2rt that asks malloc for them.
+#[test]
+fn values_made_anew_take_the_memory_of_those_before() {
+    let src = r#"func new_pages() { return int(read_file("/proc/self/stat").split(") ")[1].split(" ")[7]) }
+let way = args()[0]
+let s = way in ["both", "part"] ? "abcdefg hi" * 400000 : ""
+let falling = way == "sort" ? range(200000).map(i => -i) : []
+let names = way in ["dict", "join"] ? range(20000).map(i => str(i)) : []
+let grid = way == "grid" ? range(300).map(y => range(200).map(x => x * y)) : []
+let line = "x" * 4000
+let rows = way == "rows" ? range(800).map(y => line) : []
+let ways = {
+    grid: i => grid.map(r => r.copy()),
+    dict: i => { let d = {}; for k in names { d[k] = 1 }; return d },
+    both: i => [s.upper(), s.lower()],
+    rows: i => to_json(rows),
+    part: i => "a ${s[:3000000 + i * 2000]} b",
+    sort: i => { let xs = falling.copy(); xs.sort(); return xs },
+    join: i => names.join("-" * (120 + div(i, 4))),
+    range: i => range(400000 + i * 500),
+    times: i => "ab" * (1200000 + i * 1000),
+}
+let make = ways[way]
+// (From the first ones malloc learns the size.)
+for i in 0..20 { make(i) }
+let before = new_pages()
+for i in 20..50 { make(i) }
+let n = new_pages() - before
+print(n < 1500 ? "few" : n)
+"#;
+    let home = home_with(&[("anew.v2", src)]);
+    ok(run_in_home(&home.0, &["build", "anew.v2"], &[]));
+    // (Each way in a process of its own: what comes first teaches malloc for all that follow.)
+    for way in ["grid", "dict", "both", "rows", "part", "sort", "join", "range", "times"] {
+        for (program, args) in [(PathBuf::from(BIN), vec!["anew.v2", way]), (home.0.join("anew"), vec![way])] {
+            let mut cmd = program_command(&program, &home.0);
+            cmd.args(&args).current_dir(&home.0);
+            assert_eq!(finish(&mut cmd), (Some(0), "few\n".into(), String::new()), "{program:?} {way}");
+        }
+    }
+}
+
+/// Texts and lists that grow side by side aren't there twice: a block that grows teaches malloc nothing (5.1).
+#[test]
+fn growing_texts_and_lists_take_little_memory() {
+    let src = r#"let mb = (file, what) => int(read_file("/proc/self/${file}").split(what)[1].split(null)[0]) / 1024
+let way = args()[0]
+let n = int(args()[1])
+let took = []
+if way == "grow" {
+    let piece = "0123456789abcdef" * 64
+    let a = ""
+    let b = ""
+    let c = ""
+    let d = ""
+    for i in 0..n { a += piece; b += piece; c += piece; d += piece }
+    took.push(mb("status", "VmHWM:") - (len(a) + len(b) + len(c) + len(d)) / 1000000)
+} else {
+    let before = mb("status", "VmRSS:")
+    let columns = range(8).map(i => [])
+    let more = (i) => { for xs in columns { xs.push(i) } }
+    for i in 0..n { more(i) }
+    took.push(mb("status", "VmHWM:") - before)
+}
+print(max(took) < (way == "grow" ? 22 : n > 100000 ? 11 : 18) ? "little" : took)
+"#;
+    let home = home_with(&[("memory.v2", src)]);
+    ok(run_in_home(&home.0, &["build", "memory.v2"], &[]));
+    for (way, run, built) in [("grow", "9400", "9400"), ("columns", "66000", "132000")] {
+        for (program, args) in [(PathBuf::from(BIN), vec!["memory.v2", way, run]), (home.0.join("memory"), vec![way, built])] {
+            let mut cmd = program_command(&program, &home.0);
+            cmd.args(&args).current_dir(&home.0);
+            assert_eq!(finish(&mut cmd), (Some(0), "little\n".into(), String::new()), "{program:?} {way}");
+        }
+    }
+}
+
 /// The frame a function keeps has room for its own names alone, and the collector notes little about each value it
 /// goes over, about a list that only one value holds and that leads nowhere nothing (5.1). A part of a list has room for
 /// its own items alone.
@@ -4276,6 +4355,25 @@ fn many_functions_and_much_data_take_little_memory() {
         let mut cmd = program_command(Path::new(BIN), &home.0);
         cmd.arg(format!("{name}.v2")).current_dir(&home.0);
         assert_eq!(finish(with_limit(&mut cmd, libc::RLIMIT_AS, limit << 20)), (Some(0), want.into(), String::new()), "{name}");
+    }
+}
+
+/// Memory that small blocks of one size had serves another size once it is free again (5.1): ten times 20 MB of texts, each
+/// time longer ones, and half of those before, fit into 150 MB, though what is freed is kept in lists by its size. The few
+/// texts that stay in use are left alone.
+#[test]
+fn texts_of_other_lengths_take_the_memory_of_those_before() {
+    let src = "let n = 0\nlet old = []\nlet kept = []\nfor k in 1..11 {\n    let base = \"x\" * (16 * k)\n    let xs = []\n    \
+               for i in 0..div(20000000, 16 * k + 40) { xs.push(\"${base}${10000000 + i}\") }\n    n += len(xs)\n    old = []\n    \
+               for i in 0..len(xs) {\n        if i % 2 == 0 { old.push(xs[i]) }\n        \
+               if i % 40000 == 7 { kept.push([base + str(10000000 + i), xs[i]]) }\n    }\n}\n\
+               print(n, len(kept), kept.filter(x => x[0] != x[1]))\n";
+    let (code, _, err, home) = run_with_files(&[("phases.v2", src)], &["build", "phases.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    for (program, args) in [(BIN.into(), &["phases.v2"][..]), (home.0.join("phases"), &[])] {
+        let mut cmd = program_command(&program, &home.0);
+        cmd.args(args).current_dir(&home.0);
+        assert_eq!(finish(with_limit(&mut cmd, libc::RLIMIT_AS, 150 << 20)), (Some(0), "1827542 49 []\n".into(), String::new()), "{args:?}");
     }
 }
 

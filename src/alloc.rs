@@ -9,7 +9,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub struct Small;
 
@@ -196,6 +196,52 @@ unsafe fn slow_free(class: usize, p: *mut u8) {
     }
 }
 
+/// malloc asks the kernel for each big block by itself (its data is 16 bytes into a page) and gives it the free end of its
+/// heap back: a loop's values then cost a page fault for every 4 KB, each round. Once a block that it mapped so is let go of
+/// whole, those of up to its size come from the heap, and twice as much stays there. But `p`'s `n` bytes may never be let go
+/// of whole (a text is cut to its length), or the next block is longer, or there are two: so where one came mapped, an empty
+/// one of four times its size is let go of (twice as much may be free in the heap, which would teach nothing), of up to
+/// 32 MB, where malloc stops learning.
+fn big(p: *mut u8, n: usize) -> *mut u8 {
+    const MOST: usize = (32 << 20) - 8192;
+    if (1 << 17..MOST).contains(&n) && p as usize % 4096 == 16 {
+        at_hand((4 * n).min(MOST));
+    }
+    p
+}
+
+fn at_hand(n: usize) {
+    // SAFETY: what malloc gives, a block or null.
+    unsafe { libc::free(std::hint::black_box(libc::malloc(n))) }
+}
+
+// (Not in line: they would be in all the places that take memory.)
+#[inline(never)]
+unsafe fn large(l: Layout) -> *mut u8 {
+    big(unsafe { System.alloc(l) }, l.size())
+}
+#[inline(never)]
+unsafe fn larger(p: *mut u8, l: Layout, size: usize) -> *mut u8 {
+    if size < l.size() {
+        big(p, l.size());
+    }
+    unsafe { System.realloc(p, l, size) }
+}
+/// Once 4 MB of malloc's blocks were let go of, 4 MB stay at the end of its heap, for a program that makes many values anew (a
+/// table in each round). Not from the start: lists that only grow, side by side, take less while they are mapped.
+#[inline(never)]
+unsafe fn gone(p: *mut u8, l: Layout) {
+    static SUM: AtomicUsize = AtomicUsize::new(0);
+    unsafe { System.dealloc(p, l) };
+    let sum = SUM.load(Ordering::Relaxed);
+    if sum < 4 << 20 {
+        SUM.store(sum + l.size(), Ordering::Relaxed);
+        if sum + l.size() >= 4 << 20 {
+            at_hand(2 << 20);
+        }
+    }
+}
+
 #[inline(always)]
 fn class(l: Layout) -> Option<usize> {
     (l.size() <= LARGEST && l.align() <= 16).then(|| l.size().div_ceil(16))
@@ -206,14 +252,14 @@ fn class(l: Layout) -> Option<usize> {
 unsafe impl GlobalAlloc for Small {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let Some(class) = class(l) else { return unsafe { System.alloc(l) } };
+        let Some(class) = class(l) else { return unsafe { large(l) } };
         let p = MINE.with(|l| unsafe { (*l.get()).take(class) });
         if p.is_null() { slow_alloc(class) } else { p }
     }
 
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        let Some(class) = class(l) else { return unsafe { System.dealloc(p, l) } };
+        let Some(class) = class(l) else { return unsafe { gone(p, l) } };
         MINE.with(|l| unsafe {
             let l = &mut *l.get();
             if l.len[class] < FULL {
@@ -229,7 +275,7 @@ unsafe impl GlobalAlloc for Small {
         unsafe {
             let new = Layout::from_size_align_unchecked(size, l.align());
             match (class(l), class(new)) {
-                (None, None) => System.realloc(p, l, size),
+                (None, None) => larger(p, l, size),
                 (Some(a), Some(b)) if a == b => p,
                 _ => {
                     let q = self.alloc(new);

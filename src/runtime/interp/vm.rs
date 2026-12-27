@@ -2537,6 +2537,8 @@ impl Interp {
     #[inline(always)]
     pub(super) fn room_for_activations(&mut self) {
         if self.vm.frames.capacity() < super::MAX_CALLS {
+            // (In two steps: what grows isn't taken for a big value, which would teach malloc: `alloc::big`.)
+            self.vm.frames.reserve_exact(8);
             self.vm.frames.reserve_exact(super::MAX_CALLS - self.vm.frames.len());
         }
     }
