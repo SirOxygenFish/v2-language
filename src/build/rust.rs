@@ -702,7 +702,9 @@ mod v2 {
     /// The name of the error type of `io::Result<T>`, say: without its paths (`Box<dyn Error>`), but `io::Error`.
     pub fn name_of<E: ?Sized>(_: &E, path: &str) -> ::std::string::String {
         let words = ::std::any::type_name::<E>().split_inclusive(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'));
-        let name: ::std::string::String = words.map(|w| w.rsplit("::").next().unwrap_or(w)).collect();
+        let name = words.map(|w| w.rsplit("::").next().unwrap_or(w)).collect::<::std::string::String>();
+        // (An older Rust writes `dyn Error+Send`.)
+        let name = name.replace(" + ", "+").replace('+', " + ");
         if name == "Error" { ::std::format!("{}Error", path) } else { name }
     }
     pub fn payload(p: &(dyn ::std::any::Any + ::std::marker::Send)) -> ::std::string::String {

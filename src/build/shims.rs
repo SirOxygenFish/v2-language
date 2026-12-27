@@ -19,7 +19,7 @@ use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, StructDef};
 pub struct Generated {
     pub source: String,
     pub header: Option<String>,
-    /// Other files of the build folder, by path in it: a Go program's `go.mod`.
+    /// Other files of the build folder, by path in it: a Go program's `go.mod`, C's and C++'s `v2_gen.h`.
     pub extra: Vec<(String, String)>,
     pub prelude: String,
     /// `(first, last, export index)`: 1-based `__v2_gen` lines of each shim.
@@ -345,8 +345,10 @@ static inline const char* v2_last_error(void) {
 }
 
 /// C++'s headers and helpers before the shims (15.4): the error slot's text, and a
-/// `std::string` result as a `malloc` copy (one holding a NUL byte is a ConvertError).
-const CPP_HELPERS: &str = r#"#include <exception>
+/// `std::string` result as a `malloc` copy (one holding a NUL byte is a ConvertError). After a struct whose `;` is missing at
+/// the block's end, `namespace` makes the compiler say so, there; the headers' `extern` doesn't.
+const CPP_HELPERS: &str = r#"namespace {}
+#include <exception>
 #include <typeinfo>
 #include <cstdlib>
 #include <cstring>
@@ -617,14 +619,15 @@ fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
     out
 }
 
-/// The line before the generated tail of a C or C++ unit: its lines are `__v2_gen`'s, and the compiler gives no
-/// warning about them (`3`: a system header's), so a block's own `-Werror` never meets V2's code.
-const TAIL: &str = "#pragma GCC diagnostic ignored \"-Wpedantic\"\n# 1 \"__v2_gen\" 3\n";
+/// The start of `v2_gen.h`, the generated tail of a C or C++ unit: its lines are `__v2_gen`'s, and the compiler gives no
+/// warning about them, so a block's own `-Werror` never meets V2's code. (A file of its own: in the unit, `# 1 "__v2_gen" 3`
+/// says the same, but gcc 11 warns about such a line under `-pedantic`, whatever a pragma says.)
+const TAIL: &str = "#pragma GCC system_header\n#line 1 \"__v2_gen\"\n";
 
 impl Generated {
     /// The type that line `n` of the generated tail checks (`layouts`), with the function that needs it.
     pub fn check(&self, n: u32) -> Option<(&str, &str)> {
-        let line = self.source.rsplit_once(TAIL)?.1.lines().nth((n as usize).checked_sub(1)?)?;
+        let line = self.extra.first()?.1.strip_prefix(TAIL)?.lines().nth((n as usize).checked_sub(1)?)?;
         line.strip_suffix(" */")?.rsplit_once("/* ")?.1.rsplit_once(" for ")
     }
 
@@ -734,9 +737,10 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool
     let head = "#include \"v2.h\"\n#line 1 \"__v2_body\"\n";
     let tail = format!("{TAIL}{gen}");
     let header = v2_h(imports);
-    let source = format!("{head}{}{}{tail}", body, if body.ends_with('\n') { "" } else { "\n" });
+    // (An empty line first: a body's last one may end with a `\`.)
+    let source = format!("{head}{body}\n\n#include \"v2_gen.h\"\n");
     let file = if cpp { "unit.cpp" } else { "unit.c" };
-    Generated { prelude: format!("{header}\u{0}{head}\u{0}{tail}"), source, header: Some(header), extra: Vec::new(), shim_lines, import_lines: Vec::new(), file, body_line: 0, gen_line: 0 }
+    Generated { prelude: format!("{header}\u{0}{head}\u{0}{tail}"), source, header: Some(header), extra: vec![("v2_gen.h".into(), tail)], shim_lines, import_lines: Vec::new(), file, body_line: 0, gen_line: 0 }
 }
 
 /// The top-level `#include` lines of a body without `main`, by 1-based line (15.5): read from
@@ -802,22 +806,28 @@ mod tests {
         }
     }
 
+    /// The lines of `__v2_gen`.
+    fn own(g: &Generated) -> &str {
+        g.extra[0].1.strip_prefix(TAIL).unwrap()
+    }
+
     #[test]
     fn a_library_unit_holds_the_body_shims_and_tail() {
         let hyp = sig("hypot3", CType::F64, &[CType::F64, CType::F64, CType::F64]);
         let hello = sig("hello", CType::Void, &[]);
         let g = library("double hypot3(double x, double y, double z) { return 0; }", &[("hypot3", &hyp), ("hello", &hello)], &[], false, &[]);
-        assert!(g.source.starts_with("#include \"v2.h\"\n#line 1 \"__v2_body\"\ndouble hypot3"));
+        // (No `# 1 "…"`, which gcc 11 warns about under -pedantic.)
+        assert_eq!(g.source, "#include \"v2.h\"\n#line 1 \"__v2_body\"\ndouble hypot3(double x, double y, double z) { return 0; }\n\n#include \"v2_gen.h\"\n");
         // One signature for every shim (15.4): the arguments come out of their slots as the
         // lowered types, the result goes into `*v2_r`.
-        assert!(g.source.contains("# 1 \"__v2_gen\" 3\nV2_EXTERN_C V2_EXPORT void __v2x_hypot3(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    v2_r->d = (double)(&hypot3)(v2_a[0].d, v2_a[1].d, v2_a[2].d);\n}\n"), "{}", g.source);
-        assert!(g.source.contains("V2_EXPORT void __v2x_hello(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    (&hello)();\n}\n"));
+        assert!(own(&g).starts_with("V2_EXTERN_C V2_EXPORT void __v2x_hypot3(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    v2_r->d = (double)(&hypot3)(v2_a[0].d, v2_a[1].d, v2_a[2].d);\n}\n"), "{}", own(&g));
+        assert!(own(&g).contains("V2_EXPORT void __v2x_hello(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    (&hello)();\n}\n"));
         assert_eq!(g.shim_lines, [(1, 6, 0), (7, 12, 1)]);
         // Each type's way in and out.
         let int = |size, signed| CType::Int { size, signed };
         let mixed = sig("m", int(4, false), &[int(1, true), int(8, false), CType::F32, CType::Bool, CType::Str]);
         let unit = library("", &[("m", &mixed)], &[], false, &[]);
-        assert!(unit.source.contains("    v2_r->u = (uint64_t)(&m)((int8_t)v2_a[0].i, (uint64_t)v2_a[1].u, (float)v2_a[2].d, (v2_a[3].i != 0), (const char*)v2_a[4].p);\n"), "{}", unit.source);
+        assert!(own(&unit).contains("    v2_r->u = (uint64_t)(&m)((int8_t)v2_a[0].i, (uint64_t)v2_a[1].u, (float)v2_a[2].d, (v2_a[3].i != 0), (const char*)v2_a[4].p);\n"), "{}", own(&unit));
         assert!(v2_h(&[]).contains("typedef union v2_slot {\n    int64_t i;\n    uint64_t u;\n    double d;\n    const void* p;\n} v2_slot;\n"));
         assert!(!g.prelude.contains("hypot3(double x"), "the body isn't part of the prelude");
         // Position-independent: the same body gives the same prelude.
@@ -833,19 +843,19 @@ mod tests {
         let hello = sig("hello", CType::Void, &[]);
         let g = library("std::string greet(const std::string& n) { return n; }", &[("greet", &greet), ("raw", &raw), ("hello", &hello)], &[], true, &[]);
         assert_eq!(g.file, "unit.cpp");
-        assert!(g.source.contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_exception(typeid(e), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", g.source);
+        assert!(own(&g).contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_exception(typeid(e), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", own(&g));
         // A char* result is the function's own malloc'd string: __v2_owned's char* overload.
-        assert!(g.source.contains("        v2_r->p = __v2_owned(raw((const char*)v2_a[0].p), v2_err);\n"));
-        assert!(g.source.contains("int __v2_flush(void) {\n    int failed = 0;\n#if defined(_GLIBCXX_IOSTREAM)"));
-        assert!(g.source.contains("#include <string>\n"), "a string export brings <string>");
+        assert!(own(&g).contains("        v2_r->p = __v2_owned(raw((const char*)v2_a[0].p), v2_err);\n"));
+        assert!(own(&g).contains("int __v2_flush(void) {\n    int failed = 0;\n#if defined(_GLIBCXX_IOSTREAM)"));
+        assert!(own(&g).contains("#include <string>\n"), "a string export brings <string>");
         let plain = sig("plain", CType::Int { size: 4, signed: true }, &[CType::Int { size: 4, signed: true }]);
-        assert!(!library("int plain(int x) { return x; }", &[("plain", &plain)], &[], true, &[]).source.contains("<string>"), "no string export, no <string>");
-        assert!(g.source.contains("    try {\n        hello();\n    }"));
+        assert!(!own(&library("int plain(int x) { return x; }", &[("plain", &plain)], &[], true, &[])).contains("<string>"), "no string export, no <string>");
+        assert!(own(&g).contains("    try {\n        hello();\n    }"));
         // The shims' lines are counted after the helpers, in `__v2_gen`.
         let helpers = (CPP_HELPERS.lines().count() + CPP_STRING_HELPERS.lines().count()) as u32;
         assert_eq!(g.shim_lines[0].0, helpers + 1);
         // C's unit is unchanged by C++'s (its cache keys stay).
-        assert!(!library("int f(void) { return 0; }", &[], &[], false, &[]).source.contains("try"));
+        assert!(!own(&library("int f(void) { return 0; }", &[], &[], false, &[])).contains("try"));
     }
 
     #[test]
@@ -854,7 +864,7 @@ mod tests {
         let defs = super::super::c::definitions(body, crate::ffi::cdecl::Dialect::C, &[]);
         let sigs: Vec<(&str, &Sig)> = defs.iter().map(|d| (&*d.name, d.head.as_ref().unwrap())).collect();
         let g = library(body, &sigs, &[], false, &[]);
-        let tail = g.source.rsplit_once(TAIL).unwrap().1;
+        let tail = own(&g);
         // One line each for a typedef, a struct, its fields and their items (once), and for a callback's result, whose
         // name V2 doesn't keep. C's own types count only where they are pointed at, and for each function: one compiler run
         // names them all.
@@ -882,7 +892,7 @@ mod tests {
         // C++ asks a callback for its types (`__v2_part`), only where there is one.
         let cpp = |head: &str| {
             let defs = super::super::c::definitions(&format!("struct s {{ int n; }};\n{head} {{ }}"), crate::ffi::cdecl::Dialect::Cpp, &[]);
-            library("", &[("f", defs[0].head.as_ref().unwrap())], &[], true, &[]).source
+            own(&library("", &[("f", defs[0].head.as_ref().unwrap())], &[], true, &[])).to_string()
         };
         assert!(cpp("int f(int (*c)(s* v))").contains("(*__v2_part<1>(*(*(int ( * (*) ) ( s * v ))0)))"), "{}", cpp("int f(int (*c)(s* v))"));
         assert!(!cpp("int f(s* v)").contains("__v2_part"));
