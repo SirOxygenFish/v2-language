@@ -8,10 +8,10 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 13, speed (started 2026-12-22) |
-| **Next task** | 13.1, then the steps in order; Phase 14 and the 0.3.0 release come after |
+| **Current phase** | Phase 14: all of it is done but the release |
+| **Next task** | 14.5, the 0.3.0 release |
 | **Released** | v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
-| **Last update** | 2026-12-22 |
+| **Last update** | 2026-12-27 |
 
 ## What V2 is made of
 
@@ -27,7 +27,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
     built program (23.5).
 - **How other languages get in:**
   - `@py`, `@js`, `@ts` and `@lua` blocks run in worker processes over VEP/1 (ch. 8, 9);
-  - `@c`, `@cpp`, `@rust`, `@zig` and `@go` blocks are compiled and loaded into the process (ch. 15);
+  - `@c`, `@cpp`, `@rust`, `@zig` and `@go` blocks are compiled and loaded into the process (ch.
+    15);
   - `@ruby`, `@java` and `@cs` are run languages (17);
   - custom languages, `run`, `build` and `adapter` (17);
   - `extern` for native libraries (16);
@@ -202,8 +203,9 @@ change, and a program without blocks builds as before.
       runs on is packed, PyPy and LuaJIT too, and `--pack=py` chooses.
 - [x] **12.3** The list file: each trial run adds what it used to a plain list beside the script,
       `app.packlist`, and the program gets all the list names; lines can be added by hand.
-- [x] **12.4** The packed files compressed (LZ4, my own code): Python's 11.2 to 5.5 MB, Node's 130 to
-      55 MB. The first start of a program with Node takes 196 ms instead of 168, later ones the same.
+- [x] **12.4** The packed files compressed (LZ4, my own code): Python's 11.2 to 5.5 MB, Node's 130
+      to 55 MB. The first start of a program with Node takes 196 ms instead of 168, later ones the
+      same.
 - [x] v0.3.0-alpha.2 published 2026-12-22 as a pre-release of Phases 11 and 12: the tag is on
       `afb329c` (CI green), its files were built from that commit by release.yml. Fixed after it: a
       worker's last second doesn't count its waits for a CPU, a caught write error to stdout isn't
@@ -212,72 +214,142 @@ change, and a program without blocks builds as before.
 
 ## Speed
 
-The table (ms, medians of `bench/compare.py` on my machine with the v0.2.0 code, 2026-12-16):
+The table (ms, each the lowest of 33 medians from `bench/compare.py`, as other programs ran beside
+it on my machine, 2026-12-27; starting is in it: 1 ms for a first run, 0.6 built, 7 for Python, 15
+for Node):
 
-| | `v2` | built | Python 3.14 | Node 24 | C -O2 |
+| | first run | built | Python 3.14 | Node 24 | C -O2 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| fib | 9.0 | 8.3 | 163 | 31 | 2.5 |
-| loop | 3.7 | 2.8 | 447 | 23 | 4.8 |
-| while | 3.9 | 3.3 | 697 | 23 | 4.7 |
-| primes | 13 | 4.8 | 96 | 19 | 4.7 |
-| floats | 5.7 | 4.8 | 294 | 21 | 4.9 |
-| calls | 69 | 69 | 132 | 17 | |
-| closures | 61 | 60 | 93 | 27 | |
-| lists | 48 | 47 | 80 | 62 | |
-| dicts | 63 | 62 | 76 | 24 | |
-| strings | 98 | 95 | 280 | 52 | |
-| errors | 35 | 34 | 223 | 91 | |
-| text | 103 | 101 | 117 | 67 | |
-| jsonio | 84 | 83 | 61 | 45 | |
+| fib | 82 | 2.7 | 179 | 42 | 2.3 |
+| loop | 46 | 2.7 | 533 | 29 | 4.7 |
+| while | 70 | 3.0 | 746 | 30 | 4.6 |
+| primes | 13.2 | 4.7 | 109 | 22 | 4.5 |
+| floats | 55 | 4.4 | 319 | 25 | 4.0 |
+| calls | 37 | 2.4 | 144 | 20 | – |
+| closures | 95 | 18.2 | 104 | 32 | – |
+| lists | 27 | 8.9 | 86 | 70 | – |
+| dicts | 32 | 9.2 | 83 | 29 | – |
+| strings | 50 | 15.9 | 58 | 61 | – |
+| errors | 49 | 9.3 | 244 | 106 | – |
+| text | 57 | 13.0 | 129 | 82 | – |
+| jsonio | 39 | 19.6 | 72 | 58 | – |
 
-Since 10.2:
-- A block-free script that runs 50 ms or more matches the "built" column from its second run.
-- Scripts with blocks, and a script's first run, run on the interpreter with machine code
-  (2026-12-16, no C compiler on PATH): fib 102, loop 94, while 147, primes 13, floats 228,
-  calls 146, closures 161, lists 76, dicts 107, strings 115, errors 148, text 170, jsonio 89.
-- primes is the one row that changed since Phase 9's table (5.6 ms then): it runs under 50 ms,
-  so it stays on the interpreter, where the native tier used to compile it.
+- A block-free script that runs 50 ms or more matches the "built" column from its second run (10.2).
+- The same programs and sixteen more with ten times the work, starting taken off; against Python
+  each in its faster form, as written or with its code in a function (24 programs, the least of 6 to
+  30 runs in turns; median and worst):
 
-## Phase 13: speed
+  | | of Python's time | of Node's time |
+  | --- | ---: | ---: |
+  | a first run | 0.34; closures 1.1, strings 1.0 | 2.1; closures 25, calls 19, nbody 13 |
+  | built | 0.07; strings and JSON 0.35 | 0.55; closures 4.7, trees 1.7, the others 1.0 or less |
+
+- Before Phase 13 (v0.2.0's code, 2026-12-16): first runs fib 102, loop 94, while 147, primes 13,
+  floats 228, calls 146, closures 161, lists 76, dicts 107, strings 115, errors 148, text 170,
+  jsonio 89; built fib 8.3, loop 2.8, while 3.3, primes 4.8, floats 4.8, calls 69, closures 60,
+  lists 47, dicts 62, strings 95, errors 34, text 101, jsonio 83.
+
+## Phase 13: speed (done 2026-12-24)
 
 My call, 2026-12-22: V2 gets as fast as it can be before 0.3.0. Measured on 24 programs
-(`bench/` and sixteen everyday ones), median wall times. At the start a first run
-was slower than Python on 18 of the 24 and a built program on 6; a built program took 1.8 times
-Node's time at the median, 6.1 times at the worst.
+(`bench/` and sixteen everyday ones), median wall times.
 
 Goals: no program slower than Python, first run or built, and built programs within 1.5 times
-Node's time at the median. A step is kept only when its numbers beat run-to-run noise and
-nothing a program prints changes (`bench/diff.py` against the binary from before the phase).
+Node's time at the median. A step was kept only when its numbers beat run-to-run noise and
+nothing a program prints changed (`bench/diff.py` against the binary from before the phase).
 
-- [ ] **13.1** Built programs, calls: methods and builtins take plain arguments without building
-      the method's name for an error or a list of missing arguments; the same for functions.
-- [ ] **13.2** Built programs, lists and dicts: `xs[i]`, `d.key` and `d[k]` read and written in
-      place, without a call for the common kinds.
-- [ ] **13.3** Built programs, number code: a `throw`, a list or a call in a loop no longer sends
-      the whole function to the general code.
-- [ ] **13.4** First runs: machine code for indexing, members, method calls, builtins and
-      `for x in xs`, which go through the VM one by one today and keep whole loops off the JIT.
-- [ ] **13.5** Strings, JSON and memory: what the profile still shows after 13.1-13.4.
-- [ ] **13.6** Start-up, and calls into other languages.
+| 24 programs | at the start | at the end |
+| --- | ---: | ---: |
+| slower than Python in a first run | 18 | 0 |
+| slower than Python built | 6 | 0 |
+| built, against Node's time: median | 1.9 | 0.2 |
+| built, against Node's time: worst | 6.1 | 0.7 |
+
+- [x] **13.1** Built programs, calls: a call whose function can't change goes straight to its C, its
+      arguments stay the caller's, and builtins and methods are found by the build, not by name.
+- [x] **13.2** Built programs, lists and dicts: read and written where they are. The build proves
+      what every name, item, field and result can hold and how long something else keeps a value
+      (INTERNALS 23.2), and leaves out the tests and the counting. Small lists, dicts and texts
+      come from lists of freed ones, their items with them.
+- [x] **13.3** Built programs, number code: a `throw`, a list or a call no longer sends the whole
+      function to the general code.
+- [x] **13.4** First runs: machine code for indexing, members, method calls, builtins, functions
+      that make functions, returns and `for x in xs`.
+- [x] **13.5** Strings, JSON and memory: f-strings in one piece, strings grown in place, sort by
+      the bytes of the keys, JSON parsed first and looked through only when something is wrong.
+- [x] **13.6** Start-up, and big data between languages, 1.5 to 4 times as fast. `@py` starts in 21
+      ms (30 before), `@js` in 24 (25).
 
 ## Phase 14: finish 0.3.0
 
-- [ ] **14.1** A last check of everything: a review of Phase 13's code, run against built, CI.
-- [ ] **14.2** README, DOCS, INTERNALS, this file and `llms.txt` read through and corrected.
-- [ ] **14.3** Bloat out: code nothing uses, doubled helpers, tests that check the same thing.
-- [ ] **14.4** The 0.3.0 release.
+- [x] **14.1** A last check of everything:
+  - fresh readers went through the code of Phase 13, of 14.3 and of the fixes that followed, and a
+    second one tried to refute what each found. What was left is fixed, with a test that fails
+    without the fix wherever a test can see it, and much of it was older than Phase 13: Ctrl+Z
+    beside `exec`, struct layouts that the C compiler has otherwise (it checks each one now), files
+    of the build cache cut short;
+  - the published tests of alpha.2 with its binary and with this one (649 programs: 27 differ, each
+    on purpose), the two in turns over one cache (614 programs), run against built, the tests from
+    the cache and with machine code from the first call, every fuzzer (16,700 programs, none
+    differs), the address and undefined sanitizers, 365 broken copies of the build and its runtime
+    (all but six fail a test: five of those do the same or only cost time or memory, the sixth shows
+    under the sanitizers), and CI, whose oldest versions showed two more: with glibc 2.35, and with
+    any where malloc had three free gaps, the memory of small values went back to the system and
+    came again each time; and a C block with `-pedantic -Werror` didn't compile with gcc 11.
+- [x] **14.2** README (half as long), DOCS (an eighth shorter), INTERNALS (every chapter held
+      against the code), this file and `llms.txt`.
+- [x] **14.3** Bloat out: code nothing uses, doubled helpers, tests that check the same thing, what
+      was left of Windows and macOS. The tests from before it print the same (829 programs; 7
+      differ, each on purpose).
+- [x] **14.4** What blocks take, and what errors say (2026-12-26):
+  - C and C++ functions as they are normally written, `Result`, lists of text and an edition of its
+    own in Rust, Go by the rules of the Go that is there, `bytes` into and out of compiled
+    functions, the constants of an `extern`'s headers; a built program's plain calls take 0.1 µs, as
+    a run's do;
+  - a Python error's cause, notes and `Did you mean`; names from the table that a Lua block returns
+    and from `module.exports`; the script's arguments in blocks; how a name that a block lacks gets
+    in;
+  - V2's own errors: `div(a, b)` where a float stands for a whole number, and what V2 writes for
+    methods that are builtins, operators or loops here;
+  - four reviews found 56 problems in it: 52 are fixed, with a test wherever one can see it, and
+    four are left, two of them documented and two harmless;
+  - less memory, disk and time: lists of numbers with 8 bytes an item in built programs (a sieve of
+    20 million takes 22 MB, not 308), their texts read eight bytes at a time, files and what `exec`
+    gives in memory once instead of twice, loops over a text's lines without a list of them, a first
+    run with much data or many functions in 28 to 41% less memory and less than half of the time (a
+    million functions 390 MB, 660 before), big values made again and again without new memory from
+    the system each time (1.5 to 10 times as fast), memory that values of one size had free for
+    those of another, calls between languages on a single CPU in 13 to 16 µs (26 to 94 before); `v2`
+    itself 7.8 MB (8.9), a built `print("hi")` 160 KB (430), and a cache that drops what 60 days
+    didn't use. Its reviews found 63 problems in it: 52 are fixed, with a test wherever one can see
+    it, and the other 11 are narrow cases that cost some memory or time, or were there before;
+  - the `.v2` tests run several at a time, so a whole suite is one call.
+- [ ] **14.5** The 0.3.0 release.
 
 ## Open
 
-- **5.1's collector paces by address**, so when a cycle is collected can differ from run to run.
-  This shows only in programs that print when objects are released. It needs a design choice:
-  every fix found so far has a cost (held memory, collection storms, or new pacing for
-  string-heavy code).
+- **5.1's collector counts values, not memory**, and knows a handle it has counted by its address.
+  It needs a design choice: every fix found so far has a cost (held memory, collection storms, or
+  new pacing for string-heavy code).
+  - When a cycle is collected can differ from run to run. This shows only in programs that print
+    when objects are released.
+  - A first run that makes thousands of objects with functions, each with a big text of its own,
+    keeps them until they are 100,000 values: 9,000 objects with 100 KB each, 0.9 GB. A built
+    program collects after 64 MB more.
+  - Small objects made over one big text that a running function holds bring a collection each. Two
+    tries to end that on 2026-12-27 let memory grow in other programs, so both are out again.
+- **Memory:**
+  - what small values had serves values of another size once a chunk of 64 KB is free again, so one
+    small text kept in each chunk keeps them all: a program that keeps one in a hundred through
+    twelve phases takes 53 MB in a run and 120 built (23 and 33 in 0.3.0-alpha.2);
+  - a built program collects cycles after 64 MB more, also when they hold only texts;
+  - in a run a text of 16 KB or more that is also a dict's key is in memory twice.
 - **Speed gaps:**
-  - JSON in and out is 1.3 times slower than Python;
-  - Node is faster on calls, dicts, strings and text;
-  - built `fib` is 3 times C's time;
-  - 7.4's goal of 1.3x on method-heavy code wasn't met (the runtime's own work).
+  - built programs that make functions all the time take 4.7 times Node's time (`closures`), and
+    trees of small dicts 1.7 times;
+  - a first run takes 2.1 times Node's time at the median, 25 at worst (closures);
+  - a built program's call into a compiled block or an `extern` takes 1 µs when a list or dict goes
+    with it, a run's 0.3, as those cross as bytes to the runtime that a program with blocks carries.
 - **Undecided:** folding the walker into the VM.
 
 ## Plans

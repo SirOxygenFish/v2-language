@@ -3159,8 +3159,8 @@ form: as a script, or inside a function) and Node.js 24:
 
 | | Python's time | Node.js's time |
 | --- | --- | --- |
-| a script's first run | 0.4 of it at the median, 1.1 times at worst | 2.5 times it at the median, 26 times at worst |
-| a built program | 0.1 of it at the median, 0.4 at worst | 0.6 of it at the median, 4.4 times at worst |
+| a script's first run | 0.3 of it at the median, 1.1 times at worst | 2.1 times it at the median, 25 times at worst |
+| a built program | 0.1 of it at the median, 0.4 at worst | 0.6 of it at the median, 4.7 times at worst |
 
 The worst against Node.js is a loop that makes functions and drops them; the next worst takes 1.7
 times its time.

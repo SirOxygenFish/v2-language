@@ -50,9 +50,9 @@ executable (DOCS 15.1; every block and import, `extern`, `lang`, `has_lang` and 
   file changes (same output, errors and exit codes). In it, functions and loops that only work on
   numbers run as C on plain numbers. Other scripts (and every script without a C compiler) run on
   the interpreter, which compiles functions and loops to machine code as they first run. On 24
-  programs, start-up taken off: a first run takes 0.4 of Python 3.14's time at the median (at worst
-  about the same) and 2.5 times Node 24's (at worst 26, on closures made in a loop); a built program
-  0.1 of Python's (at worst 0.4) and 0.6 of Node's (at worst 4.4 times). In a script with blocks a
+  programs, start-up taken off: a first run takes 0.3 of Python 3.14's time at the median (at worst
+  1.1) and 2.1 times Node 24's (at worst 25, on closures made in a loop); a built program
+  0.1 of Python's (at worst 0.4) and 0.6 of Node's (at worst 4.7 times). In a script with blocks a
   heavy number loop is faster in a compiled block. A call across languages costs about 10 µs: pass
   whole lists, not one item per call. V2 runs on one core; `parallel` spreads a list's items over all
   of them.
