@@ -3177,9 +3177,9 @@ What crossing between languages costs, on the same machine:
 
 | | |
 | --- | --- |
-| a call into Python, JavaScript or Lua, or back | 4 to 12 µs; 13 to 16 µs with a single CPU |
+| a call into Python, JavaScript or Lua, or back | 5 to 20 µs, also with a single CPU |
 | a call into a compiled block or an `extern` function | 0.1 µs; with a list or dict in a built program 1 µs |
-| a run of a `@py` or `@lua` block without `@export` | 20 µs |
+| a run of a `@py` or `@lua` block without `@export` | 20 to 40 µs |
 | a run of a `@js` block without `@export`, which makes a new JavaScript realm | 0.3 ms |
 | a line a block prints | 5 µs |
 
