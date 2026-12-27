@@ -5234,11 +5234,11 @@ fn a_script_run_through_a_symlink_uses_its_own_folders_v2_toml() {
 fn a_relative_or_empty_tmpdir() {
     // 17.3, 20.3: a relative one names a folder in V2's own, whatever folder a block's program or a compiler runs in;
     // an empty one counts as none.
-    let src = r#"lang away { run: ['sh', '-c', 'cd / && sh "$0"', '{file}'] }
-lang made { build: ['sh', '-c', 'ls -d "${TMPDIR:-/tmp}" && cp /bin/echo "$0"', '{out}', '{file}'] }
+    let src = r##"lang away { run: ['sh', '-c', 'cd / && sh "$0"', '{file}'] }
+lang made { build: ['sh', '-c', 'ls -d "${TMPDIR:-/tmp}" && printf "#!/bin/sh\necho\n" > "$0" && chmod +x "$0"', '{out}', '{file}'] }
 @made { }
 print(@away { echo "$0" })
-"#;
+"##;
     let home = home_with(&[("tmp/keep", ""), ("main.v2", src)]);
     for (tmp, folder) in [("tmp", home.0.join("tmp")), ("", "/tmp".into())] {
         let (out, _) = ok(run_in_home(&home.0, &["main.v2"], &[("TMPDIR", tmp.as_ref())]));

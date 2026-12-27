@@ -590,14 +590,11 @@ mod tests {
         let huge = stringify(&Value::list(vec![Value::Int(1)]), Some(usize::MAX / 2));
         assert!(matches!(huge, Err(Flow::Error(e)) if &*e.message == "to_json() result too large"));
         // 1,000 levels are allowed; parsing them recurses, so use a stack like the interpreter's.
-        let deep = std::thread::Builder::new()
-            .stack_size(64 << 20)
-            .spawn(|| parse(&format!("{}{}", "[".repeat(1000), "]".repeat(1000))).is_ok())
-            .unwrap()
-            .join()
-            .unwrap();
-        assert!(deep);
-        assert_eq!(parsed(&"[".repeat(1001)), "invalid JSON at line 1 column 1001: nested deeper than 1000 levels");
+        let deep = || {
+            assert!(parse(&format!("{}{}", "[".repeat(1000), "]".repeat(1000))).is_ok());
+            assert_eq!(parsed(&"[".repeat(1001)), "invalid JSON at line 1 column 1001: nested deeper than 1000 levels");
+        };
+        std::thread::Builder::new().stack_size(64 << 20).spawn(deep).unwrap().join().unwrap();
         assert_eq!(parsed(r#"["[[[[", "]]]"]"#), r#"<list of 2>"#);
     }
 
