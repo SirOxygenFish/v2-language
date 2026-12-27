@@ -69,3 +69,23 @@ for i in 0..2000 {
     last.remove("t${i}")
 }
 print(len(last), last.get("missing"), last.get("k19"), last.keys()[0])
+
+// A loop over the keys alone goes over those that were there when it began, whatever its body does.
+func over(e) {
+    let met = []
+    for k in e {
+        met.push(k)
+        e.remove(k)
+        e["${k}${k}"] = len(met)
+        if k == "a" { e.c = 30 }
+    }
+    return [met, e]
+}
+print(over({a: 1, b: 2, c: 3}), over({}))
+let gone = {x: 1, y: [2]}
+let met = []
+for k in gone {
+    gone = {}
+    met.push(k)
+}
+print(met, gone)

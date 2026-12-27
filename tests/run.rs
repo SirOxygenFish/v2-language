@@ -4264,13 +4264,15 @@ fn long_texts_and_their_lines_take_their_memory_once() {
 }
 
 /// The frame a function keeps has room for its own names alone, and the collector notes little about each value it
-/// goes over, about a list that only one value holds and that leads nowhere nothing (5.1).
+/// goes over, about a list that only one value holds and that leads nowhere nothing (5.1). A part of a list has room for
+/// its own items alone.
 #[test]
 fn many_functions_and_much_data_take_little_memory() {
     let functions = "let fs = []\nfor i in 0..300000 { fs.push(() => i) }\nprint(len(fs), fs[7]())\n";
     let data = "let fs = []\nfor i in 0..3 { fs.push(() => i) }\nlet rows = []\nfor i in 0..600000 { rows.push([i]) }\nprint(len(rows), fs[2]())\n";
-    let home = home_with(&[("functions.v2", functions), ("data.v2", data)]);
-    for (name, limit, want) in [("functions", 145, "300000 7\n"), ("data", 160, "600000 2\n")] {
+    let parts = "let xs = [1, \"a\", 2.5]\nlet parts = []\nfor i in 0..500000 { parts.push(xs[i % 3:i % 3 + 1]) }\nprint(len(parts), parts[4])\n";
+    let home = home_with(&[("functions.v2", functions), ("data.v2", data), ("parts.v2", parts)]);
+    for (name, limit, want) in [("functions", 145, "300000 7\n"), ("data", 160, "600000 2\n"), ("parts", 117, "500000 [\"a\"]\n")] {
         let mut cmd = program_command(Path::new(BIN), &home.0);
         cmd.arg(format!("{name}.v2")).current_dir(&home.0);
         assert_eq!(finish(with_limit(&mut cmd, libc::RLIMIT_AS, limit << 20)), (Some(0), want.into(), String::new()), "{name}");
@@ -4286,7 +4288,7 @@ fn objects_over_a_big_text_bring_no_collection_each() {
     let home = home_with(&[("parsers.v2", src)]);
     let mut cmd = program_command(Path::new(BIN), &home.0);
     cmd.arg("parsers.v2").current_dir(&home.0);
-    // (Seconds of the CPU's time: this takes TIME, and one collection for each object STORM.)
+    // (Seconds of the CPU's time: this takes 0.05, and one collection for each object 11.)
     assert_eq!(finish(with_limit(&mut cmd, libc::RLIMIT_CPU, 3)), (Some(0), "50000\n".into(), String::new()));
 }
 

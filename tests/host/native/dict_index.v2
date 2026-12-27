@@ -5,7 +5,7 @@ func random(n) {
     seed = (seed * 1103515245 + 12345) % 2147483648
     return int(seed / 65536) % n
 }
-func check(keys, rounds, come) {
+func check(keys, rounds, come, pad = "") {
     let d = {}
     let value = [null] * keys
     let since = [0] * keys
@@ -13,7 +13,7 @@ func check(keys, rounds, come) {
     let wrong = 0
     for i in 1..rounds {
         let k = random(keys)
-        let key = "key ${k}"
+        let key = "${pad}key ${k}"
         if random(100) < come {
             if value[k] == null {
                 count += 1
@@ -26,12 +26,12 @@ func check(keys, rounds, come) {
             value[k] = null
             count -= 1
         } elif value[k] != null { wrong += 1 }
-        if len(d) != count || d.get("key ${(k * 7 + 1) % keys}") != value[(k * 7 + 1) % keys] { wrong += 1 }
+        if len(d) != count || d.get("${pad}key ${(k * 7 + 1) % keys}") != value[(k * 7 + 1) % keys] { wrong += 1 }
         if i % int(rounds / 9) == 0 {
             let last = 0
             let seen = 0
             for name, v in d {
-                let at = int(name[4:])
+                let at = int(name[len(pad) + 4:])
                 if value[at] != v || since[at] <= last { wrong += 1 }
                 last = since[at]
                 seen += 1
@@ -83,3 +83,23 @@ for n in [9, 20, 100] {
     }
     print(len(few), "none" in few, few.get("other 7"), few.k8)
 }
+// Keys around the length from which a text keeps no hash (240 bytes), in dicts with an index (from 9 entries on) and
+// without one.
+let wrong = 0
+for long in [234, 235, 236, 237, 1000] {
+    for keys in [2, 8, 9, 10, 20] { wrong += check(keys, 1000, 50, "-" * long) }
+}
+print(wrong)
+// Where a dict has no index, a long key isn't hashed at each use: a short one takes about as long.
+func uses(key) {
+    let d = {a: 1, b: 2}
+    d[key] = 0
+    let best = 1000
+    for i in 0..5 {
+        let start = time()
+        for j in 0..2000 { d[key] += 1 }
+        best = min(best, time() - start)
+    }
+    return best
+}
+print(uses("-" * 200000) < uses("short") * 50 ? "quick" : "slow")

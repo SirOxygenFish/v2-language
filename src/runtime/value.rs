@@ -909,7 +909,7 @@ pub fn extend_within(out: &mut Vec<Value>, n: usize) {
 
 /// A list's items copied.
 pub fn copied(items: &[Value]) -> Vec<Value> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
     extend(&mut out, items);
     out
 }

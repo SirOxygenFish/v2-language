@@ -193,7 +193,11 @@ pub static LIST_METHODS: &[MethodDef] = &[
         }
         Ok(Value::Int(-1))
     }),
-    m("copy", NONE, |_, r, _, _| Ok(Value::list(copied(&the_list(r).borrow())))),
+    m("copy", NONE, |_, r, _, _| {
+        let mut items = Vec::new(); // (With room for four at least: a copy is usually pushed to.)
+        super::value::extend(&mut items, &the_list(r).borrow());
+        Ok(Value::list(items))
+    }),
 ];
 
 pub static DICT_METHODS: &[MethodDef] = &[

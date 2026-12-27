@@ -751,6 +751,9 @@ static inline uint32_t hash_of(Str *k) {
 }
 #define LONG_KEY (SMALL * 16 - 16 - sizeof(Str)) /* from this length on `at` may be a size */
 
+/* k's hash to look for it in d. A long key's isn't kept (`small`), and a dict without an index does without: 0 then. */
+static inline uint32_t hash_in(const Dict *d, Str *k) { return k->h.small || d->idx ? hash_of(k) : 0; }
+
 /* (Usually the very text: a key written in the program is one string wherever it is written.) */
 static inline int key_is(const Str *a, const Str *k) { return a == k || (a->len == k->len && v2_same(a->p, k->p, k->len)); }
 
@@ -770,7 +773,7 @@ static void index_rebuild(Dict *d, int moved) {
     d->idx = NULL;
     if (d->used > 8) {
         size_t cap = 16;
-        while (cap < (size_t)d->used * 3) cap *= 2; /* room for half as many again, deleted ones included */
+        while (cap < (size_t)d->used * (old ? 3 : 2)) cap *= 2; /* one that grows: room for half as many again, deleted ones included */
         d->idx = v2_alloc(INDEX_SIZE(cap));
         v2_held += INDEX_SIZE(cap);
         memset(d->idx, 0, INDEX_SIZE(cap));
@@ -904,7 +907,7 @@ static __attribute__((noinline)) V *get(Dict *d, Str *k, uint32_t h) {
     return k->len < LONG_KEY && !d->idx ? NULL : get_far(d, k, h);
 }
 
-V *v2_dict_get(Dict *d, Str *k) { return get(d, k, hash_of(k)); }
+V *v2_dict_get(Dict *d, Str *k) { return get(d, k, hash_in(d, k)); }
 
 /* The keys that dicts made of data share: the program's own strings, so that a lookup has the very key it asks for, and
  * those met since. By hash, at most half full. */
@@ -976,7 +979,7 @@ static void add_hashed(Dict *d, Str *k, V v, uint32_t h) {
 void v2_dict_add(Dict *d, Str *k, V v) { add_hashed(d, k, v, hash_of(k)); }
 
 void v2_dict_put(Dict *d, Str *k, V v) {
-    uint32_t h = hash_of(k);
+    uint32_t h = hash_in(d, k);
     long j = find(d, k, h, NULL);
     if (j < 0) {
         add_hashed(d, k, v, h);
@@ -990,7 +993,7 @@ void v2_dict_put(Dict *d, Str *k, V v) {
 
 int v2_dict_remove(Dict *d, Str *k, V *out) {
     size_t pos = 0;
-    long j = find(d, k, hash_of(k), &pos);
+    long j = find(d, k, hash_in(d, k), &pos);
     if (j < 0) return 0;
     v2_decref_obj(&d->e[j].k->h);
     d->e[j].k = NULL;
