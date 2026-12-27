@@ -7401,11 +7401,11 @@ fn rust_blocks_build_with_crates_through_cargo() {
     // the crate rebuilds; a crate line V2 can't read, and a crate cargo can't find, are
     // BuildErrors at the block.
     needs!("rust");
-    if Command::new("cargo").arg("--version").output().map_or(true, |o| !o.status.success()) {
+    let home = TempHome::new();
+    let Some(cargo) = program_command(Path::new("cargo"), &home.0).arg("--version").output().ok().filter(|o| o.status.success()) else {
         let _ = writeln!(std::io::stderr(), "SKIP rust_blocks_build_with_crates_through_cargo (no cargo)");
         return;
-    }
-    let home = TempHome::new();
+    };
     let proj = home.0.join("proj");
     std::fs::create_dir_all(proj.join("mylib").join("src")).unwrap();
     std::fs::write(proj.join("mylib").join("Cargo.toml"), "[package]\nname = \"mylib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
@@ -7419,9 +7419,11 @@ fn rust_blocks_build_with_crates_through_cargo() {
     }
     let entries = || std::fs::read_dir(home.0.join(".v2/cache/build")).unwrap().flatten().filter(|e| e.file_name() != "cargo").count();
     assert_eq!(entries(), 2, "a library and a program");
-    // Without the 4 MB of debug information that Rust's library has.
+    // Without the 4 MB of debug information that Rust's library has, which cargo leaves out from 1.77 on.
     let sizes = || files_under(&home.0.join(".v2/cache/build")).into_iter().filter(|(p, ..)| !p.starts_with(home.0.join(".v2/cache/build/cargo"))).map(|(_, size, _)| size);
-    assert!(sizes().max().unwrap() < 1_000_000, "{:?}", sizes().collect::<Vec<_>>());
+    let version = String::from_utf8_lossy(&cargo.stdout).into_owned();
+    let old = version.starts_with("cargo 1.") && version.split('.').nth(1).unwrap().parse::<u32>().unwrap() < 77;
+    assert!(old || sizes().max().unwrap() < 1_000_000, "{version}{:?}", sizes().collect::<Vec<_>>());
     // Each entry holds the artifact and build.log only, not the copy of the path crate (15.6).
     for e in std::fs::read_dir(home.0.join(".v2/cache/build")).unwrap().flatten().filter(|e| e.file_name() != "cargo") {
         let mut names: Vec<String> = std::fs::read_dir(e.path()).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
@@ -8027,7 +8029,8 @@ fn a_rust_edition_in_the_flags_is_the_only_one() {
     // 2021; `Future` is in the prelude of 2024, which also wants V2's own attributes `unsafe` (15.4). An integer wraps,
     // unless a flag says otherwise (DOCS 11.7).
     needs!("rust");
-    let ok = |program: &str, args: &[&str]| Command::new(program).args(args).output().is_ok_and(|o| o.status.success());
+    let home = TempHome::new();
+    let ok = |program: &str, args: &[&str]| program_command(Path::new(program), &home.0).args(args).output().is_ok_and(|o| o.status.success());
     let with_crates = ok("cargo", &["--version"]);
     let run = |flags: &str, body: &str| {
         let toml = format!("[lang.rust]\nflags = [{flags}]\n");

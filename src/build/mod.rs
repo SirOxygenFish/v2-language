@@ -471,7 +471,7 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
 }
 
 /// Rust's own library brings debug information, nine tenths of a block's file: left out, unless FLAGS are about it, or
-/// name a linker, which may know no `-Wl,`. (cargo leaves it out itself, unless its settings ask for it.)
+/// name a linker, which may know no `-Wl,`. (cargo leaves it out itself from 1.77 on, unless its settings ask for it.)
 fn without_debug_info(flags: &[String]) -> impl Iterator<Item = String> {
     let asked = flags.iter().any(|f| f == "-g" || ["debuginfo", "strip", "linker"].iter().any(|w| f.contains(w)));
     ["-C", "link-arg=-Wl,--strip-debug"].into_iter().filter(move |_| !asked).map(String::from)
