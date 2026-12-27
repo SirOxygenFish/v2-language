@@ -8,7 +8,7 @@ use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 
 use crate::runtime::error::{type_error, value_error, Exec, Flow};
-use crate::runtime::value::{float_str, quoted_text, DictMap, Value};
+use crate::runtime::value::{fit, float_str, more, quoted_text, DictMap, Value};
 
 /// Past this many nested brackets the codec refuses input and values (10.1).
 pub const MAX_JSON_DEPTH: usize = 1_000;
@@ -135,12 +135,26 @@ impl<'de> serde::Deserialize<'de> for Parsed {
 #[derive(Default)]
 pub struct Keys {
     kept: RefCell<Vec<Option<Rc<str>>>>,
-    /// How many items the last list had, and how many entries the last dict, by their depth (0 for
-    /// more than 15): the next one there gets room for as many, and gives it back if most of it stays empty.
-    items: [Cell<u8>; 8],
-    entries: [Cell<u8>; 8],
+    /// How many items the last two lists had, and how many entries the last two dicts, by their depth: the next one
+    /// there gets room for as many as the longer of them (`Lengths`).
+    items: [Lengths; 8],
+    entries: [Lengths; 8],
     /// A float read may be an integer outside i64 (`Parsed`).
     far: Cell<bool>,
+}
+
+/// Two lengths up to 15, four bits each, the last one lowest; 0 for a longer one.
+#[derive(Default)]
+struct Lengths(Cell<u8>);
+
+impl Lengths {
+    fn longer(&self) -> usize {
+        usize::from((self.0.get() >> 4).max(self.0.get() & 15))
+    }
+
+    fn add(&self, n: usize) {
+        self.0.set(self.0.get() << 4 | if n < 16 { n as u8 } else { 0 });
+    }
 }
 
 impl Keys {
@@ -220,15 +234,11 @@ impl<'de> Visitor<'de> for Make<'_> {
         let last = &self.keys.items[item.left % 8];
         let mut items = Vec::new();
         while let Some(v) = a.next_element_seed(item)? {
-            if items.is_empty() {
-                items.reserve_exact(last.get().into());
-            }
+            more(&mut items, last.longer());
             items.push(v);
         }
-        if items.len() * 2 < items.capacity() {
-            items.shrink_to_fit();
-        }
-        last.set(few(items.len()));
+        fit(&mut items);
+        last.add(items.len());
         Ok(Value::list(items))
     }
     fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
@@ -241,20 +251,13 @@ impl<'de> Visitor<'de> for Make<'_> {
                 return Err(serde::de::Error::custom("a tag"));
             }
             let v = a.next_value_seed(item)?;
-            if out.is_empty() {
-                out = DictMap::with_capacity(last.get().into());
-            }
+            out.more(last.longer());
             out.insert(k, v);
         }
         out.fit();
-        last.set(few(out.len()));
+        last.add(out.len());
         Ok(Value::dict(out))
     }
-}
-
-/// `n` as `Keys` keeps it.
-fn few(n: usize) -> u8 {
-    if n < 16 { n as u8 } else { 0 }
 }
 
 /// A key, straight into the `Rc<str>` a dict keeps.

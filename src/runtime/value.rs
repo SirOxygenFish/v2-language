@@ -506,11 +506,13 @@ impl DictMap {
         DictMap { slots: Vec::with_capacity(n), ..DictMap::default() }
     }
 
-    /// Gives back the room for slots if most of it is empty.
+    /// `more` and `fit` for its slots.
+    pub fn more(&mut self, first: usize) {
+        more(&mut self.slots, first);
+    }
+
     pub fn fit(&mut self) {
-        if self.slots.len() * 2 < self.slots.capacity() {
-            self.slots.shrink_to_fit();
-        }
+        fit(&mut self.slots);
     }
 
     pub fn len(&self) -> usize {
@@ -846,6 +848,26 @@ fn plain(items: &[Value]) -> bool {
     items.first().is_none_or(|v| v.kind_number() < 4) && items.iter().fold(0, |kinds, v| kinds | v.kind_number()) < 4
 }
 
+/// Room for one more item in what JSON fills: for `first` items at the first one, then as if it had grown from nothing.
+pub fn more<T>(items: &mut Vec<T>, first: usize) {
+    if items.len() == items.capacity() {
+        let room = if items.is_empty() { first } else { grown(items.len() + 1) };
+        items.reserve_exact(room - items.len());
+    }
+}
+
+/// Gives back room that growing from nothing wouldn't have taken.
+pub fn fit<T>(items: &mut Vec<T>) {
+    if items.capacity() > grown(items.len()) {
+        items.shrink_to_fit();
+    }
+}
+
+/// The room of a `Vec` that grew from nothing to `n` items.
+fn grown(n: usize) -> usize {
+    n.next_power_of_two().max(4)
+}
+
 /// `items` copied onto the end of `out`; plain ones as bytes, without a look at each.
 pub fn extend(out: &mut Vec<Value>, items: &[Value]) {
     if !plain(items) {
@@ -1136,9 +1158,14 @@ mod tests {
         // Alike: exactly their size, but for the first.
         assert_eq!(rooms("[1,2,3,4,5],[1,2,3,4,5],[1,2,3,4,5]")[1..], [5, 5]);
         assert_eq!(rooms(r#"{"a":1,"b":2,"c":3},{"a":1,"b":2,"c":3},{"a":1,"b":2,"c":3}"#)[1..], [3, 3]);
-        // Short after long: what they need, and nothing when they are empty (after which one grows as any does, by doubling).
-        assert_eq!(rooms("[1,2,3,4,5,6,7,8,9],[],[1,2,3,4,5,6,7,8,9],[1,2]"), [16, 0, 16, 2]);
-        assert_eq!(rooms(r#"{"a":1,"b":2,"c":3,"d":4,"e":5},{},{"a":1,"b":2,"c":3,"d":4,"e":5},{"a":1}"#), [8, 0, 8, 1]);
+        // Short after long: what they need, and nothing when they are empty; long after short: exactly their size.
+        assert_eq!(rooms("[1,2,3,4,5,6,7,8,9],[],[1,2,3,4,5,6,7,8,9],[1,2]"), [16, 0, 9, 2]);
+        assert_eq!(rooms(r#"{"a":1,"b":2,"c":3,"d":4,"e":5},{},{"a":1,"b":2,"c":3,"d":4,"e":5},{"a":1}"#), [8, 0, 5, 1]);
+        // One longer than the last, and a shorter one: never more than one that grew from nothing has.
+        let list = |n: usize| format!("[{}]", vec!["1"; n].join(","));
+        assert_eq!(rooms(&[14, 15, 8, 9, 5].map(list).join(",")), [16, 16, 8, 15, 5]);
+        let dict = |n: usize| format!("{{{}}}", (0..n).map(|i| format!("\"{i}\":1")).collect::<Vec<_>>().join(","));
+        assert_eq!(rooms(&[7, 8, 3].map(dict).join(",")), [8, 8, 3]);
     }
 
     /// Removals, keys put back and the compactions behind them keep a `DictMap` in step with a
