@@ -4292,7 +4292,8 @@ fn long_texts_and_their_lines_take_their_memory_once() {
 /// the kernel its heap's free end back each round: many lists of some KB, a dict that grows, two texts of one size, a text
 /// cut to its length (`rows`), and ones a little longer each time, from each place in v2rt that asks malloc for them. What a
 /// program has let go of teaches malloc too, though its heap has a hole at first (`hole`). Small ones of another size each
-/// time take those of before too, also where malloc has them in several heaps.
+/// time take those of before too, also where malloc has them in several heaps, and where its first holes don't serve them and
+/// nothing big was ever let go of (`apart`).
 #[test]
 fn values_made_anew_take_the_memory_of_those_before() {
     let src = r#"func new_pages() { return int(read_file("/proc/self/stat").split(") ")[1].split(" ")[7]) }
@@ -4307,10 +4308,17 @@ let load = n => range(way == "hole" ? n : 0).map(y => range(y, y + 400))
 let clean = load(1500).map(r => r.copy())
 let scaled = clean.map(r => r.copy())
 let small = load(200)
+let kept = range(way == "apart" ? 21 : 0).map(i => "z" * (100000 + i))
+for i in range(len(kept) - 2, 0, -2) { kept.pop(i) }
 func texts(pad, n) {
     let xs = []
     for k in 0..n { xs.push("${pad}${k}") }
     return len(xs)
+}
+func chain(pad, n) {
+    let end = null
+    for k in 0..n { end = [end, "${pad}${k}"] }
+    return n
 }
 let ways = {
     grid: i => grid.map(r => r.copy()),
@@ -4323,6 +4331,7 @@ let ways = {
     range: i => range(400000 + i * 500),
     times: i => "ab" * (1200000 + i * 1000),
     lengths: i => i % 5 == 0 ? [100, 80, 60, 40].map(n => texts("x" * n, 80000)) : 0,
+    apart: i => chain("x" * [100, 80, 60, 40][i % 4], 40000),
     heaps: i => i % 2 == 0 ? texts("x" * [100, 80, 60, 40][div(i, 2) % 4], 500000) : 0,
     hole: i => small.map(r => r.copy()),
     pushed: i => { names.push(str(i)); names.sort() },
@@ -4338,7 +4347,7 @@ print(n < 1500 ? "few" : n)
     let home = home_with(&[("anew.v2", src)]);
     ok(run_in_home(&home.0, &["build", "anew.v2"], &[]));
     // (Each way in a process of its own: what comes first teaches malloc for all that follow.)
-    for way in ["grid", "dict", "both", "rows", "part", "sort", "join", "range", "times", "lengths", "hole", "pushed", "heaps"] {
+    for way in ["grid", "dict", "both", "rows", "part", "sort", "join", "range", "times", "lengths", "apart", "hole", "pushed", "heaps"] {
         // (A debug build would take long over `heaps`: `alloc.rs` has a test of that.)
         for (program, args) in [(PathBuf::from(BIN), vec!["anew.v2", way]), (home.0.join("anew"), vec![way])].into_iter().skip((way == "heaps") as usize) {
             let mut cmd = program_command(&program, &home.0);

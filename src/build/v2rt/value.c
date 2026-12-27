@@ -169,7 +169,17 @@ static __attribute__((noinline)) Obj *batch(size_t c) {
      * The first holes it finds may be others': those are held while it looks on.) */
     for (int i = 0; i < 3 && !p && (p = malloc(CHUNK - 16)) && (uintptr_t)p % CHUNK; i++) others[i] = p, p = NULL;
     for (int i = 0; i < 3; i++) free(others[i]);
-    if (!p && posix_memalign(&p, CHUNK, CHUNK - 16)) out_of_memory(CHUNK);
+    if (!p) {
+        static int told; /* (twice as much is more than 128 KB: malloc would map each by itself) */
+        if (!told) told = at_hand(2 * CHUNK);
+        if (posix_memalign(&p, CHUNK, CHUNK - 16)) out_of_memory(CHUNK);
+        /* An older glibc (Ubuntu 22.04's) sets the few bytes behind it apart, up to 1 KB by where the place it found began, and the
+         * next chunk wouldn't lie there. Made longer than what it sets apart, they join what follows. */
+        size_t few = (uintptr_t)others[0] % CHUNK + 40;
+        void *volatile behind = few <= 1032 ? malloc(few) : NULL;
+        if (behind == (char *)p + CHUNK) behind = realloc(behind, 2000);
+        free(behind);
+    }
     *(Chunk *)p = (Chunk){.next = chunks};
     chunks = p;
     nchunks++;

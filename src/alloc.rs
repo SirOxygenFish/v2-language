@@ -40,6 +40,8 @@ struct Chunks {
     len: usize,
     /// With so many, `give_back` looks at them.
     look_at: usize,
+    /// malloc takes one at a multiple of 64 KB from its heap too.
+    taught: bool,
 }
 
 impl Chunks {
@@ -146,7 +148,22 @@ impl Lists {
             unsafe { System.dealloc(other, any) };
         }
         if p.is_null() {
+            // (Twice as much is more than 128 KB: it would map each by itself.)
+            chunks.taught = chunks.taught || at_hand(2 * CHUNK);
             p = unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK - 16, CHUNK)) };
+            // An older glibc (Ubuntu 22.04's) sets the few bytes behind it apart, up to 1 KB by where the place it found began, and
+            // the next chunk wouldn't lie there. Made longer than what it sets apart, they join what follows.
+            let few = others[0].addr() % CHUNK + 40;
+            if few <= 1032 {
+                // SAFETY: a block of malloc's own, held here alone.
+                unsafe {
+                    let mut behind = std::hint::black_box(libc::malloc(few));
+                    if behind.addr() == p.addr() + CHUNK {
+                        behind = std::hint::black_box(libc::realloc(behind, 2000));
+                    }
+                    libc::free(behind);
+                }
+            }
         }
         if p.is_null() {
             return false;
@@ -177,7 +194,7 @@ unsafe impl Sync for Locked {}
 static SHARED: Locked = Locked(UnsafeCell::new(Shared {
     lists: Lists::new(0),
     batches: [null_mut(); CLASSES],
-    chunks: Chunks { first: null_mut(), len: 0, look_at: 128 },
+    chunks: Chunks { first: null_mut(), len: 0, look_at: 128, taught: false },
 }));
 /// Not a `Mutex`: `fork` takes it in one process and lets it go in two (`shared`).
 static LOCK: AtomicBool = AtomicBool::new(false);
@@ -578,21 +595,30 @@ mod tests {
     }
 
     /// 100 MB of blocks, each time of another size, take the pages of those before: malloc has them in two heaps, and gives the end
-    /// of neither back to the kernel.
+    /// of neither back to the kernel. So too where the first holes it finds have no multiple of 64 KB.
     #[test]
     fn chunks_in_two_heaps_keep_their_pages() {
         // In a process of its own: a thread here may get the heap that another test's thread had.
-        if std::env::var_os("V2_ALLOC_CHILD").is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "alloc::tests::chunks_in_two_heaps_keep_their_pages", "--nocapture"])
-                .env("V2_ALLOC_CHILD", "1")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let Some(holes) = std::env::var_os("V2_ALLOC_HOLES") else {
+            for holes in ["0", "3"] {
+                let out = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "alloc::tests::chunks_in_two_heaps_keep_their_pages", "--nocapture"])
+                    .env("V2_ALLOC_HOLES", holes)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{holes} holes: {}", String::from_utf8_lossy(&out.stderr));
+            }
             return;
-        }
-        let pages = std::thread::spawn(|| unsafe {
+        };
+        let pages = std::thread::spawn(move || unsafe {
             mine();
+            // (What lies between them stays.)
+            let holes: Vec<_> = (0..holes.to_str().unwrap().parse().unwrap())
+                .map(|_| (System.alloc(layout(100_000)), std::hint::black_box(System.alloc(layout(2_000)))).0)
+                .collect();
+            for hole in holes {
+                System.dealloc(hole, layout(100_000));
+            }
             // (A huge page counts as one, or as 512 small ones if the kernel has none at hand.)
             libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
             let new_pages = || {
