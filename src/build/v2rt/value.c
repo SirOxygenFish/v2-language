@@ -454,10 +454,12 @@ void v2_str_grow(V *x, Str *r) {
     v2_decref_obj(&r->h);
 }
 
-/* s += piece (5.1): in place when the slot's string is held by nothing else. One that grows is counted when it is asked
- * for that (a short text is made counted), and stays counted from then on, so len() of it isn't a walk each time (5.4). */
+/* s += piece (5.1): in place when the slot's string is held by nothing else. A count of characters that is known is kept
+ * up, so len() of a text that grows isn't a walk each time (5.4), but not through a piece longer than the text: one put
+ * together from pieces is counted when it is asked for that, not with each of them. */
 void v2_str_append(V *slot, const char *p, size_t n) {
     Str *s = (Str *)slot->o;
+    int64_t chars = s->chars >= 0 && n <= s->len ? s->chars + utf8_chars(p, n) : -1;
     if (s->h.rc == 1) {
         size_t need = s->len + n + 1;
         if (s->cap == 0) {
@@ -466,7 +468,6 @@ void v2_str_append(V *slot, const char *p, size_t n) {
             memcpy(q, s->p, s->len);
             s->p = q;
             s->cap = cap;
-            s->chars = -1;
             v2_held += cap;
         } else if (need > s->cap) {
             size_t cap = s->cap * 2;
@@ -479,10 +480,11 @@ void v2_str_append(V *slot, const char *p, size_t n) {
         s->len += n;
         s->p[s->len] = 0;
         if (s->h.small) s->h.at = 0; /* (its hash) */
-        if (s->chars >= 0) s->chars += utf8_chars(p, n);
+        s->chars = chars;
         return;
     }
     Str *t = v2_str_alloc(s->len + n);
+    t->chars = chars;
     memcpy(t->p, s->p, s->len);
     memcpy(t->p + s->len, p, n);
     uint8_t konst = slot->konst;
@@ -625,7 +627,7 @@ void v2_copy_values(V *to, const V *from, size_t n) {
 
 /* The same of n numbers of that width. */
 static inline void copy_nums(void *to, const void *from, size_t n, size_t width) {
-    if (n && width < 8 || n > 16) {
+    if ((n && width < 8) || n > 16) {
         memcpy(to, from, n * width);
         return;
     }
