@@ -323,7 +323,7 @@ impl From<String> for Str {
             return Str(Repr::Fixed(s.into()));
         }
         s.shrink_to_fit();
-        let chars = s.chars().count();
+        let chars = if s.is_ascii() { s.len() } else { s.chars().count() };
         Str(Repr::Growing(Rc::new(Grown { text: s, chars })))
     }
 }
