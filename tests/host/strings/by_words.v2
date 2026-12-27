@@ -97,6 +97,16 @@ for n in 0..27 {
     must(("\0" * n).replace("\0", "0"), "0" * n, "NUL")
     must(("ab" * n).replace("\0", "0"), "ab" * n, "no NUL")
 }
+// One byte for one in a longer text: it is looked for first (INTERNALS 23.3).
+for n in [57, 63, 64, 65, 66, 71, 72, 73, 130] {
+    must(("a" * n).replace("b", "c"), "a" * n, "none in a longer one")
+    for at in 0..n {
+        let s = "a" * at + "b" + "a" * (n - at - 1)
+        must(s.replace("b", "c"), "a" * at + "c" + "a" * (n - at - 1), "one in a longer one")
+        must(s.replace("a", "b"), "b" * n, "all but one in a longer one")
+        must((s + s).replace("b", "c"), ("a" * at + "c" + "a" * (n - at - 1)) * 2, "two in a longer one")
+    }
+}
 print("replace:", wrong, "wrong")
 
 // -- split, by a separator and by white space, and lines

@@ -534,7 +534,7 @@ static size_t mark(Str *s, size_t k) {
 size_t v2_str_byte(Str *s, int64_t ch) {
     int64_t left = v2_str_chars(s) - ch;
     if (s->chars == (int64_t)s->len) return (size_t)ch;
-    if (left < STEP) {
+    if (left < STEP && left < ch) {
         size_t i = s->len;
         while (left) left -= ((unsigned char)s->p[--i] & 0xC0) != 0x80;
         return i;
@@ -754,9 +754,12 @@ static inline uint32_t hash_of(Str *k) {
 /* (Usually the very text: a key written in the program is one string wherever it is written.) */
 static inline int key_is(const Str *a, const Str *k) { return a == k || (a->len == k->len && v2_same(a->p, k->p, k->len)); }
 
+/* In the first place without a key: one that had a deleted key is taken again, or a key put in and removed over and over
+ * would leave a row of them to pass. */
 static inline void index_put(Index *idx, DIdx x) {
     size_t last = idx->cap - 1, at = x.hash & last;
-    while (idx->at[at].slot != 0) at = (at + 1) & last;
+    while (idx->at[at].slot > 0) at = (at + 1) & last;
+    if (idx->at[at].slot) idx->tomb--;
     idx->at[at] = x;
 }
 
@@ -1116,6 +1119,16 @@ void v2_buf_fmt(Buf *b, const char *fmt, ...) {
 /* From this many bytes on what a buffer holds stays where it is: a copy would take its time, and its memory twice. */
 #define LONG 16384
 
+/* The room bytes at p cut to the n in use. (malloc maps a big block by itself, its data 16 bytes into a page, until one of that
+ * size is freed whole. A cut one never is, and each of many would be mapped anew, so an empty one is.) */
+static void *cut_to(void *p, size_t room, size_t n) {
+    if ((uintptr_t)p % 4096 == 16) {
+        void *volatile whole = malloc(room);
+        free(whole);
+    }
+    return v2_realloc(p, n);
+}
+
 Str *v2_buf_take(Buf *b) {
     Str *s;
     if (b->len < LONG) {
@@ -1126,7 +1139,7 @@ Str *v2_buf_take(Buf *b) {
         s->len = b->len;
         s->cap = b->len + 1;
         s->chars = -1;
-        s->p = v2_realloc(b->p, s->cap);
+        s->p = cut_to(b->p, b->cap, s->cap);
         s->p[s->len] = 0;
         v2_held += s->cap;
     }
@@ -1142,7 +1155,7 @@ Bytes *v2_buf_bytes(Buf *b) {
     } else {
         s = obj_new(sizeof(Bytes), T_BYTES);
         s->len = b->len;
-        s->p = v2_realloc(b->p, s->len);
+        s->p = cut_to(b->p, b->cap, s->len);
         v2_held += s->len;
     }
     *b = (Buf){0};

@@ -321,6 +321,13 @@ impl From<String> for Str {
         if s.len() < LONG {
             return Str(Repr::Fixed(s.into()));
         }
+        // (malloc maps a big block by itself, its data 16 bytes into a page, until one of that size is let go of whole.
+        // One cut to its text never is, and each of many would be mapped anew, so an empty one is.)
+        if s.as_ptr() as usize % 4096 == 16 {
+            let mut whole = String::new();
+            let _ = whole.try_reserve_exact(s.capacity());
+            drop(std::hint::black_box(whole));
+        }
         s.shrink_to_fit();
         let chars = s.chars().count();
         Str(Repr::Growing(Rc::new(Grown { text: s, chars })))
@@ -411,28 +418,32 @@ impl Index {
         Index { places: vec![(0, FREE); (n * 3).next_power_of_two()], used: 0 }
     }
 
-    /// `k`'s place and slot, or the free place where its search ended.
+    /// `k`'s place and slot, or the place for it: the first one its search met whose key was removed, else the
+    /// free one where it ended. (One key put in and removed over and over would leave a row of places to pass.)
     #[inline]
     fn find(&self, h: u32, k: &str, slots: &[Option<(Rc<str>, Value)>]) -> Result<(usize, usize), usize> {
         let last = self.places.len() - 1;
         let mut at = h as usize & last;
+        let mut gone = None;
         loop {
             let (hash, slot) = self.places[at];
             if slot == FREE {
-                return Err(at);
+                return Err(gone.unwrap_or(at));
             }
-            if hash == h && slot != GONE && matches!(&slots[slot as usize - 1], Some((key, _)) if std::ptr::eq(&**key, k) || **key == *k) {
+            if slot == GONE {
+                gone = gone.or(Some(at));
+            } else if hash == h && matches!(&slots[slot as usize - 1], Some((key, _)) if std::ptr::eq(&**key, k) || **key == *k) {
                 return Ok((at, slot as usize - 1));
             }
             at = (at + 1) & last;
         }
     }
 
-    /// A key that isn't in, at the free place `at`.
+    /// A key that isn't in, at the place `at` that `find` gave.
     #[inline]
     fn put(&mut self, at: usize, h: u32, slot: usize) {
+        self.used += usize::from(self.places[at].1 == FREE);
         self.places[at] = (h, u32::try_from(slot + 1).ok().filter(|&s| s != GONE).expect("a dict of under 4 billion entries"));
-        self.used += 1;
         if self.used * 3 > self.places.len() * 2 {
             self.grow();
         }
@@ -1228,5 +1239,24 @@ mod tests {
         assert!((0..20).all(|n| matches!(map.get(&format!("k{n}")), Some(Value::Int(m)) if *m == n)));
         let places = map.index.as_ref().expect("an index").places.len();
         assert!(places <= 128, "{places} places for 20 keys");
+    }
+
+    /// A key put in and removed over and over takes one place again and again: the places of removed keys, which
+    /// a search has to pass, don't get more.
+    #[test]
+    fn a_dict_index_uses_the_place_of_a_removed_key_again() {
+        let mut map: DictMap = (0..1_000).map(|n| (Rc::from(format!("k{n}")), Value::Int(n))).collect();
+        let gone = |map: &DictMap| map.index.as_ref().expect("an index").places.iter().filter(|p| p.1 == GONE).count();
+        for n in 0..300 {
+            for key in ["one", "two", "three"] {
+                map.insert(Rc::from(key), Value::Int(n));
+                assert!(matches!(map.get(key), Some(Value::Int(m)) if *m == n));
+            }
+            for key in ["two", "one", "three"] {
+                assert!(map.remove(key).is_some() && !map.contains_key(key));
+            }
+            assert!(gone(&map) <= 3, "{} places of removed keys", gone(&map));
+        }
+        assert!((0..1_000).all(|n| matches!(map.get(&format!("k{n}")), Some(Value::Int(m)) if *m == n)) && map.len() == 1_000);
     }
 }

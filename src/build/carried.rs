@@ -687,7 +687,7 @@ impl Dec<'_> {
 
     fn error(&mut self) -> Rc<ErrorValue> {
         let (kind, message) = (self.r.str(), self.r.str());
-        let mut e = ErrorValue::with_data(kind, message, Value::Null);
+        let mut e = ErrorValue::with_data(kind, message.into(), Value::Null);
         e.data = self.value();
         e.cause = self.value();
         if let Some(hint) = self.r.opt() {
@@ -1626,7 +1626,7 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
             },
             Ok(None) => {}
             Err(Flow::Error(e)) if &*e.kind == "LangNotFoundError" => {
-                let fields = [Some(e.message.clone()), e.hint.get().cloned(), e.detail.get().cloned()].map(|f| f.map(|t| t.to_string()).unwrap_or_default());
+                let fields = [Some(&*e.message), e.hint.get().map(|t| &**t), e.detail.get().map(|t| &**t)].map(Option::unwrap_or_default);
                 out.retain(|(n, _)| *n != lang);
                 out.push((lang, fields.join("\0").into_bytes()));
                 continue;

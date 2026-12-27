@@ -137,11 +137,11 @@ static inline void put_some(char *to, uint64_t w, size_t n) {
     }
 }
 
-/* s with `turn(word, a, b)` of its words, the last of which has bytes of the one before where they don't come out even.
- * `turn` treats a byte the same wherever it is, and gives as many characters. */
-static inline __attribute__((always_inline)) V by_words(Str *s, uint64_t (*turn)(uint64_t, uint64_t, uint64_t), uint64_t a, uint64_t b) {
+/* s with `turn(word, a, b)` of its words from byte `from` on (nothing changes before it), the last of which has bytes of the
+ * one before where they don't come out even. `turn` treats a byte the same wherever it is, and gives as many characters. */
+static inline __attribute__((always_inline)) V by_words(Str *s, size_t from, uint64_t (*turn)(uint64_t, uint64_t, uint64_t), uint64_t a, uint64_t b) {
     const char *p = s->p;
-    size_t n = s->len, step = n < 8 ? n : 8, last = n - step, i = 0;
+    size_t n = s->len, step = n < 8 ? n : 8, last = n - step, i = from < last ? from : last;
     for (uint64_t w; w = some(p + i, step), turn(w, a, b) == w; i = i + 8 < last ? i + 8 : last)
         if (i == last) return itself(s);
     Str *to = v2_str_alloc(n);
@@ -175,7 +175,7 @@ void v2_case(const char *s, size_t n, int upper, Buf *out);
 static int case_map(V *self, V *out, int upper) {
     Str *s = (Str *)self->o;
     if (v2_chars(s) == (int64_t)s->len) {
-        v2_put(out, by_words(s, other_case, upper ? 'a' : 'A', 0));
+        v2_put(out, by_words(s, 0, other_case, upper ? 'a' : 'A', 0));
         return 0;
     }
     Buf b = {0};
@@ -267,7 +267,10 @@ int v2m_str_replace(V *self, V *a, int site, V *out) {
     if (v2_arg_str(a[0], "str.replace", "old", &old) || v2_arg_str(a[1], "str.replace", "new", &new)) return 1;
     if (!old->len) return v2_fail("ValueError", "str.replace() argument 'old' must not be empty");
     if (old->len == 1 && new->len == 1) {
-        v2_put(out, by_words(s, swapped, ONES * (unsigned char)old->p[0], ONES * (unsigned char)(old->p[0] ^ new->p[0])));
+        /* (In a long text `memchr` is the quicker one to find where to begin.) */
+        const char *first = s->len > 64 ? memchr(s->p, old->p[0], s->len) : s->p;
+        uint64_t from = ONES * (unsigned char)old->p[0], turn = ONES * (unsigned char)(old->p[0] ^ new->p[0]);
+        v2_put(out, first ? by_words(s, (size_t)(first - s->p), swapped, from, turn) : itself(s));
         return 0;
     }
     size_t start = 0;

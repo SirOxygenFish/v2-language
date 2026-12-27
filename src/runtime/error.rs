@@ -3,7 +3,7 @@
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use super::value::Value;
+use super::value::{Str, Value};
 use crate::syntax::span::{shown_path, shown_text, SourceMap, Span};
 use crate::syntax::Diag;
 
@@ -13,7 +13,7 @@ use crate::syntax::Diag;
 pub struct ErrorValue {
     /// The `type` field: `ValueError`, `KeyError`, …
     pub kind: Rc<str>,
-    pub message: Rc<str>,
+    pub message: Str,
     pub data: Value,
     pub lang: Option<Rc<str>>,
     pub foreign_type: Option<Rc<str>>,
@@ -91,11 +91,11 @@ impl Drop for ErrorValue {
 }
 
 impl ErrorValue {
-    pub fn new(kind: &str, message: impl Into<Rc<str>>) -> ErrorValue {
+    pub fn new(kind: &str, message: impl Into<Str>) -> ErrorValue {
         ErrorValue::with_data(kind.into(), message.into(), Value::Null)
     }
 
-    pub fn with_data(kind: Rc<str>, message: Rc<str>, data: Value) -> ErrorValue {
+    pub fn with_data(kind: Rc<str>, message: Str, data: Value) -> ErrorValue {
         ErrorValue {
             kind,
             message,
@@ -135,12 +135,12 @@ impl Flow {
 }
 
 /// An unraised error as a `Flow`; the interpreter adds the location (5.9).
-pub fn flow(kind: &str, message: impl Into<Rc<str>>) -> Flow {
+pub fn flow(kind: &str, message: impl Into<Str>) -> Flow {
     Flow::Error(Rc::new(ErrorValue::new(kind, message)))
 }
 
 /// `flow`, as the `Err` of a result.
-pub fn fail<T>(kind: &str, message: impl Into<Rc<str>>) -> Exec<T> {
+pub fn fail<T>(kind: &str, message: impl Into<Str>) -> Exec<T> {
     Err(flow(kind, message))
 }
 
@@ -149,11 +149,11 @@ pub fn whole(got: &Value) -> Option<&'static str> {
     matches!(got, Value::Float(_)).then_some("V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(len(xs), 2)]")
 }
 
-pub fn type_error<T>(message: impl Into<Rc<str>>) -> Exec<T> {
+pub fn type_error<T>(message: impl Into<Str>) -> Exec<T> {
     fail("TypeError", message)
 }
 
-pub fn value_error<T>(message: impl Into<Rc<str>>) -> Exec<T> {
+pub fn value_error<T>(message: impl Into<Str>) -> Exec<T> {
     fail("ValueError", message)
 }
 

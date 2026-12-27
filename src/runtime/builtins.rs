@@ -12,7 +12,7 @@ use super::error::{fail, flow, type_error, value_error, Exec, Flow};
 use super::interp::Interp;
 use super::methods::int_arg;
 use super::ops::{binop, handle_hint, order};
-use super::value::{float_str, quoted_text, DictMap, Value};
+use super::value::{float_str, quoted_text, DictMap, Str, Value};
 use crate::codec::json;
 use crate::engines::process::{self, stop_if_interrupted};
 use crate::engines::resolve::{first_program, Lookup};
@@ -297,7 +297,7 @@ pub struct Out {
     held: bool,
     /// Output that couldn't be written and whose `IOError` never reached the program (a block's
     /// own error won): the end of the run reports it (6.5).
-    pub lost: Option<Rc<str>>,
+    pub lost: Option<Str>,
     /// A built program's runtime (23.6): every write goes out at once.
     direct: bool,
 }
@@ -1952,9 +1952,9 @@ fn error(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     if matches!(args[1], Value::Null) {
         return fail("ArityError", format!("error() needs a type and a message, as in error(\"ValueError\", \"{kind}\"); throw \"{kind}\" throws a plain Error"));
     }
-    let message = str_arg(&args[1], "error", "message")?;
-    let data = args[2].clone();
-    Ok(Value::Error(Rc::new(super::error::ErrorValue::with_data(kind.into(), message.into(), data))))
+    str_arg(&args[1], "error", "message")?;
+    let [Value::Str(kind), Value::Str(message), data] = &args[..] else { unreachable!("two strs and any data") };
+    Ok(Value::Error(Rc::new(super::error::ErrorValue::with_data(kind.into(), message.clone(), data.clone()))))
 }
 
 #[cfg(test)]

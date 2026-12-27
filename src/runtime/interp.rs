@@ -569,7 +569,7 @@ impl Interp {
         r.map_err(|f| self.raise(f, span))
     }
 
-    pub(crate) fn fail_at<T>(&self, kind: &str, message: impl Into<Rc<str>>, span: Span) -> Exec<T> {
+    pub(crate) fn fail_at<T>(&self, kind: &str, message: impl Into<Str>, span: Span) -> Exec<T> {
         self.at(fail(kind, message), span)
     }
 
@@ -888,7 +888,7 @@ impl Interp {
     fn throw_value(&mut self, v: Value, keyword: Span) -> Flow {
         let err = match v {
             Value::Error(err) => err,
-            Value::Str(m) => Rc::new(ErrorValue::new("Error", &m)),
+            Value::Str(m) => Rc::new(ErrorValue::new("Error", m)),
             other => {
                 let msg = format!("throw expects an error or a str, got {}", other.type_name());
                 Rc::new(ErrorValue::new("TypeError", msg))
@@ -2251,7 +2251,7 @@ impl Interp {
         let span = e.span.get();
         Ok(match n {
             "type" => Value::Str(e.kind.clone().into()),
-            "message" => Value::Str(e.message.clone().into()),
+            "message" => Value::Str(e.message.clone()),
             "file" => span.map_or(Value::Null, |s| Value::Str(self.sm.file(s.file).display.clone().into())),
             "line" => span.map_or(Value::Null, |s| Value::Int(s.line as i64)),
             "col" => span.map_or(Value::Null, |s| Value::Int(s.col as i64)),

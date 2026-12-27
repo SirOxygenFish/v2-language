@@ -241,7 +241,7 @@ impl Reader<'_> {
     fn error(&mut self) -> Rc<ErrorValue> {
         let kind = self.str();
         let message = self.str();
-        let mut e = ErrorValue::with_data(kind, message, Value::Null);
+        let mut e = ErrorValue::with_data(kind, message.into(), Value::Null);
         e.lang = self.opt();
         e.foreign_type = self.opt();
         if self.byte() == 1 {

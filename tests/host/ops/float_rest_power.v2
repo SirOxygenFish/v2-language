@@ -1,0 +1,42 @@
+// `%` and `**` of floats, and of a float and an int, are done in place by machine code (INTERNALS 5.13): the same numbers and
+// the same errors as anywhere else (DOCS 3.4: the rest follows the sign of the divisor).
+func say(f) {
+    try { return str(f()) } catch e { return "${e.type}: ${e.message}" }
+}
+// Each by a function that a loop has made machine code of, then once more with values of other kinds.
+func rest(x, y) { return x % y }
+func power(x, y) { return x ** y }
+func rest_2(x) { return x % 2 }
+func rest_0(x) { return x % 0 }
+func power_2(x) { return x ** 2 }
+func power_less(x) { return x ** -1 }
+func many(f, g) {
+    let r = 0.0
+    for i in 0..300 { r = f(i + 0.5, 2.0) + g(i + 0.5) }
+    return r
+}
+print(many(rest, rest_2), many(power, power_2), many(rest, power_less))
+let inf = float("inf")
+let xs = [5.5, -5.5, 0.0, -0.0, 6.0, -6.0, 7, -7, 0, inf, -inf, float("nan"), 1e300]
+for y in [3.0, -3.0, 0.75, 2, -2, 0.0, 0, inf, -inf] {
+    print(y, xs.map(x => say(() => rest(x, y))).join("  "))
+}
+for y in [2.0, 0.5, -1.0, 0.0, 3, -2, 0, inf, -inf] {
+    print(y, xs.map(x => say(() => power(x, y))).join("  "))
+}
+for f in [rest_2, rest_0, power_2, power_less] { print(xs.map(x => say(() => f(x))).join("  ")) }
+for x in ["a", null, [1], true] { print(say(() => rest(x, 2.0)), "|", say(() => power(2.0, x)), "|", say(() => power_2(x)), "|", say(() => rest_2(x))) }
+
+// Values made on the way, names set to themselves, and conditions.
+func on(n) {
+    let x = 7.25
+    let t = 0.0
+    for i in 0..n {
+        t += (x + i) % (x - 5) + (x * 2) ** (i % 3) - (x % 3) ** 2
+        x = x % 5.5
+        x = x ** 1.5 + 1
+        if x % 2 > 1.5 || x ** 2 < 4 { t -= 1 }
+    }
+    return t
+}
+print(round(on(100), 6), round(on(5), 6))

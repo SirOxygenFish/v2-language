@@ -1,0 +1,37 @@
+// Lists and dicts are equal when what they hold is, however deep a difference lies (DOCS 3.4). The values come from JSON,
+// so a build knows nothing of their kinds.
+let same = [
+    ["[[1]]", "[[1]]"], ["[[1]]", "[[1.0]]"], ["[[]]", "[[]]"], ["[{}]", "[{}]"], ["[[1, \"x\"]]", "[[1.0, \"x\"]]"],
+    ["[[[1, 2], [3]], null]", "[[[1, 2], [3]], null]"], ["[{\"a\": [1, 2]}]", "[{\"a\": [1.0, 2]}]"],
+    ["{\"a\": {\"b\": [null, true, \"x\"]}}", "{\"a\": {\"b\": [null, true, \"x\"]}}"],
+    ["[{\"a\": 1, \"b\": [2]}]", "[{\"b\": [2], \"a\": 1}]"], ["[[true, false], [0.5]]", "[[true, false], [0.5]]"],
+]
+let other = [
+    ["[[1]]", "[[2]]"], ["[[1]]", "[[1, 1]]"], ["[[1]]", "[[1.5]]"], ["[[1]]", "[[true]]"], ["[[0]]", "[[false]]"], ["[[null]]", "[[false]]"],
+    ["[[]]", "[{}]"], ["[[]]", "[null]"], ["[[1, 2]]", "[[2, 1]]"], ["[[1, \"x\"]]", "[[1, \"y\"]]"], ["[[\"1\"]]", "[[1]]"], ["[[true]]", "[[false]]"],
+    ["[[[1, 2], [3]], null]", "[[[1, 2], [4]], null]"], ["[[[1, 2], []]]", "[[[1, 2], [[]]]]"], ["[1, [2]]", "[1, [3]]"],
+    ["[{\"a\": 1}]", "[{\"a\": 2}]"], ["[{\"a\": 1}]", "[{\"b\": 1}]"], ["[{\"a\": 1}]", "[{\"a\": 1, \"b\": 1}]"], ["[{\"a\": null}]", "[{}]"], ["[{\"a\": null}]", "[{\"b\": null}]"],
+    ["{\"a\": {\"b\": [null, true, \"x\"]}}", "{\"a\": {\"b\": [null, true, \"y\"]}}"], ["{\"a\": [1]}", "{\"a\": [2]}"], ["{\"a\": {\"c\": 1}}", "{\"a\": {\"c\": 2}}"], ["{\"a\": []}", "{\"a\": {}}"],
+]
+
+func wrong(pairs, want) {
+    let n = 0
+    for p in pairs {
+        for way in [[0, 1], [1, 0]] {
+            let a = from_json(p[way[0]])
+            let b = from_json(p[way[1]])
+            let at = want ? 1 : -1
+            let got = [a == b, !(a != b), a in [null, b], a in [b, null, 1], [null, b].index_of(a) == 1, {k: a} == {k: b}, [a, 1] == [b, 1], [[null, a]] == [[null, b]]]
+            for i, g in got {
+                if g != want {
+                    n += 1
+                    print(p, way, "way", i)
+                }
+            }
+            if [null, b].index_of(a) != at { n += 1 }
+        }
+    }
+    return n
+}
+print("the same:", len(same), "pairs,", wrong(same, true), "wrong")
+print("not the same:", len(other), "pairs,", wrong(other, false), "wrong")

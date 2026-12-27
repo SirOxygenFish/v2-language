@@ -99,6 +99,8 @@ struct St {
     // `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` where `ops::binop` doesn't fail: 1, done; 2, done and the jump
     // taken; 0, nothing done.
     uint64_t (*bin)(St *, uint64_t);
+    // `x % y` (y not 0) and `x ** y` (not 0 to a power under 0) of floats.
+    double (*rem)(double, double), (*pow)(double, double);
     // The strings of one ASCII character, by the character, and the kinds' names, by the tag; two long strings
     // known to be all ASCII, by their text's address (strings.rs `CharCache`, which holds them, so that the
     // address stays theirs).
@@ -111,7 +113,7 @@ struct St {
 };
 // machine.rs checks the same offsets of its `St`, jit/mod.rs those of its `Cache`.
 static_assert(offsetof(St, call) == 8 * 8 && offsetof(St, code) == 9 * 8 && offsetof(St, floor) == 12 * 8);
-static_assert(offsetof(St, epoch) == 15 * 8 && offsetof(St, rets) == 17 * 8 && sizeof(St) == 25 * 8);
+static_assert(offsetof(St, epoch) == 15 * 8 && offsetof(St, rets) == 17 * 8 && sizeof(St) == 27 * 8);
 static_assert(offsetof(Counts, at) == 8 && offsetof(Counts, ticks) == 16);
 static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && offsetof(Cache, nregs) == 40);
 static_assert(offsetof(Cache, filled) == 56 && offsetof(Cache, defaults) == 72 && sizeof(Cache) == 88);
@@ -232,11 +234,11 @@ PN int64_t op_vm(Reg *r, St *st) { VM_HELPER; }
         }                                                                              \
         VM_HELPER;                                                                     \
     } while (0)
-// `**` and `in`, and the slow path of `%`.
+// `in`, and the slow path of `+ - *` and the comparisons with an immediate.
 PN int64_t op_bin(Reg *r, St *st) { BIN_HELPER; }
 
-// The slow path of `+ - * /` and the comparisons: two numbers, a float among them (or `/` of two
-// ints), as `ops::binop` does them; anything else `BIN_HELPER`'s, as is a division by zero. Only
+// The slow path of `+ - * %` and the comparisons, and `/` and `**`: two numbers, a float among them (or `/` of
+// two ints), as `ops::binop` does them; anything else `BIN_HELPER`'s, as is a division by zero. Only
 // these stencils use the float registers, for a register's payload alone (8 bytes: no stall). The
 // left side is `_JIT_A`, the right `_JIT_B` or the immediate; `_JIT_N` has bit 0 when the left is a
 // temporary, bit 1 when the right is. `x op= y` has its target as both `_JIT_A` and `_JIT_D`.
@@ -271,18 +273,21 @@ FL static inline void put_float(Reg *d, double x) {
         ELSE                                                                           \
         BIN_HELPER;                                                                    \
     }
-// Two strings compared (`_JIT_N` as for numbers): whether it was done, `order` then under, at or over 0.
-// By their bytes, eight at a time: an `Rc`'s allocation is whole words. A temporary is let go of, its
-// string held elsewhere too: by one more where both sides are one string and temporaries.
-static inline int texts(Reg *a, Reg *b, int64_t *order) {
+#define LONG_TEXT 192
+// Two strings compared (`_JIT_N` as for numbers): whether it was done, `order` then under, at or over 0;
+// `same`: only whether it is 0 counts. By their bytes, eight at a time: an `Rc`'s allocation is whole words.
+// (Long ones are the helper's, whose `memcmp` is quicker.) A temporary is let go of, its string held
+// elsewhere too: by one more where both sides are one string and temporaries.
+static inline int texts(Reg *a, Reg *b, int same, int64_t *order) {
     if (!IS(a, T_STR) || !IS(b, T_STR) || !a->w[1] || !b->w[1]) return 0;
     int64_t least = 2 + (U(_JIT_N) == 3 && a->w[1] == b->w[1]);
     if ((U(_JIT_N) & 1) && *(int64_t *)a->w[1] < least) return 0;
     if ((U(_JIT_N) & 2) && *(int64_t *)b->w[1] < least) return 0;
     const uint64_t *p = (const uint64_t *)(a->w[1] + RC_VALUE), *q = (const uint64_t *)(b->w[1] + RC_VALUE);
-    uint64_t n = a->w[2], m = b->w[2], len = n < m ? n : m;
+    uint64_t n = a->w[2], m = b->w[2], len = p == q || (same && n != m) ? 0 : n < m ? n : m;
+    if (len > LONG_TEXT) return 0;
     *order = (n > m) - (n < m);
-    for (uint64_t i = 0; p != q && i < len; i += 8) {
+    for (uint64_t i = 0; i < len; i += 8) {
         uint64_t x = p[i / 8], y = q[i / 8];
         if (len - i < 8) {
             uint64_t mask = ~0ull >> (64 - 8 * (len - i));
@@ -306,7 +311,7 @@ static inline int texts(Reg *a, Reg *b, int64_t *order) {
 }
 // The register `_JIT_D` once the temporaries are gone: one of them, or plain.
 #define TD (PLAIN(REG(_JIT_D)) || ((U(_JIT_N) & 1) && HOLE(_JIT_D) == HOLE(_JIT_A)) || ((U(_JIT_N) & 2) && HOLE(_JIT_D) == HOLE(_JIT_B)))
-#define TEXTS(OK, DO) { int64_t order; if ((OK) && texts(REG(_JIT_A), REG(_JIT_B), &order)) DO; }
+#define TEXTS(OK, OP, DO) { int64_t order; if ((OK) && texts(REG(_JIT_A), REG(_JIT_B), (1 OP 0) == (-1 OP 0), &order)) DO; }
 #define FRR(exact) number(REG(_JIT_B), exact, &q)
 #define FRI(exact) (q = (double)IMM, 2)
 #define FD PLAIN(REG(_JIT_D))
@@ -352,9 +357,13 @@ FARITH(op_fsub, -)
 FARITH(op_fmul, *)
 FLOATS(op_fdiv_rr, FRR, 0, 1, FD && q != 0, FPUT(p / q))
 FLOATS(op_fdiv_ri, FRI, 0, 1, FD && q != 0, FPUT(p / q))
+FLOATS(op_frem_rr, FRR, 0, 0, FD && q != 0, FPUT(st->rem(p, q)))
+FLOATS(op_frem_ri, FRI, 0, 0, FD && q != 0, FPUT(st->rem(p, q)))
+FLOATS(op_fpow_rr, FRR, 0, 0, FD && (p != 0 || q >= 0), FPUT(st->pow(p, q)))
+FLOATS(op_fpow_ri, FRI, 0, 0, FD && (p != 0 || q >= 0), FPUT(st->pow(p, q)))
 #define FCMP(name, OP)                                                                 \
-    FLOATS_OR(op_f##name##_rr, FRR, 1, 0, FD, FBOOL(p OP q), TEXTS(TD, FBOOL(order OP 0))) \
-    FLOATS_OR(op_fj##name##_rr, FRR, 1, 0, 1, FJUMP(p OP q), TEXTS(1, FJUMP(order OP 0)))
+    FLOATS_OR(op_f##name##_rr, FRR, 1, 0, FD, FBOOL(p OP q), TEXTS(TD, OP, FBOOL(order OP 0))) \
+    FLOATS_OR(op_fj##name##_rr, FRR, 1, 0, 1, FJUMP(p OP q), TEXTS(1, OP, FJUMP(order OP 0)))
 FCMP(lt, <)
 FCMP(le, <=)
 FCMP(gt, >)

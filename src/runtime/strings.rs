@@ -18,6 +18,12 @@ pub fn find(s: &str, sub: &str) -> Option<usize> {
     (0..=last).find(|&i| text[i] == *first && text[i + 1..].starts_with(rest))
 }
 
+/// `s.contains(sub)`, a short text walked too. In a long one `str::contains` compares 16 places at a time,
+/// which `str::find` doesn't.
+pub fn holds(s: &str, sub: &str) -> bool {
+    if s.len() < SHORT { find(s, sub).is_some() } else { s.contains(sub) }
+}
+
 struct CharIndex {
     /// The indexed string; the `Weak` keeps the allocation, so its address can't be reused, and
     /// it stops `s += piece` from growing the string in place, which would make the entry wrong.

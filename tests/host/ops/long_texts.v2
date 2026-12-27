@@ -1,0 +1,64 @@
+// Two texts compared, and one looked for in another, at every length where machine code or the runtime changes its way
+// (INTERNALS 5.13, 23.3): names, values made for the comparison alone, a grown text, in a loop and out of it.
+let wrong = 0
+func must(got, want, what) {
+    if got != want {
+        wrong += 1
+        if wrong < 9 { print("wrong:", what, got, want) }
+    }
+}
+// `order` is under, at or over 0 as a goes before, with or after b.
+func compared(a, b, order, what) {
+    let grown = ""
+    grown += a
+    for i in 0..3 {
+        must([a == b, a != b, a < b, a <= b, a > b, a >= b], [order == 0, order != 0, order < 0, order <= 0, order > 0, order >= 0], what)
+        must(a[:] + "" == b + "", order == 0, what + ", made for it")
+        must(a + "" < b, order < 0, what + ", the left one made for it")
+        must(a >= b + "", order >= 0, what + ", the right one made for it")
+        must([grown == b, grown < b, b == grown], [order == 0, order < 0, order == 0], what + ", grown")
+        if a == b { must(order, 0, what + ", a condition") } else { must(order != 0, true, what + ", a condition") }
+        while a > b { must(order > 0, true, what + ", a loop"); break }
+    }
+}
+for n in [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 190, 191, 192, 193, 194, 199, 200, 201, 255, 256, 257, 1000] {
+    for unit in ["abcdefgh", "żółć"] {
+        let s = (unit * (div(n, len(unit)) + 1))[:n]
+        compared(s, s, 0, "itself")
+        compared(s, s + "", 0, "the same text")
+        compared(s, s + "a", -1, "one letter longer")
+        compared(s + "\0", s, 1, "one NUL longer")
+        if n > 0 {
+            for at in [0, div(n, 2), n - 1] {
+                let other = s[:at] + "\u{1}" + s[at + 1:]
+                compared(s, other, 1, "another letter at ${at} of ${n}")
+                compared(other, s, -1, "another letter at ${at} of ${n}, turned round")
+                compared(s, other + "zz", 1, "another letter and longer")
+            }
+        }
+    }
+}
+print("compared:", wrong, "wrong")
+
+func looked_for(n, unit) {
+    let s = (unit * (div(n, len(unit)) + 1))[:n]
+    must("" in s, true, "nothing in ${n}")
+    must(s in s, true, "itself")
+    must(s + "!" in s, false, "a longer one")
+    for k in [1, 2, 3, 31, 32, 33, 40] {
+        let what = ("<" + "=" * k)[:k - 1] + ">"
+        must(what in s, false, "${k} not in ${n}")
+        for at in [0, 1, div(n, 2), n - 1, n] {
+            if at < 0 || at > n { continue }
+            let t = s[:at] + what + s[at:]
+            must([what in t, what not in t, t.index_of(what), what + "" in t + ""], [true, false, at, true], "${k} at ${at} of ${n}")
+            must(what in t[:at] + what[:k - 1] + s[at:], false, "${k} but its end, at ${at} of ${n}")
+        }
+    }
+}
+for n in [0, 1, 2, 15, 16, 17, 31, 32, 33, 61, 62, 63, 64, 65, 66, 127, 128, 129, 500] {
+    looked_for(n, "abcdefgh")
+    looked_for(n, "żółć")
+    looked_for(n, "=")
+}
+print("looked for:", wrong, "wrong")

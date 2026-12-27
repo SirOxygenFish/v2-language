@@ -45,6 +45,8 @@ struct St {
     rets: *mut *const u8,
     interrupted: *const bool,
     bin: extern "C" fn(&mut St, u64) -> u64,
+    rem: extern "C" fn(f64, f64) -> f64,
+    pow: extern "C" fn(f64, f64) -> f64,
     /// `Str::chars`, `Value::kinds` and `CharCache::known`.
     chars: *const Value,
     kinds: *const Value,
@@ -67,7 +69,7 @@ struct St {
 const _: () = {
     use std::mem::offset_of;
     assert!(offset_of!(St, call) == 8 * 8 && offset_of!(St, code) == 9 * 8 && offset_of!(St, floor) == 12 * 8);
-    assert!(offset_of!(St, epoch) == 15 * 8 && offset_of!(St, rets) == 17 * 8 && offset_of!(St, interp) == 25 * 8);
+    assert!(offset_of!(St, epoch) == 15 * 8 && offset_of!(St, rets) == 17 * 8 && offset_of!(St, interp) == 27 * 8);
 };
 
 /// A helper's body, a panic in it kept in `st` (`failed` is returned then: the stencil goes to its
@@ -338,20 +340,19 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             fast(&OP_LIT, v)
         }
         // `/` and `**` have no int stencil.
-        Op::Bin { op: BinOp::Pow, .. } | Op::BinI { op: BinOp::Pow, .. } => sure(&OP_BIN, v),
-        Op::Bin { op: BinOp::Div, dst, a, b, .. } => {
+        Op::Bin { op: op @ (BinOp::Div | BinOp::Pow), dst, a, b, .. } => {
             v.d = reg(dst);
             v.a = reg(a);
             v.b = reg(b);
             v.n = temps(a, b);
-            sure(&OP_FDIV_RR, v)
+            sure(float(op), v)
         }
-        Op::BinI { op: BinOp::Div, dst, a, imm, .. } => {
+        Op::BinI { op: op @ (BinOp::Div | BinOp::Pow), dst, a, imm, .. } => {
             v.d = reg(dst);
             v.a = reg(a);
             v.imm = i64::from(imm);
             v.n = i64::from(temp(a));
-            sure(&OP_FDIV_RI, v)
+            sure(if op == BinOp::Div { &OP_FDIV_RI } else { &OP_FPOW_RI }, v)
         }
         Op::Bin { op, dst, a, b, .. } => {
             let Some(s) = bin_rr(op) else { return sure(&OP_BIN, v) };
@@ -367,7 +368,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.a = reg(a);
             v.imm = i64::from(imm);
             v.n = i64::from(temp(a));
-            numeric(pick2(s, a), &OP_BIN, v)
+            numeric(pick2(s, a), if op == BinOp::Rem { &OP_FREM_RI } else { &OP_BIN }, v)
         }
         Op::JumpCmp { op, a, b, to, .. } => {
             let Some(s) = jcmp_rr(op) else { return step };
@@ -633,6 +634,9 @@ fn float(op: BinOp) -> &'static Stencil {
         BinOp::Add => &OP_FADD_RR,
         BinOp::Sub => &OP_FSUB_RR,
         BinOp::Mul => &OP_FMUL_RR,
+        BinOp::Div => &OP_FDIV_RR,
+        BinOp::Rem => &OP_FREM_RR,
+        BinOp::Pow => &OP_FPOW_RR,
         BinOp::Lt => &OP_FLT_RR,
         BinOp::Le => &OP_FLE_RR,
         BinOp::Gt => &OP_FGT_RR,
@@ -742,6 +746,14 @@ extern "C" fn bin(st: &mut St, pc: u64) -> u64 {
         let (interp, code) = unsafe { (&mut *st.interp, &*st.code) };
         interp.machine_bin(code, st.base, unsafe { *code.ops.get_unchecked(pc as usize) })
     })
+}
+
+extern "C" fn rem(x: f64, y: f64) -> f64 {
+    crate::runtime::ops::floor_rem_float(x, y)
+}
+
+extern "C" fn pow(x: f64, y: f64) -> f64 {
+    x.powf(y)
 }
 
 /// Debug builds: `V2_TEST_PANIC_STEP` panics in the step and in the VM's code for an op (`op`),
@@ -1165,6 +1177,8 @@ impl Interp {
             rets,
             interrupted: crate::engines::process::INTERRUPTED.as_ptr(),
             bin,
+            rem,
+            pow,
             chars: crate::runtime::value::Str::chars(),
             kinds: Value::kinds(),
             ascii,

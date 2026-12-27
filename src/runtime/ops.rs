@@ -387,7 +387,7 @@ pub fn contains(y: &Value, x: &Value) -> Exec<bool> {
         // Keys are strings, so anything else is simply not a key (5.3).
         Value::Dict(d) => Ok(matches!(x, Value::Str(k) if d.borrow().contains_key(k))),
         Value::Str(s) => match x {
-            Value::Str(sub) => Ok(super::strings::find(s, sub).is_some()),
+            Value::Str(sub) => Ok(super::strings::holds(s, sub)),
             other => type_error(format!("'in' on a str needs a str, got {}{}", other.type_name(), handle_hint(other, "h in text", "text.includes(h)", "text:find(h, 1, true) ~= nil"))),
         },
         Value::Bytes(b) => match x {

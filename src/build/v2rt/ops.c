@@ -25,29 +25,34 @@ static inline __attribute__((always_inline)) int same_at(const V *a, const V *b)
     case T_FLOAT: return a->f == b->f;
     case T_STR: return v2_is_text(a, (Str *)b->o);
     }
-    return -1;
+    return a->o == b->o ? 1 : -1;
 }
 
 int v2_same_at(const V *a, const V *b) { return same_at(a, b); }
 
-static int eq_at(V a, V b, int depth, int *out);
+static int eq_objs(V a, V b, int depth, int *out);
+
+/* (By pointers: a value written for one and read back whole at once would wait for it.) */
+static int eq_at(const V *a, const V *b, int depth, int *out) {
+    *out = v2_same_at(a, b);
+    return *out < 0 && eq_objs(*a, *b, depth, out);
+}
 
 /* The same of the items of two lists, as many in each; `forms`: one of the lists has a form. */
 static inline __attribute__((always_inline)) int eq_items(int forms, const List *x, const List *y, int depth, int *out) {
     for (size_t i = 0; i < x->len; i++) {
-        int e;
-        V p = forms ? v2_it(x, i) : x->items[i], q = forms ? v2_it(y, i) : y->items[i];
-        if (p.t == T_INT && q.t == T_INT && p.i == q.i) continue;
-        if (eq_at(p, q, depth + 1, &e)) return 1;
+        V s, t;
+        const V *p = forms ? (s = v2_it(x, i), &s) : &x->items[i], *q = forms ? (t = v2_it(y, i), &t) : &y->items[i];
+        int e = same_at(p, q);
+        if (e < 0 && eq_objs(*p, *q, depth + 1, &e)) return 1;
         if (!e) { *out = 0; return 0; }
     }
     *out = 1;
     return 0;
 }
 
-static int eq_at(V a, V b, int depth, int *out) {
-    *out = v2_same_at(&a, &b);
-    if (*out >= 0) return 0;
+/* Two of one type that `same_at` doesn't tell of. */
+static int eq_objs(V a, V b, int depth, int *out) {
     /* The same object of a language, however it came (11.6): the runtime knows. */
     if (V2_FOREIGN(a)) {
         *out = a.o == b.o || v2_foreign_eq(a, b);
@@ -80,7 +85,7 @@ static int eq_at(V a, V b, int depth, int *out) {
             if (!x->e[i].k) continue;
             V *q = v2_dict_get(y, x->e[i].k);
             int e = 0;
-            if (q && eq_at(x->e[i].v, *q, depth + 1, &e)) return 1;
+            if (q && eq_at(&x->e[i].v, q, depth + 1, &e)) return 1;
             if (!q || !e) { *out = 0; return 0; }
         }
         *out = 1;
@@ -101,7 +106,7 @@ static int eq_at(V a, V b, int depth, int *out) {
     }
 }
 
-int v2_eq(V a, V b, int *out) { return eq_at(a, b, 0, out); }
+int v2_eq(V a, V b, int *out) { return eq_at(&a, &b, 0, out); }
 
 /* -- ordering (5.2) ------------------------------------------------------------------------------ */
 
@@ -479,7 +484,7 @@ static int contains(V y, V x, int *out) {
         List *l = (List *)y.o;
         for (size_t i = 0; i < l->len; i++) {
             int e;
-            if (v2_eq(l->items[i], x, &e)) return 1;
+            if (eq_at(&l->items[i], &x, 0, &e)) return 1;
             if (e) { *out = 1; return 0; }
         }
         *out = 0;

@@ -20,6 +20,7 @@ use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::env;
 use crate::runtime::interp::undeclared_text;
+use crate::runtime::value::Str;
 use crate::syntax::ast::Stmt;
 use crate::syntax::{check as static_check, lexer, parser, resolve, Diag};
 
@@ -63,7 +64,7 @@ impl Checker {
     }
 
     /// An `ImportError` (6.4) or a `NameError` (5.9), as a run would raise it there, with its hint.
-    fn error(&mut self, kind: &str, message: impl Into<Rc<str>>, hint: Option<&str>, at: Span) {
+    fn error(&mut self, kind: &str, message: impl Into<Str>, hint: Option<&str>, at: Span) {
         self.errors += 1;
         let e = ErrorValue::new(kind, message);
         if let Some(h) = hint {

@@ -1,0 +1,34 @@
+// Texts of 1 MB made one after the other take the memory of those before (INTERNALS 5.1). A buffer that malloc had mapped by
+// itself was cut to its text, so the next one was mapped anew: 250 new pages for each.
+func new_pages() { return int(read_file("/proc/self/stat").split(") ")[1].split(" ")[7]) }
+func peak() {
+    for line in read_file("/proc/self/status").lines() {
+        if line.starts_with("VmHWM") { return int(line.split(":")[1].trim().split(" ")[0]) }
+    }
+}
+let s = "abcdefg hi" * 100000
+let ways = {
+    "an f-string": i => "a ${s} b ${i}",
+    "replace": i => s.replace("cd", "${i % 9}"),
+    "to_json": i => to_json(s),
+    "join": i => [s, i, s].join(","),
+    "upper": i => s.upper(),
+    "bytes": i => s.encode() + b"x",
+}
+for name, make in ways {
+    // (From the first ones malloc learns the size.)
+    for i in 0..4 { make(i) }
+    let before = new_pages()
+    for i in 0..200 { make(i) }
+    let n = new_pages() - before
+    print(name + ":", n < 10000 ? "few new pages" : "${n} new pages")
+}
+
+// An error has the text it was given, not a copy of it (5.9), and gives that.
+let before = peak()
+let errors = range(300).map(i => error("E", s))
+for i in 0..300 {
+    try { throw s } catch e { errors.push(e) }
+}
+let texts = errors.map(e => e.message)
+print(len(errors), len(texts.filter(t => t == s)), peak() - before < 100000)

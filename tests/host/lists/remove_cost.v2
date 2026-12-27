@@ -16,3 +16,24 @@ print(len(d), d)
 d.k1 = 1
 print(d.keys()[-2:], d.k90000)
 print(took < 10)
+
+// One key put in and removed over and over leaves no row of places to pass (INTERNALS 5.1): in a dict of 10,000 keys that
+// takes as long as in one of 100, not 24 or 49 times as long.
+func numbered(n) {
+    let d = {}
+    for i in 0..n { d["k${i}"] = i }
+    return d
+}
+func put_and_removed(d) {
+    let start = time()
+    for i in 0..20000 {
+        d.one = i
+        d.remove("one")
+    }
+    return time() - start
+}
+let few = numbered(100)
+let many = numbered(10000)
+let best = [1000, 1000]
+for i in 0..5 { best = [min(best[0], put_and_removed(few)), min(best[1], put_and_removed(many))] }
+print(best[1] < best[0] * 8, len(few), len(many))

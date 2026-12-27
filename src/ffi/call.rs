@@ -12,7 +12,7 @@ use super::mem::{c_bytes, c_string, int_range, knowable, not_const, Keep};
 use super::types::{CTy, CType, Param, Sig};
 use crate::engines::handles::HandleRef;
 use crate::runtime::error::{fail, Exec, Flow};
-use crate::runtime::value::Value;
+use crate::runtime::value::{Str, Value};
 
 /// A native function: an `extern` declaration bound to its symbol (16.1), or a compiled block's
 /// export (15.8).
@@ -418,7 +418,7 @@ impl From<Flow> for NativeFail {
     }
 }
 
-fn fail_i(kind: &str, message: impl Into<Rc<str>>) -> Result<Value, NativeFail> {
+fn fail_i(kind: &str, message: impl Into<Str>) -> Result<Value, NativeFail> {
     Ok(fail(kind, message)?)
 }
 

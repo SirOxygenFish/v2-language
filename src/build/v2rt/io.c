@@ -46,8 +46,9 @@ size_t v2_utf8_valid(const uint8_t *p, size_t n, int *cut) {
     while (i < n) {
         uint8_t c = p[i];
         if (c < 0x80) {
-            /* What ASCII follows, eight bytes at a time. */
+            /* What ASCII follows, eight bytes at a time, up to the byte that isn't. */
             for (i++; i + 8 <= n && !(v2_word((const char *)p + i) & V2_HIGH);) i += 8;
+            if (i + 8 <= n) i += (size_t)__builtin_ctzll(v2_word((const char *)p + i) & V2_HIGH) / 8;
             continue;
         }
         size_t len = (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
