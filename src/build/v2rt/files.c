@@ -756,8 +756,8 @@ static ssize_t read_some(int fd, char *to, size_t room) {
 }
 
 /* What comes next from fd, after what b has: 1, 0 at the end, -errno on a failure, V2_PAST_CAP when b would hold more than
- * `cap` bytes. Each read has room for 64 KB or a multiple of it: of a packet (a socket's, a pipe's in packet mode) what
- * a read has no room for is lost, and some files in /proc take only reads of whole records. */
+ * `cap` bytes. Each read has room for 64 KB, as in a run: of a packet (a socket's, a pipe's in packet mode) what a read
+ * has no room for is lost, and some files in /proc take only reads of whole records. */
 int v2_read_on(int fd, Buf *b, size_t cap) {
     static char little[65536]; /* (often little comes: no block of this size is made for it) */
     int small = b->len < sizeof little;
@@ -765,7 +765,7 @@ int v2_read_on(int fd, Buf *b, size_t cap) {
         size_t left = cap + 1 - b->len, more = b->len < left ? b->len : left;
         b->p = v2_realloc(b->p, b->cap = b->len + (more > 2 * sizeof little ? more : 2 * sizeof little) + 1);
     }
-    ssize_t r = small ? read_some(fd, little, sizeof little) : read_some(fd, b->p + b->len, (b->cap - b->len - 1) & ~(sizeof little - 1));
+    ssize_t r = small ? read_some(fd, little, sizeof little) : read_some(fd, b->p + b->len, sizeof little);
     if (r <= 0) return r < 0 ? -errno : 0;
     if (small) v2_buf_add(b, little, (size_t)r);
     else b->p[b->len += (size_t)r] = 0;

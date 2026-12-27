@@ -6676,7 +6676,8 @@ fn a_read_has_room_for_a_whole_packet() {
             cmd.args((!built).then(|| format!("{name}.v2"))).current_dir(&home.0);
             cmd
         };
-        for (socket, size, count) in [(false, 64, 1), (false, 4000, 60), (true, 100, 1), (true, 30_000, 20)] {
+        // (Of the longest both have the first 64 KB.)
+        for (socket, size, count) in [(false, 64, 1), (false, 4000, 60), (true, 100, 1), (true, 30_000, 20), (true, 65_537, 2)] {
             let mut fds = [0; 2];
             // SAFETY: each writes two descriptors, owned from here on.
             let (theirs, ours) = unsafe {
@@ -6693,7 +6694,7 @@ fn a_read_has_room_for_a_whole_packet() {
             }
             drop(packets);
             let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
-            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\n", size * count), "built: {built}, socket: {socket}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\n", size.min(65_536) * count), "built: {built}, socket: {socket}");
         }
         let out = finish(program("records").env("V2_TEST_MAX_READ", "600000"));
         assert_eq!(ok(out).0, "cannot read '/proc/self/pagemap': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block\n", "built: {built}");
