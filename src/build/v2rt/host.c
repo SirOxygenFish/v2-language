@@ -916,6 +916,7 @@ __attribute__((visibility("default"))) void v2_carried_fork(int how) {
         v2_out_fork_lock(how);
         return;
     }
+    v2_look_later();
     v2_out_in_copy();
     Buf skip = {0};
     v2_stdin_take(&skip);

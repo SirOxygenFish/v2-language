@@ -4276,6 +4276,11 @@ let names = way in ["dict", "join"] ? range(20000).map(i => str(i)) : []
 let grid = way == "grid" ? range(300).map(y => range(200).map(x => x * y)) : []
 let line = "x" * 4000
 let rows = way == "rows" ? range(800).map(y => line) : []
+func texts(pad) {
+    let xs = []
+    for k in 0..80000 { xs.push("${pad}${k}") }
+    return len(xs)
+}
 let ways = {
     grid: i => grid.map(r => r.copy()),
     dict: i => { let d = {}; for k in names { d[k] = 1 }; return d },
@@ -4286,6 +4291,7 @@ let ways = {
     join: i => names.join("-" * (120 + div(i, 4))),
     range: i => range(400000 + i * 500),
     times: i => "ab" * (1200000 + i * 1000),
+    lengths: i => i % 5 == 0 ? [100, 80, 60, 40].map(n => texts("x" * n)) : 0,
 }
 let make = ways[way]
 // (From the first ones malloc learns the size.)
@@ -4298,7 +4304,7 @@ print(n < 1500 ? "few" : n)
     let home = home_with(&[("anew.v2", src)]);
     ok(run_in_home(&home.0, &["build", "anew.v2"], &[]));
     // (Each way in a process of its own: what comes first teaches malloc for all that follow.)
-    for way in ["grid", "dict", "both", "rows", "part", "sort", "join", "range", "times"] {
+    for way in ["grid", "dict", "both", "rows", "part", "sort", "join", "range", "times", "lengths"] {
         for (program, args) in [(PathBuf::from(BIN), vec!["anew.v2", way]), (home.0.join("anew"), vec![way])] {
             let mut cmd = program_command(&program, &home.0);
             cmd.args(&args).current_dir(&home.0);
@@ -4307,10 +4313,13 @@ print(n < 1500 ? "few" : n)
     }
 }
 
-/// Texts and lists that grow side by side aren't there twice: a block that grows teaches malloc nothing (5.1).
+/// Texts that grow side by side aren't there twice: a block that grows teaches malloc nothing (5.1). Free chunks of small
+/// blocks serve again though those between them are in use, and though malloc has holes that are others'. A copy made by
+/// `parallel()` leaves alone what the program had freed before.
 #[test]
-fn growing_texts_and_lists_take_little_memory() {
+fn growing_texts_free_chunks_and_copies_take_little_memory() {
     let src = r#"let mb = (file, what) => int(read_file("/proc/self/${file}").split(what)[1].split(null)[0]) / 1024
+let texts = (n, pad) => range(n).map(i => "${1000000 + i}${pad}")
 let way = args()[0]
 let n = int(args()[1])
 let took = []
@@ -4322,19 +4331,38 @@ if way == "grow" {
     let d = ""
     for i in 0..n { a += piece; b += piece; c += piece; d += piece }
     took.push(mb("status", "VmHWM:") - (len(a) + len(b) + len(c) + len(d)) / 1000000)
-} else {
+} elif way == "holes" {
+    let more = range(150).map(i => "z" * (60000 + i))
+    let xs = texts(n, "x" * 70)
+    let kept = range(div(n, 1700)).map(i => xs[i * 1700])
+    xs = null
+    let before = mb("status", "VmRSS:")
+    let ys = texts(div(n * 9, 20), "y" * 100)
+    took.push(mb("status", "VmRSS:") - before)
+} elif way == "columns" {
     let before = mb("status", "VmRSS:")
     let columns = range(8).map(i => [])
     let more = (i) => { for xs in columns { xs.push(i) } }
     for i in 0..n { more(i) }
     took.push(mb("status", "VmHWM:") - before)
+} else {
+    let xs = texts(n, "")
+    xs = null
+    took = parallel([1, 2], i => {
+        let before = mb("smaps_rollup", "Private_Dirty:")
+        let ys = texts(div(n, 8), "x" * 50)
+        return mb("smaps_rollup", "Private_Dirty:") - before
+    })
 }
-print(max(took) < (way == "grow" ? 22 : n > 100000 ? 11 : 18) ? "little" : took)
+print(max(took) < {grow: 22, holes: 5, columns: n > 100000 ? 11 : 18, copies: 7}[way] ? "little" : took)
 "#;
-    let home = home_with(&[("memory.v2", src)]);
+    // (A program with a block carries the runtime, which makes its copies.)
+    let home = home_with(&[("memory.v2", src), ("carried.v2", &format!("let lua = has_lang(\"lua\")\n{src}"))]);
     ok(run_in_home(&home.0, &["build", "memory.v2"], &[]));
-    for (way, run, built) in [("grow", "9400", "9400"), ("columns", "66000", "132000")] {
-        for (program, args) in [(PathBuf::from(BIN), vec!["memory.v2", way, run]), (home.0.join("memory"), vec![way, built])] {
+    ok(run_in_home(&home.0, &["build", "carried.v2"], &[]));
+    // (The chunks are looked at when they have doubled, and those of a run hold more texts: a number for each.)
+    for (way, run, built) in [("grow", "9400", "9400"), ("holes", "616000", "494000"), ("copies", "240000", "240000"), ("columns", "66000", "132000")] {
+        for (program, args) in [(PathBuf::from(BIN), vec!["memory.v2", way, run]), (home.0.join("memory"), vec![way, built]), (home.0.join("carried"), vec![way, built])] {
             let mut cmd = program_command(&program, &home.0);
             cmd.args(&args).current_dir(&home.0);
             assert_eq!(finish(&mut cmd), (Some(0), "little\n".into(), String::new()), "{program:?} {way}");

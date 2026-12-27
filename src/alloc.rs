@@ -8,6 +8,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;
+use std::iter::successors;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -17,8 +18,35 @@ const LARGEST: usize = 128;
 const CLASSES: usize = LARGEST / 16 + 1;
 /// How many blocks a list holds.
 const FULL: u32 = 1024;
-/// Where new blocks are cut from.
+/// Where new blocks are cut from: 64 KB, at a multiple of that, which begin with this.
+struct Chunk {
+    next: *mut Chunk,
+    /// The bytes cut from it (1 until no more are), and, in `give_back`, those that are free again and where their blocks are,
+    /// a bit for each 16 bytes.
+    cut: u32,
+    free: u32,
+    at: [u64; CHUNK / 1024],
+}
 const CHUNK: usize = 1 << 16;
+/// (malloc's own 16 bytes: the next one lies right behind.)
+const ROOM: usize = CHUNK - 16 - size_of::<Chunk>();
+
+fn chunk_of<T>(p: *mut T) -> *mut Chunk {
+    p.map_addr(|a| a & !(CHUNK - 1)).cast()
+}
+
+struct Chunks {
+    first: *mut Chunk,
+    len: usize,
+    /// With so many, `give_back` looks at them.
+    look_at: usize,
+}
+
+impl Chunks {
+    fn look_later(&mut self) {
+        self.look_at = 128.max(self.len * 2);
+    }
+}
 
 /// A freed block: the next one of its list, and, in a batch's first block, the next batch. 16 bytes.
 struct Block {
@@ -57,20 +85,81 @@ impl Lists {
         self.len[class] += 1;
     }
 
+    /// The list, full, becomes a batch.
+    fn keep(&mut self, class: usize, batches: &mut [*mut Block; CLASSES]) {
+        let b = std::mem::replace(&mut self.first[class], null_mut());
+        // SAFETY: a freed block, the first of the list.
+        unsafe { (*b).batch = batches[class] };
+        batches[class] = b;
+        self.len[class] = 0;
+    }
+
+    /// No more is cut from the chunk at hand.
+    unsafe fn leave(&mut self) {
+        if !self.fresh.is_null() {
+            unsafe { (*chunk_of(self.fresh)).cut = (ROOM - self.left) as u32 };
+            (self.fresh, self.left) = (null_mut(), 0);
+        }
+    }
+
     /// A block no one had before, or null when there is no memory.
-    unsafe fn cut(&mut self, class: usize) -> *mut u8 {
+    unsafe fn cut(&mut self, class: usize, chunks: &mut Chunks) -> *mut u8 {
         let n = class * 16;
-        if self.left < n {
-            let p = unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK, 16)) };
-            if p.is_null() {
-                return p;
-            }
-            (self.fresh, self.left) = (p, CHUNK);
+        if self.left < n && !unsafe { self.new_chunk(chunks) } {
+            return null_mut();
         }
         let p = self.fresh;
         self.fresh = unsafe { p.add(n) };
         self.left -= n;
         p
+    }
+
+    /// The next blocks of the class too, up to 31, into its list, in the order they lie in: each one that `slow_alloc` gives takes
+    /// the lock.
+    unsafe fn more(&mut self, class: usize) {
+        let (n, p) = (class * 16, self.fresh);
+        let count = (self.left / n).min(31);
+        for i in (0..count).rev() {
+            unsafe { self.put(class, p.add(i * n)) };
+        }
+        self.fresh = unsafe { p.add(count * n) };
+        self.left -= count * n;
+    }
+
+    /// (By itself: each block no one had before comes through `cut`.)
+    #[cold]
+    #[inline(never)]
+    unsafe fn new_chunk(&mut self, chunks: &mut Chunks) -> bool {
+        unsafe { self.leave() };
+        // (Asked for a multiple of 64 KB, malloc looks for twice as much, so the hole that one chunk left would never serve
+        // again. The first holes it finds may be others': those are held while it looks on.)
+        let any = unsafe { Layout::from_size_align_unchecked(CHUNK - 16, 16) };
+        let (mut p, mut others) = (null_mut(), [null_mut::<u8>(); 3]);
+        for other in &mut others {
+            p = unsafe { System.alloc(any) };
+            if p.addr() % CHUNK == 0 {
+                break;
+            }
+            *other = std::mem::replace(&mut p, null_mut());
+        }
+        for other in others.into_iter().filter(|p| !p.is_null()) {
+            unsafe { System.dealloc(other, any) };
+        }
+        if p.is_null() {
+            p = unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK - 16, CHUNK)) };
+        }
+        if p.is_null() {
+            return false;
+        }
+        unsafe { self.begin(p.cast(), chunks) };
+        true
+    }
+
+    /// Cuts from an empty chunk, a new one or one that was free again.
+    unsafe fn begin(&mut self, p: *mut Chunk, chunks: &mut Chunks) {
+        unsafe { p.write(Chunk { next: chunks.first, cut: 1, free: 0, at: [0; _] }) };
+        (chunks.first, chunks.len) = (p, chunks.len + 1);
+        (self.fresh, self.left) = (unsafe { p.add(1) }.cast(), ROOM);
     }
 }
 
@@ -79,16 +168,21 @@ thread_local! {
     static IS_MINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The other threads' lists, and the full lists of all.
+/// The other threads' lists, and the full lists and the chunks of all.
 struct Shared {
     lists: Lists,
     batches: [*mut Block; CLASSES],
+    chunks: Chunks,
 }
 
 struct Locked(UnsafeCell<Shared>);
 // SAFETY: reached only through `shared`, which holds `LOCK`.
 unsafe impl Sync for Locked {}
-static SHARED: Locked = Locked(UnsafeCell::new(Shared { lists: Lists::new(0), batches: [null_mut(); CLASSES] }));
+static SHARED: Locked = Locked(UnsafeCell::new(Shared {
+    lists: Lists::new(0),
+    batches: [null_mut(); CLASSES],
+    chunks: Chunks { first: null_mut(), len: 0, look_at: 128 },
+}));
 /// Not a `Mutex`: `fork` takes it in one process and lets it go in two (`shared`).
 static LOCK: AtomicBool = AtomicBool::new(false);
 
@@ -102,13 +196,20 @@ extern "C" fn unlock() {
     LOCK.store(false, Ordering::Release);
 }
 
+/// In a copy of the process, which would get its own copy of all the free blocks it was given if it looked at them.
+extern "C" fn copied() {
+    // SAFETY: this process's only thread holds the lock.
+    unsafe { (*SHARED.0.get()).chunks.look_later() };
+    unlock();
+}
+
 fn shared<T>(f: impl FnOnce(&mut Shared) -> T) -> T {
     // A copy of the process (`parallel()`) has only the thread that made it: another one's lock
     // would stay taken there.
     static FORKS: std::sync::Once = std::sync::Once::new();
-    // SAFETY: three functions that only take or let go of the lock.
+    // SAFETY: three functions that take and let go of the lock.
     FORKS.call_once(|| unsafe {
-        libc::pthread_atfork(Some(lock), Some(unlock), Some(unlock));
+        libc::pthread_atfork(Some(lock), Some(unlock), Some(copied));
     });
     lock();
     // SAFETY: this thread holds the lock, and `f` allocates nothing through here.
@@ -132,13 +233,68 @@ impl Shared {
         }
     }
 
-    /// `from`'s list, full, becomes a batch.
-    fn keep(&mut self, class: usize, from: &mut Lists) {
-        let b = std::mem::replace(&mut from.first[class], null_mut());
-        // SAFETY: a freed block, the first of the list.
-        unsafe { (*b).batch = self.batches[class] };
-        self.batches[class] = b;
-        from.len[class] = 0;
+    /// `f` gets each freed block of a class: `own` ones, those here and the batches'. It may write to them: what comes next is
+    /// read before.
+    unsafe fn each(&self, class: usize, own: &Lists, mut f: impl FnMut(*mut Block)) {
+        let batches = successors(Some(self.batches[class]), |&b| (!b.is_null()).then(|| unsafe { (*b).batch }));
+        for mut b in [own.first[class], self.lists.first[class]].into_iter().chain(batches) {
+            while !b.is_null() {
+                let next = unsafe { (*b).next };
+                f(b);
+                b = next;
+            }
+        }
+    }
+
+    /// A freed block serves its own size only, so each time the chunks have doubled those that are free again go back to
+    /// malloc. The free blocks of the others come back into the lists in the order they lie in: in any other one each is a
+    /// cache miss, for the values made of them and at the next look. The empty chunk that lies last becomes the next one: malloc
+    /// would give the end of its heap to the kernel, a page fault for each 4 KB when the next values need it. `own`: the lists
+    /// of the interpreter's thread, which this is.
+    unsafe fn give_back(&mut self, own: &mut Lists) {
+        unsafe {
+            for class in 1..CLASSES {
+                self.each(class, own, |b| {
+                    let (c, i) = (&mut *chunk_of(b), b.addr() % CHUNK / 16);
+                    c.at[i / 64] |= 1 << (i % 64);
+                    c.free += class as u32 * 16;
+                    (*b).batch = std::ptr::without_provenance_mut(class);
+                });
+            }
+            *own = Lists::new(0);
+            (self.batches, self.lists.first, self.lists.len) = ([null_mut(); CLASSES], [null_mut(); CLASSES], [0; CLASSES]);
+            let (mut at, mut last) = (&raw mut self.chunks.first, null_mut());
+            while !(*at).is_null() {
+                let c = *at;
+                if (*c).free == (*c).cut {
+                    *at = (*c).next;
+                    let (first, other) = (c.min(last), c.max(last));
+                    if !first.is_null() {
+                        System.dealloc(first.cast(), Layout::from_size_align_unchecked(CHUNK - 16, CHUNK));
+                    }
+                    last = other;
+                    self.chunks.len -= 1;
+                    continue;
+                }
+                for i in (0..CHUNK / 1024).rev() {
+                    while let Some(bit) = (*c).at[i].checked_ilog2() {
+                        (*c).at[i] ^= 1 << bit;
+                        let b = c.cast::<Block>().add(i * 64 + bit as usize);
+                        let class = (*b).batch.addr();
+                        if own.len[class] == FULL {
+                            own.keep(class, &mut self.batches);
+                        }
+                        own.put(class, b.cast());
+                    }
+                }
+                (*c).free = 0;
+                at = &raw mut (*c).next;
+            }
+            self.chunks.look_later();
+            if !last.is_null() {
+                own.begin(last, &mut self.chunks);
+            }
+        }
     }
 }
 
@@ -161,15 +317,26 @@ fn slow_alloc(class: usize) -> *mut u8 {
                 (s.lists.first[class], s.lists.len[class]) = (l.first[class], l.len[class]);
             }
             let p = s.lists.take(class);
-            if p.is_null() { s.lists.cut(class) } else { p }
+            if p.is_null() { s.lists.cut(class, &mut s.chunks) } else { p }
         });
     }
     // SAFETY: this thread's own, and nothing below allocates through here.
     MINE.with(|l| unsafe {
         let l = &mut *l.get();
-        shared(|s| s.refill(class, l));
-        let p = l.take(class);
-        if p.is_null() { l.cut(class) } else { p }
+        shared(|s| {
+            s.refill(class, l);
+            let p = l.take(class);
+            if !p.is_null() {
+                return p;
+            }
+            if l.left < class * 16 && s.chunks.len >= s.chunks.look_at {
+                l.leave();
+                s.give_back(l);
+            }
+            let p = l.cut(class, &mut s.chunks);
+            l.more(class);
+            p
+        })
     })
 }
 
@@ -180,17 +347,14 @@ unsafe fn slow_free(class: usize, p: *mut u8) {
         if !IS_MINE.get() {
             return shared(|s| {
                 if s.lists.len[class] == FULL {
-                    let mut l = Lists::new(0);
-                    std::mem::swap(&mut l.first[class], &mut s.lists.first[class]);
-                    s.lists.len[class] = 0;
-                    s.keep(class, &mut l);
+                    s.lists.keep(class, &mut s.batches);
                 }
                 s.lists.put(class, p);
             });
         }
         MINE.with(|l| {
             let l = &mut *l.get();
-            shared(|s| s.keep(class, l));
+            shared(|s| l.keep(class, &mut s.batches));
             l.put(class, p);
         });
     }
@@ -312,6 +476,9 @@ mod tests {
         Layout::from_size_align(n, 8).unwrap()
     }
 
+    /// The tests that count blocks or chunks take turns: one's thread would give the other's back.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Every size around each class, made, grown and shrunk, keeps its bytes and its alignment.
     fn sizes_keep_their_bytes() {
         let a = Small;
@@ -349,10 +516,51 @@ mod tests {
         .unwrap();
     }
 
+    /// Five times 512 chunks' worth of blocks, each time of another size, take the chunks of about two of them, and a few
+    /// blocks that stay in use are left alone.
+    #[test]
+    fn chunks_that_are_free_again_serve_other_sizes() {
+        let _turn = TURN.lock();
+        std::thread::spawn(|| {
+            mine();
+            let chunks = || shared(|s| s.chunks.len);
+            let (before, mut kept) = (chunks(), vec![]);
+            for size in [16, 112, 32, 128, 48] {
+                let blocks: Vec<usize> = (0..512 * CHUNK / size).map(|i| unsafe {
+                    let p = Small.alloc(layout(size)).cast::<usize>();
+                    p.write(i);
+                    p as usize
+                }).collect();
+                for (i, &p) in blocks.iter().enumerate() {
+                    assert_eq!(unsafe { (p as *const usize).read() }, i);
+                    if i % 50_000 == 7 {
+                        kept.push((p, i, size));
+                    } else {
+                        unsafe { Small.dealloc(p as *mut u8, layout(size)) };
+                    }
+                }
+            }
+            let more = chunks() - before;
+            assert!(more < 1_700, "{more} chunks more");
+            // Then these go too, and no block is given out twice.
+            for (p, i, size) in kept {
+                assert_eq!(unsafe { (p as *const usize).read() }, i);
+                unsafe { Small.dealloc(p as *mut u8, layout(size)) };
+            }
+            let mut seen = std::collections::HashSet::new();
+            for size in [16, 112, 32, 128, 48] {
+                assert!((0..100_000).all(|_| seen.insert(unsafe { Small.alloc(layout(size)) } as usize)), "{size}");
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
     /// Blocks made by one thread and dropped by the other come back to the first: in 200 rounds of
     /// 5,000 blocks, the two threads never hold more than a few rounds' worth of different ones.
     #[test]
     fn blocks_handed_to_another_thread_come_back() {
+        let _turn = TURN.lock();
         for maker_is_mine in [false, true] {
             let (to, from) = std::sync::mpsc::sync_channel::<Vec<usize>>(1);
             let maker = std::thread::spawn(move || {

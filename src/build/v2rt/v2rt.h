@@ -391,6 +391,7 @@ void v2_like(const Obj *k, V *to);
 void v2_let_go_plain(Obj *o); /* value.c, for gc.c */
 void *v2_alloc(size_t n);
 void *v2_realloc(void *p, size_t n);
+void v2_look_later(void);
 /* Objects, one after another. */
 typedef struct Objs {
     Obj **p;

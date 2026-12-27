@@ -58,7 +58,7 @@ static Obj *dead;
 static int freeing;
 
 /* Objects of up to 288 bytes come from the freed ones of their size (in 16 bytes, `Obj.small`), and
- * those from blocks of 64 KB: malloc and free are most of what a short string or a small list costs.
+ * those from chunks of 64 KB: malloc and free are most of what a short string or a small list costs.
  * So do the items of a list and the entries of a dict (`v2_arr`), whose size is what `cap` says. */
 #define CHUNK ((size_t)1 << 16)
 Obj *v2_freed[SMALL];
@@ -73,6 +73,66 @@ size_t v2_held;
 static Obj *spare[SMALL];
 #define BATCH(c) (CHUNK / ((c) * 16)) /* blocks in one of class c */
 
+/* A chunk of 64 KB, at a multiple of that, begins with this: the bytes cut from it, once no more are, and, in `give_back`, those
+ * free again and where their blocks are, a bit for each 16 bytes. */
+typedef struct Chunk {
+    struct Chunk *next;
+    uint32_t cut, free;
+    uint64_t at[CHUNK / 1024];
+} Chunk;
+#define CHUNK_OF(o) ((Chunk *)((uintptr_t)(o) & ~(uintptr_t)(CHUNK - 1)))
+#define ROOM (CHUNK - 16 - sizeof(Chunk)) /* (malloc's own 16 bytes: the next one lies right behind) */
+static Chunk *chunks;
+static size_t nchunks, look_at = 128;
+
+static inline void block_free(void *p, size_t c) {
+#ifdef V2_DEBUG
+    memset(p, 0xDB, c * 16); /* (so that what still reads it finds no value) */
+#endif
+    *(Obj **)p = v2_freed[c];
+    v2_freed[c] = p;
+}
+
+/* `give_back` comes when the chunks have doubled. (A copy of the program asks for this too: it would get its own copy of all the
+ * free blocks it was given.) */
+void v2_look_later(void) { look_at = nchunks > 64 ? nchunks * 2 : 128; }
+
+/* A freed block serves its own size only, so chunks that are free again go back to malloc. The free blocks of the others come back
+ * into the lists in the order they lie in: in any other one each is a cache miss, for the values made of them and at the next look.
+ * The empty chunk that lies last becomes the next one: malloc would give the end of its heap to the kernel, a page fault for each
+ * 4 KB when the next values need it. */
+static Chunk *give_back(void) {
+    Chunk *last = NULL;
+    for (size_t c = 1; c < SMALL; c++)
+        for (Obj *o = v2_freed[c]; o; o = *(Obj **)o) {
+            Chunk *p = CHUNK_OF(o);
+            size_t i = (uintptr_t)o % CHUNK / 16;
+            p->at[i / 64] |= 1ull << i % 64;
+            p->free += (uint32_t)c * 16;
+            ((size_t *)o)[1] = c;
+        }
+    memset(v2_freed, 0, sizeof v2_freed);
+    for (Chunk **at = &chunks, *p; (p = *at);) {
+        if (p->free == p->cut) {
+            *at = p->next;
+            free(p > last ? last : p);
+            if (p > last) last = p;
+            nchunks--;
+            v2_held -= CHUNK;
+            continue;
+        }
+        for (size_t i = p->free ? CHUNK / 1024 : 0; i--;)
+            for (; p->at[i]; p->at[i] &= ~(1ull << 63 >> __builtin_clzll(p->at[i]))) {
+                char *o = (char *)p + (i * 64 + 63 - (size_t)__builtin_clzll(p->at[i])) * 16;
+                block_free(o, ((size_t *)o)[1]);
+            }
+        p->free = 0;
+        at = &p->next;
+    }
+    v2_look_later();
+    return last;
+}
+
 /* The first block of a batch of class c, or NULL and `fresh` has room again. */
 static __attribute__((noinline)) Obj *batch(size_t c) {
     Obj *o = spare[c];
@@ -82,8 +142,18 @@ static __attribute__((noinline)) Obj *batch(size_t c) {
         v2_held += BATCH(c) * c * 16;
         return o;
     }
-    fresh = v2_alloc(CHUNK);
-    fresh_left = CHUNK;
+    if (chunks) chunks->cut = (uint32_t)(ROOM - fresh_left);
+    void *p = nchunks >= look_at ? give_back() : NULL, *others[3] = {0};
+    /* (Asked for a multiple of 64 KB, malloc looks for twice as much, so the hole that one chunk left would never serve again.
+     * The first holes it finds may be others': those are held while it looks on.) */
+    for (int i = 0; i < 3 && !p && (p = malloc(CHUNK - 16)) && (uintptr_t)p % CHUNK; i++) others[i] = p, p = NULL;
+    for (int i = 0; i < 3; i++) free(others[i]);
+    if (!p && posix_memalign(&p, CHUNK, CHUNK - 16)) out_of_memory(CHUNK);
+    *(Chunk *)p = (Chunk){.next = chunks};
+    chunks = p;
+    nchunks++;
+    fresh = (char *)p + sizeof(Chunk);
+    fresh_left = ROOM;
     v2_held += CHUNK;
     return NULL;
 }
@@ -103,14 +173,6 @@ static inline void *block(size_t c) {
 }
 
 void *v2_new_block(size_t c) { return block(c); }
-
-static inline void block_free(void *p, size_t c) {
-#ifdef V2_DEBUG
-    memset(p, 0xDB, c * 16); /* (so that what still reads it finds no value) */
-#endif
-    *(Obj **)p = v2_freed[c];
-    v2_freed[c] = p;
-}
 
 /* Before and after a collection frees: the small blocks it freed are set apart. */
 void v2_sweep(int on) {

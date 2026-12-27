@@ -564,6 +564,7 @@ int v2b_parallel(V *a, int site, V *out) {
         }
         pid_t pid = fork();
         if (pid == 0) {
+            v2_look_later();
             for (int j = 0; j < nc; j++) close(cs[j].fd);
             close(p[0]);
             copy_main(items, a[1], site, k, p[1], board, same, parent);
