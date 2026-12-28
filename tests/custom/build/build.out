@@ -25,3 +25,4 @@ BuildError @copied block at build.v2:109 failed to compile: {out} (prog) isn't a
 BuildError @copied block at build.v2:110 failed to compile: {out} (prog) isn't an executable file
 BuildError @quiet block at build.v2:111 failed to compile: the compiler failed (exit code 3)
 true false
+true false

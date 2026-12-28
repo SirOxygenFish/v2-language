@@ -1,4 +1,6 @@
-BuildError block 'bad' failed to compile: use of undeclared identifier 'not_declared' 10 10 24 error
-BuildError 22
-BuildError true null
-44 block 'r' failed to compile: duplicate struct member name 'f' 43
+BuildError block 'bad' failed to compile: use of undeclared identifier 'not_declared' 11 11 24 error
+BuildError 23
+BuildError true true
+check its spelling, define it in the block, or link the library that has it, as flags = ["-lz"] under [lang.zig] in v2.toml does for zlib
+47 block 'r' failed to compile: duplicate struct member name 'f' 46
+63 true false

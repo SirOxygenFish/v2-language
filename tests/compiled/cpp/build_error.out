@@ -1,1 +1,6 @@
-BuildError true 7 7
+BuildError true 8 8
+BuildError 24 true false false 0
+BuildError 38 true false false 0
+BuildError 48 false true false 0
+BuildError 59 false false false 0
+true check its spelling, define it in the block, declare it in extern "C" { } if it is a C function, or link the library that has it, as flags = ["-lz"] under [lang.cpp] in v2.toml does for zlib

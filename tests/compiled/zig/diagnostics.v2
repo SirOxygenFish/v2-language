@@ -1,8 +1,9 @@
 // requires: zig
 // INTERNALS 15.7 for Zig: an error in the body is at its .v2 line and column; one at a wrapped
-// program's closing brace is at the body's last line; the linker's error is kept as it is; a
-// clash with a generated wrapper (an inner import's name taken by the block's own function) is
-// at the block's function, with a note at that @import item.
+// program's closing brace is at the body's last line; the linker's error is at the use of the name,
+// if this Zig says where it is; one in Zig's own library at the line that led there; a clash with
+// a generated wrapper (an inner import's name taken by the block's own function) is at the block's
+// function, with a note at that @import item.
 try {
     @zig bad {
         fn f() i64 {
@@ -33,7 +34,9 @@ try {
     }
 } catch e {
     let named = e.data.diagnostics.filter(d => "v2_no_such_symbol_xyz" in d.message)
-    print(e.type, len(named) > 0, e.data.diagnostics[0].line)
+    let line = e.data.diagnostics[0].line
+    print(e.type, len(named) > 0, line == null || line == 32)
+    print(e.hint)
 }
 func f() {
     return 1
@@ -52,4 +55,13 @@ try {
 } catch e {
     let wrapper = e.data.diagnostics.filter(d => d.message.starts_with("in generated wrapper for 'f': "))
     print(e.line, e.message, wrapper[0].line)
+}
+try {
+    @zig {
+        const std = @import("std");
+        const n: i64 = 5;
+        std.debug.print("{s}\n", .{n});
+    }
+} catch e {
+    print(e.line, ".zig:" in e.message, "error: " in e.message)
 }

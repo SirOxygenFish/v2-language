@@ -1,3 +1,7 @@
-BuildError false 8
+BuildError false 9
 BuildError false true
+true false
+check its spelling, define it in the block, or link the library that has it, as #[link(name = "z")] above its extern block does for zlib
+true false 0
+LibraryError true 42 check its spelling, define it in the block, or link the library that has it, as #[link(name = "z")] above its extern block does for zlib
 BuildError true

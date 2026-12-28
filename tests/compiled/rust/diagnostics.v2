@@ -1,7 +1,8 @@
 // requires: rust
 // The review of 2.5: a rustc error with no place in the body says what it is, never rustc's raw
 // JSON; an error at a wrapped program's closing brace is placed at the body's last line; a
-// linker's reason is kept; an error in a wrapper names its function.
+// linker's reason is kept, and is in the message instead of its exit status and command line; an error in a wrapper names its
+// function; what no library has, a hint says how to link.
 try {
     @rust {
         let v = vec![1, 2;
@@ -20,6 +21,35 @@ try {
 } catch e {
     let named = e.data.diagnostics.filter(d => "v2_no_such_symbol_xyz" in d.message)
     print(e.type, "$message_type" in e.message, len(named) > 0)
+    print("v2_no_such_symbol_xyz" in e.message, "exit status" in e.message)
+    print(e.hint)
+}
+try {
+    @rust nolib {
+        #[link(name = "v2_no_such_library")]
+        extern "C" {
+            fn g() -> i32;
+        }
+        fn f() -> i32 {
+            unsafe { g() }
+        }
+        @export { f }
+    }
+} catch e {
+    print("v2_no_such_library" in e.message, "exit status" in e.message, len(e.data.diagnostics.filter(d => "\"-Wl," in d.message)))
+}
+try {
+    @rust missing {
+        extern "C" {
+            fn v2_no_such_symbol_xyz() -> i32;
+        }
+        fn f() -> i32 {
+            unsafe { v2_no_such_symbol_xyz() }
+        }
+        @export { f }
+    }
+} catch e {
+    print(e.type, "undefined symbol: v2_no_such_symbol_xyz" in e.message, e.line, e.hint)
 }
 try {
     @rust star {

@@ -1,7 +1,8 @@
 // requires: go
 // INTERNALS 15.7 for Go: an error in the body is at its .v2 line and column, in a library and in
 // a program; a require line V2 can't read is at its line; a clash with a generated wrapper (an
-// inner import's name taken by the block's own function) names the wrapper.
+// inner import's name taken by the block's own function) names the wrapper; a failed link gives the linker's reason, not its
+// command line, and a hint says how to link.
 try {
     @go bad {
         func f() int64 {
@@ -48,4 +49,14 @@ try {
 } catch e {
     let wrapper = e.data.diagnostics.filter(d => d.message.starts_with("in generated wrapper for 'f': "))
     print(e.type, len(wrapper))
+}
+try {
+    @go {
+        // int v2_no_such_symbol_xyz(void);
+        import "C"
+        println(C.v2_no_such_symbol_xyz())
+    }
+} catch e {
+    print(e.type, "v2_no_such_symbol_xyz" in e.message, "exit status" in e.message, len(e.data.diagnostics.filter(d => " -m64 " in d.message)))
+    print(e.hint)
 }

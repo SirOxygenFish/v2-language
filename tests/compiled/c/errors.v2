@@ -57,7 +57,7 @@ try {
 } catch e {
     print(e.type, e.line, e.message)
 }
-// The review of 2.3: a linker's lines are kept verbatim, with no position (15.7).
+// The review of 2.3: a linker's lines have no position; the object file's own place is left out (15.7), and what to do is a hint.
 try {
     @c ld {
         int missing_fn(int);
@@ -67,6 +67,7 @@ try {
 } catch e {
     let named = e.data.diagnostics.filter(d => "missing_fn" in d.message)
     print(e.type, len(named) > 0, named[0].file, named[0].line)
+    print("missing_fn" in e.message, "unit.c" in e.message, e.hint)
 }
 // Columns count characters, though compilers count bytes (2.3).
 try {
@@ -76,4 +77,24 @@ try {
     }
 } catch e {
     print(e.line, e.col)
+}
+// Without main and @export (15.5): the names that could be exported, or * for more than three.
+try {
+    @c {
+        static int hidden(int a) { return a; }
+        int one(int a) { return hidden(a); }
+        int two(int a) { return one(a); }
+    }
+} catch e {
+    print(e.message)
+}
+try {
+    @c {
+        int a(void) { return 1; }
+        int b(void) { return 2; }
+        int c(void) { return 3; }
+        int d(void) { return 4; }
+    }
+} catch e {
+    print(e.message)
 }

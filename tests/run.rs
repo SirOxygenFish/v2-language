@@ -1870,6 +1870,18 @@ fn a_go_block_read_after_the_go_library_is_built_says_so() {
 }
 
 #[test]
+fn an_error_in_a_go_blocks_header() {
+    // INTERNALS 15.7: at the preamble's `#include`, the header's own place in the message, by its whole path.
+    needs!("go");
+    let home = home_with(&[("bad.h", "int bad(void) {\n    return missing_name;\n}\n")]);
+    let header = home.0.join("bad.h").display().to_string();
+    std::fs::write(home.0.join("h.v2"), format!("@go {{\n    // #include <stdio.h>\n    // #include \"{header}\"\n    import \"C\"\n    func main() {{ println(\"x\") }}\n}}\n")).unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["h.v2"], &[]);
+    let place = format!("h.v2:3:5: BuildError: @go block at h.v2:1 failed to compile: {header}:2:12: ");
+    assert!(code == Some(1) && stderr.starts_with(&place), "{stderr}");
+}
+
+#[test]
 fn lua_init_is_named() {
     // 5.8, INTERNALS 9.9, 19.2: LUA_INIT's output goes to stderr, never into the protocol, and one
     // that stops Lua is named, not a reinstall.
@@ -7721,6 +7733,11 @@ fn rust_blocks_build_with_crates_through_cargo() {
     let (code, _, stderr) = run_in_home(&home.0, &["proj/missing.v2"], &[("CARGO_TERM_COLOR", std::ffi::OsStr::new("always"))]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("BuildError: block 't' failed to compile: ") && stderr.contains("nosuch_v2"), "{stderr}");
+    // An error in the crate itself is at its crate line, with the place in my file, not in the copy (15.7).
+    std::fs::write(&lib_rs, "pub fn triple(x: i64) -> i64 {\n    x * nope\n}\n").unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    let place = format!("proj/main.v2:2:5: BuildError: block 't' failed to compile: {}:2:9: ", lib_rs.display());
+    assert!(code == Some(1) && stderr.starts_with(&place) && !stderr.contains("crates/0"), "{stderr}");
 }
 
 #[test]

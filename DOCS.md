@@ -1201,6 +1201,9 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
 - Found as `cc`/`gcc`/`clang` (C) and `c++`/`g++`/`clang++` (C++). Rust is `rustc`, Zig is `zig`, Go
   is `go` (with cgo); Rust and Go need a C compiler too. Override with `[lang.c] program`, add flags
   with `[lang.c] flags`.
+- A block links a library, zlib say, with `flags = ["-lz"]` in `[lang.c]` (the same in `[lang.cpp]` and
+  `[lang.zig]`), Rust with `#[link(name = "z")]` above the `extern` block, and Go with
+  `#cgo LDFLAGS: -lz` in the comment above `import "C"`.
 - Standards: C11, C++17, Rust edition 2021 (`flags = ["--edition=2024"]` in `[lang.rust]` takes
   another, from 2018 on), and for Go what the `go` you have builds by default. Zig changes its
   language and standard library between versions: write a Zig block for the `zig` you have.
@@ -1360,6 +1363,7 @@ ImportError: Import of 'mean' from '@py' is ambiguous (exported by blocks 'stats
 | no block has that label                | `no block in this file is labeled 'stat' — did you mean 'stats'?` |
 | the selector starts with a V2 module's name (`import "./lib.v2" as lib`) | the hint says to use `lib.total` directly, or in a block, to give it a name first (`let total = lib.total`) and `@import { total } from v2` |
 | the block has no `@export`             | `block 'stats' exports nothing: add @export { mean } inside it` |
+| the same, and it is a `@c`, `@cpp`, `@zig` or `@go` block | at the block, which would be a program: `block 'stats' defines functions but no main: add @export { mean } to call them from V2, or write main to run the block as a program` |
 | block not loaded yet (V2 code)         | `block 'stats' has not run yet — move this import below it` |
 | block not loaded yet when a block calls `x` | `block 'stats' has not run yet — 'x' can't be called before it loads` |
 | block failed to load                   | `block 'stats' failed to load: <the original error>`        |
@@ -2080,7 +2084,9 @@ Updating a compiler rebuilds nothing: run `v2 cache clean` for that. The cache l
 folder (`~/.v2/cache/build`), never inside the project. What wasn't used for 60 days goes when V2
 builds something new; `v2 cache clean` empties it all.
 
-Compiler errors are reported as a `BuildError` with line numbers pointing into your `.v2` file.
+Compiler errors are reported as a `BuildError` with line numbers pointing into your `.v2` file. An error
+in another file (a header, a crate of yours, a library's template that the block uses wrongly) is at the
+block's line that led there, and its message starts with its own place.
 
 **Go modules.** A `@go` block names the modules it needs in `// require:` lines, as `go.mod`
 does (`// require: github.com/google/uuid v1.6.0`); the first build downloads them (the network,
@@ -2518,6 +2524,9 @@ startup_timeout = 30              # seconds to wait for its worker to start (def
 call_timeout    = 0               # seconds per call; 0 = no limit (default). Applies to workers,
                                   # run languages and compiled programs — not to in-process
                                   # compiled functions or extern calls, which can't be interrupted
+
+[lang.c]
+flags = ["-lz"]                   # link a library that @c blocks use, zlib here
 
 [lang.rust]
 flags = ["-C", "opt-level=3"]

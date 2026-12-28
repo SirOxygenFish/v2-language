@@ -33,7 +33,7 @@ use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::{Callable, DictMap, Value};
 use crate::syntax::ast::{EngineBlock, UnitId};
-use crate::syntax::span::Span;
+use crate::syntax::span::{absolute_clean, Span};
 
 /// The most of a compiler's output a BuildError keeps in `data.output` (15.7).
 const MAX_OUTPUT: usize = 64 * 1024;
@@ -87,20 +87,39 @@ struct Diagnostic {
     message: String,
 }
 
-/// A line of compiler output that isn't about the block itself but is a diagnostic all the same,
-/// and its severity: another file's (`/usr/include/x.h:3:1: error: …`) or a linker's
-/// (`undefined reference to 'sqrt'`, `/usr/bin/ld: cannot find -lfoo`), kept verbatim (15.7).
-fn other_diagnostic(line: &str) -> Option<&'static str> {
+/// A line of compiler output that isn't about the block itself but is a diagnostic all the same: its severity and the line, kept
+/// verbatim (15.7). Another file's (`/usr/include/x.h:3:1: error: …`) or a linker's (`/usr/bin/ld: cannot find -lfoo`); of a name
+/// missing in the block's own object file, only `undefined reference to 'sqrt'`.
+fn other_diagnostic(line: &str) -> Option<(&'static str, &str)> {
     if line.starts_with(char::is_whitespace) {
         return None;
     }
+    let line = line.trim_end();
+    if let Some(i) = line.find("undefined reference to") {
+        let own = ["unit.c:(", "unit.cpp:(", "v2block.", "cgo-gcc-prolog:"].iter().any(|f| line[..i].contains(f));
+        return Some(("error", if own { &line[i..] } else { line }));
+    }
     for (needle, severity) in [(": fatal error: ", "fatal error"), (": error: ", "error"), (": warning: ", "warning"), (": note: ", "note")] {
         if line.contains(needle) {
-            return Some(severity);
+            return Some((severity, line));
         }
     }
-    let linker = ["undefined reference to", "multiple definition of", "ld: cannot find", "ld returned"];
-    linker.iter().any(|m| line.contains(m)).then_some("error")
+    // What GNU ld says itself, but for the lines that come before a reason (`/usr/bin/ld: unit.o: in function `f':`).
+    let ld = line.split_once(": ").is_some_and(|(program, _)| Path::new(program).file_name().is_some_and(|p| p == "ld" || p == "ld.bfd"));
+    let reason = ld && !line.ends_with(':') && !["skipping incompatible", "NOTE: ", "DWARF error"].iter().any(|m| line.contains(m));
+    (reason || line.contains("multiple definition of")).then_some(("error", line))
+}
+
+/// A link that failed: rustc's or go's word for it with the linker's first error for its exit status, then its other lines. Among
+/// `lines`, what they print of it, is the whole command line, which is left out.
+fn link_failed<'a>(message: &str, lines: impl Iterator<Item = &'a str>) -> Vec<(Place, String, String)> {
+    let mut said: Vec<(&str, &str)> = lines.filter_map(other_diagnostic).collect();
+    let mut message = message.to_string();
+    if let Some(i) = said.iter().position(|(severity, _)| severity.ends_with("error")) {
+        message = format!("{}: {}", message.split_once(": exit status").map_or(&*message, |(failed, _)| failed), said.remove(i).1);
+    }
+    let others = said.into_iter().map(|(_, line)| (Place::Other, "note".to_string(), line.to_string()));
+    std::iter::once((Place::Other, "error".to_string(), message)).chain(others).collect()
 }
 
 /// A byte column of a body line (gcc and clang count bytes under `#line`) as a character column.
@@ -162,8 +181,9 @@ enum Place {
 }
 
 /// rustc's `--error-format=json` lines (15.7): `level`, `message`, the primary span's line and
-/// column (characters), placed in the generated source.
-fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32) -> Vec<(Place, String, String)> {
+/// column (characters), placed in the generated source; an error in another file, its place in the message, at the body line that
+/// `names` it.
+fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32, names: impl Fn(&str) -> Option<u32>) -> Vec<(Place, String, String)> {
     let mut out = Vec::new();
     for line in output.lines() {
         let Ok(j) = serde_json::from_str::<serde_json::Value>(line) else { continue };
@@ -188,11 +208,15 @@ fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32) -> V
         if ["aborting due to", "Some errors have detailed explanations", "For more information about"].iter().any(|p| message.starts_with(p)) {
             continue;
         }
-        let span = j.get("spans").and_then(|s| s.as_array()).and_then(|s| s.iter().find(|x| x.get("is_primary").and_then(|p| p.as_bool()) == Some(true)));
+        let primary = j.get("spans").and_then(|s| s.as_array()).and_then(|s| s.iter().find(|x| x.get("is_primary").and_then(|p| p.as_bool()) == Some(true)));
+        let at = |s: &serde_json::Value| Some((s.get("file_name")?.as_str()?.to_string(), s.get("line_start")?.as_u64()? as u32, s.get("column_start")?.as_u64()? as u32));
+        // An error inside another file's macro: where the block uses it.
+        let span = std::iter::successors(primary, |s| s.pointer("/expansion/span")).filter_map(at).find(|(file, ..)| file == gen.file);
+        // (But for the standard library's macros, whose files aren't the user's, or not even here.)
+        let elsewhere = primary.and_then(at).filter(|(file, ..)| file != gen.file && !["/rustc/", "/rustlib/src/"].iter().any(|std| file.contains(std)));
         let place = match span {
-            Some(s) if s.get("file_name").and_then(|f| f.as_str()) == Some(gen.file) => {
-                let n = s.get("line_start").and_then(|l| l.as_u64()).unwrap_or(0) as u32;
-                let col = s.get("column_start").and_then(|c| c.as_u64()).map(|c| c as u32);
+            Some((_, n, col)) => {
+                let col = Some(col);
                 if gen.gen_line > 0 && n >= gen.gen_line {
                     Place::Gen(n - gen.gen_line + 1)
                 } else if n >= gen.body_line && n - gen.body_line < body_lines {
@@ -205,13 +229,12 @@ fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32) -> V
                     Place::Other
                 }
             }
-            _ => Place::Other,
+            None => elsewhere.as_ref().and_then(|(file, ..)| names(file)).map_or(Place::Other, |n| Place::Body(n, None)),
         };
-        let other = matches!(place, Place::Other);
         let children = || j.get("children").and_then(|c| c.as_array()).into_iter().flatten();
         let text = |c: &serde_json::Value| c.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string();
         // What the message leaves out: which types don't match, a name's `use` or its spelling.
-        if let Some(label) = span.and_then(|s| s.get("label")).and_then(|l| l.as_str()).filter(|l| l.starts_with("expected ") && !message.contains(l)) {
+        if let Some(label) = primary.and_then(|s| s.get("label")).and_then(|l| l.as_str()).filter(|l| l.starts_with("expected ") && !message.contains(l)) {
             message = format!("{message}: {label}");
         }
         for c in children().filter(|c| ["similar name", "importing"].iter().any(|w| text(c).contains(w))).take(1) {
@@ -219,80 +242,151 @@ fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32) -> V
                 message = format!("{message} — {}: {}", text(c), new.trim());
             }
         }
-        out.push((place, severity, message));
-        // A linker's failure carries its reason in a note (`rust-lld: error: undefined symbol:
-        // …`, `cannot find -lfoo`): those lines are kept too.
-        if other {
-            for line in children().map(text).collect::<Vec<_>>().iter().flat_map(|t| t.lines()) {
-                let line = line.trim().trim_start_matches("= note: ").trim();
-                if line.contains("error:") || line.contains("undefined") || line.contains("cannot find") {
-                    out.push((Place::Other, "note".to_string(), line.to_string()));
-                }
-            }
+        if let Some((file, n, col)) = &elsewhere {
+            message = format!("{file}:{n}:{col}: {message}");
         }
+        // A linker's failure carries its reason in a note.
+        if message.starts_with("linking with ") {
+            let notes: Vec<String> = children().map(text).collect();
+            out.extend(link_failed(&message, notes.iter().flat_map(|t| t.lines()).map(|l| l.trim().trim_start_matches("= note: ").trim())));
+            continue;
+        }
+        out.push((place, severity, message));
     }
     out
 }
 
 /// gcc's and clang's lines (15.7), placed: `__v2_body` and `__v2_gen` lines, columns made
-/// characters; other files' and the linker's lines kept verbatim.
-fn gcc_diagnostics(output: &str, body: &str) -> Vec<(Place, String, String)> {
+/// characters; an error in another file, its own place in the message, at the block's line that led there: the `#include`, or the
+/// use of a template, a macro or an inline function. Notes in other files and the linker's lines are kept verbatim.
+fn gcc_diagnostics(output: &str, gen: &shims::Generated, body: &str) -> Vec<(Place, String, String)> {
+    // A line and column of the body or (`true`) of the generated part.
+    type At = (bool, u32, Option<u32>);
+    let ours = |(file, n, col, _): (&str, u32, Option<u32>, &str)| -> Option<At> { matches!(file, "__v2_body" | "__v2_gen").then_some((file == "__v2_gen", n, col)) };
+    let place = |(gen, n, col): At| {
+        let text = body.lines().nth((n as usize).saturating_sub(1)).unwrap_or_default();
+        if gen { Place::Gen(n) } else { Place::Body(n, col.map(|c| char_col(text, c))) }
+    };
+    let lines: Vec<&str> = output.lines().collect();
     let mut out = Vec::new();
-    for line in output.lines() {
-        match parse_gcc_line(line) {
-            Some((true, n, _, severity, message)) => out.push((Place::Gen(n), severity.to_string(), message.to_string())),
-            Some((false, n, col, severity, message)) => {
-                let text = body.lines().nth((n as usize).saturating_sub(1)).unwrap_or_default();
-                out.push((Place::Body(n, col.map(|c| char_col(text, c))), severity.to_string(), message.to_string()));
+    // The body's line that brought in each file so far; the files of the chain being read, and that line for them.
+    let mut included: HashMap<&str, u32> = HashMap::new();
+    let (mut chain, mut root) = (Vec::new(), None);
+    // The last use that a compiler named: it doesn't name it again for the next error there.
+    let mut used: Option<At> = None;
+    for (i, &line) in lines.iter().enumerate() {
+        // gcc's chain goes from the file outwards, as far as it hasn't said it before; clang's from the body.
+        let link = |l: &'_ str| l.starts_with("In file included from ") || l.starts_with("                 from ");
+        if let Some((file, n, ..)) = line.split_once("from ").filter(|_| link(line)).and_then(|(_, at)| gcc_place(at)) {
+            if i == 0 || !link(lines[i - 1]) {
+                (chain, root) = (Vec::new(), None);
             }
-            None => {
-                if let Some(severity) = other_diagnostic(line) {
-                    out.push((Place::Other, severity.to_string(), line.trim_end().to_string()));
+            root = if file == "__v2_body" { Some(n) } else { root.or_else(|| included.get(file).copied()) };
+            chain.push(file);
+            if let Some(n) = root {
+                included.extend(chain.drain(..).map(|f| (f, n)));
+            }
+            continue;
+        }
+        // An inline function's error: the first is its call.
+        if let Some(at) = line.trim_start().strip_prefix("inlined from ").and_then(|l| gcc_place(l.rsplit_once(" at ")?.1)) {
+            used = used.or(ours(at));
+        }
+        if line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let Some((at, (severity, message))) = gcc_place(line).and_then(|at| Some((at, gcc_severity(at.3)?))) else {
+            match gcc_place(line) {
+                // `__v2_body:4:33:   required from here`
+                Some(at) if at.3.starts_with("   ") => used = ours(at).or(used),
+                // `a.h: In instantiation of 'int f(T) [with T = P]':`, `In function 'open',`: another place than before.
+                _ if line.starts_with("In ") || line.contains(": In ") || line.contains(": At ") => used = None,
+                // (A name that is missing in two places is missing once.)
+                _ => {
+                    if let Some((severity, message)) = other_diagnostic(line).filter(|(_, new)| !out.iter().any(|(_, _, m)| m == new)) {
+                        out.push((Place::Other, severity.to_string(), message.to_string()));
+                    }
                 }
             }
+            continue;
+        };
+        let own = ours(at);
+        if let Some(n) = root.take().filter(|_| own.is_none()) {
+            included.insert(at.0, n);
         }
+        let mut led = own;
+        if severity != "note" {
+            // In the notes right after it: clang's uses of a template (from the inmost on), gcc's of a macro.
+            let (mut templates, mut macros) = (None, None);
+            for l in lines[i + 1..].iter().filter(|l| !l.starts_with(char::is_whitespace)) {
+                let Some((at, ("note", text))) = gcc_place(l).and_then(|at| Some((at, gcc_severity(at.3)?))) else { break };
+                if text.ends_with("requested here") || text.ends_with("required here") {
+                    templates = Some(ours(at).or(templates.flatten()));
+                } else if text.starts_with("in expansion of macro ") {
+                    macros = ours(at).or(macros);
+                } else if !text.starts_with("expanded from macro ") && !text.starts_with("(skipping ") {
+                    break;
+                }
+            }
+            used = templates.unwrap_or(used);
+            led = match own {
+                // One of V2's own templates: the wrapper that uses it.
+                Some((true, n, _)) if gen.shim_at(n).is_none() => used.or(own),
+                Some(_) => own,
+                // (A file that came in after the last use has the error at its own `#include`.)
+                None => macros.or(templates.flatten()).or(included.get(at.0).map(|&n| (false, n, None)).max(used)),
+            };
+        }
+        let message = match (own, led) {
+            (Some(_), _) => message.to_string(),
+            (None, Some(_)) => format!("{} {message}", &line[..line.len() - at.3.len()]),
+            (None, None) => line.trim_end().to_string(),
+        };
+        out.push((led.map_or(Place::Other, place), severity.to_string(), message));
     }
     out
 }
 
 /// zig's lines (15.7): `unit.zig:L:C: error: …` and `note: …`, placed (a body line, the generated
 /// part's, or a wrapped program's own `pub fn main() !void {` and `}` as the body's first and last
-/// line); the excerpt and caret after each are left out; other files' lines and the linker's
-/// `error:` lines kept verbatim.
+/// line); the excerpt and caret after each are left out; another file's error at the first line of the unit that led there, its
+/// own place in the message; other files' notes and the linker's `error:` lines kept verbatim.
 fn zig_diagnostics(output: &str, gen: &shims::Generated, body: &str) -> Vec<(Place, String, String)> {
     let body_lines = body.lines().count() as u32;
-    let mut out = Vec::new();
-    let prefix = format!("{}:", gen.file);
+    let place = |n: u32, col: Option<u32>| {
+        if gen.gen_line > 0 && n >= gen.gen_line {
+            Place::Gen(n - gen.gen_line + 1)
+        } else if n >= gen.body_line && n - gen.body_line < body_lines {
+            let k = n - gen.body_line + 1;
+            let text = body.lines().nth(k as usize - 1).unwrap_or_default();
+            Place::Body(k, col.map(|c| char_col(text, c)))
+        } else if body_lines > 0 {
+            // A wrapped program's own `pub fn main() !void {` or `}`.
+            Place::Body(if n < gen.body_line { 1 } else { body_lines }, None)
+        } else {
+            Place::Other
+        }
+    };
+    let mut out: Vec<(Place, String, String)> = Vec::new();
+    let used = format!(" {}", gen.file);
     for line in output.lines() {
-        let parsed = line.strip_prefix(&prefix).and_then(|rest| {
-            let (n, rest) = rest.split_once(':')?;
-            let (c, rest) = rest.split_once(':')?;
-            let rest = rest.strip_prefix(' ')?;
-            let (severity, message) = ["error", "note"].into_iter().find_map(|s| rest.strip_prefix(s).and_then(|r| r.strip_prefix(": ")).map(|m| (s, m)))?;
-            Some((n.parse::<u32>().ok()?, c.parse::<u32>().ok(), severity, message))
-        });
-        match parsed {
-            Some((n, col, severity, message)) => {
-                let place = if gen.gen_line > 0 && n >= gen.gen_line {
-                    Place::Gen(n - gen.gen_line + 1)
-                } else if n >= gen.body_line && n - gen.body_line < body_lines {
-                    let k = n - gen.body_line + 1;
-                    let text = body.lines().nth(k as usize - 1).unwrap_or_default();
-                    Place::Body(k, col.map(|c| char_col(text, c)))
-                } else if body_lines > 0 {
-                    // A wrapped program's own `pub fn main() !void {` or `}`.
-                    Place::Body(if n < gen.body_line { 1 } else { body_lines }, None)
-                } else {
-                    Place::Other
-                };
-                out.push((place, severity.to_string(), message.to_string()));
+        // `    show: unit.zig:3:20`, in the trace after an error and its notes, from the inmost use outwards; the linker's
+        // `    note: referenced by unit.zig:2`, which may go on with ` (/whole/path/unit.zig:2)`.
+        let trace = line.split(" (").next().filter(|l| l.starts_with(' ')).and_then(gcc_place).filter(|(file, .., rest)| file.ends_with(&used) && rest.is_empty());
+        if let Some((_, n, col, _)) = trace {
+            if let Some(error) = out.iter_mut().rfind(|(_, severity, _)| severity == "error").filter(|(at, ..)| matches!(at, Place::Other)) {
+                *error = (place(n, col), "error".into(), error.2.replacen(": error: ", ": ", 1));
             }
-            None if line.starts_with("error: ") => out.push((Place::Other, "error".to_string(), line["error: ".len()..].trim_end().to_string())),
-            None => {
-                if let Some(severity) = other_diagnostic(line) {
-                    out.push((Place::Other, severity.to_string(), line.trim_end().to_string()));
+            continue;
+        }
+        match gcc_place(line) {
+            Some((file, n, col, rest)) if file == gen.file => {
+                if let Some((severity, message)) = gcc_severity(rest).filter(|(severity, _)| matches!(*severity, "error" | "note")) {
+                    out.push((place(n, col), severity.to_string(), message.to_string()));
                 }
             }
+            _ if line.starts_with("error: ") => out.push((Place::Other, "error".to_string(), line["error: ".len()..].trim_end().to_string())),
+            _ => out.extend(other_diagnostic(line).map(|(severity, message)| (Place::Other, severity.to_string(), message.to_string()))),
         }
     }
     out
@@ -311,10 +405,18 @@ fn go_diagnostics(output: &str, body: &str, program: bool) -> Vec<(Place, String
         let (c, rest) = rest.split_once(':')?;
         Some((n.parse().ok()?, c.parse().ok()?, rest.strip_prefix(' ')?.to_string()))
     };
-    for line in output.lines() {
+    let mut lines = output.lines();
+    // The preamble's `#include`, once cgo's gcc speaks of a header that it brought in.
+    let mut header = None;
+    while let Some(line) = lines.next() {
         // A header, or go fetching a module: not a diagnostic.
         let noise = ["go: downloading ", "go: finding ", "go: found ", "go: added ", "go: upgraded "].iter().any(|p| line.starts_with(p)) || matches!(line.trim(), "cgo:" | "gcc errors for preamble:" | "compilation terminated.");
-        if line.starts_with('#') || line.trim().is_empty() || noise {
+        // (`./main.go: In function 'f':`, gcc's.)
+        if line.starts_with('#') || line.trim().is_empty() || noise || (line.contains(": In function ") || line.contains(": At top level")) && line.ends_with(':') {
+            continue;
+        }
+        if line.starts_with("In file included from ") || line.starts_with("                 from ") {
+            header = line.rsplit_once(".go:").and_then(|(_, n)| n.trim_end_matches(':').parse::<u32>().ok()).or(header);
             continue;
         }
         if line.starts_with(char::is_whitespace) {
@@ -341,11 +443,31 @@ fn go_diagnostics(output: &str, body: &str, program: bool) -> Vec<(Place, String
             out.push((Place::Body(n, Some(char_col(text, c))), severity, message));
         } else if let Some((n, _, message)) = l.strip_prefix("v2.go:").and_then(at) {
             out.push((Place::Gen(n), "error".into(), message));
-        } else {
+        } else if let Some((n, at, (severity, message))) = header.zip(gcc_place(line)).and_then(|(n, at)| Some((n, at, gcc_severity(at.3)?))) {
+            // The header's errors, their own place in the message, and its notes as they are.
+            out.push(match severity {
+                "note" => (Place::Other, severity.into(), line.to_string()),
+                _ => (Place::Body(n.saturating_sub(go::LINE_BASE), None), severity.into(), format!("{} {message}", &line[..line.len() - at.3.len()])),
+            });
+        } else if line.contains("/link: running ") {
+            out.extend(link_failed(line, lines.by_ref()));
+        } else if let Some((severity, message)) = other_diagnostic(line) {
+            out.push((Place::Other, severity.into(), message.to_string()));
+        } else if !line.contains(": in function `") {
+            // (ld's `x.o: in function `f':` comes before what is missing there.)
             out.push((Place::Other, "error".into(), line.trim_end().to_string()));
         }
     }
     out
+}
+
+/// go's lines, with the whole path of a file outside the build folder: go shortens it to one from there, `../../../../x.h:1:2: error: …`.
+fn whole_paths(output: &str, folder: &Path) -> String {
+    let whole = |line: &str| {
+        let (file, ..) = gcc_place(line).filter(|(file, ..)| file.starts_with("../"))?;
+        Some(format!("{}{}", absolute_clean(&folder.join(file)).display(), &line[file.len()..]))
+    };
+    output.lines().map(|l| whole(l).unwrap_or_else(|| l.to_string()) + "\n").collect()
 }
 
 /// The number that `text` starts with.
@@ -458,7 +580,8 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         if library {
             args.extend(["-rpath".into(), carried::run_path(&dir)]);
         }
-        args.extend(["--cache-dir".into(), "zig-cache".into(), "{src}".into()]);
+        // The whole trace of an error in a file of Zig's own, down to the block's line.
+        args.extend(["-freference-trace".into(), "--cache-dir".into(), "zig-cache".into(), "{src}".into()]);
         args.extend(flags.iter().cloned());
         args.push("-femit-bin={out}".into());
         return args;
@@ -579,6 +702,20 @@ fn cargo_output(stdout: &str, stderr: &str) -> String {
     out
 }
 
+/// What to do about a name that nothing has that a block links, a library's most often. `why`: the message, which ends with it.
+fn linking(lang: Lang, why: &str) -> String {
+    let zlib = match lang {
+        Lang::Rust => "as #[link(name = \"z\")] above its extern block does for zlib",
+        Lang::Go => "as #cgo LDFLAGS: -lz in the comment above import \"C\" does for zlib",
+        Lang::C => "as flags = [\"-lz\"] under [lang.c] in v2.toml does for zlib",
+        Lang::Cpp => "as flags = [\"-lz\"] under [lang.cpp] in v2.toml does for zlib",
+        Lang::Zig => "as flags = [\"-lz\"] under [lang.zig] in v2.toml does for zlib",
+    };
+    // `crc32(unsigned long)`, with its types, is a name of C++'s: a C function has one without `extern "C"`.
+    let c = if lang == Lang::Cpp && why.trim_end_matches('\'').ends_with(')') && !why.contains("::") { "declare it in extern \"C\" { } if it is a C function, " } else { "" };
+    format!("check its spelling, define it in the block, {c}or link the library that has it, {zlib}")
+}
+
 /// Why a function can't be exported (15.2), with what to write instead, unless it says that itself (`…: take &str`).
 fn with_a_fix(why: String) -> String {
     const FIXES: [&str; 11] = ["declare", "define", "give", "make", "name", "pass", "put", "return", "take", "use", "write"];
@@ -610,27 +747,33 @@ fn keep_only(tmp: &Path, name: &str) {
     }
 }
 
+/// `FILE:LINE: …` or `FILE:LINE:COL: …`, as gcc and clang write a place, and what comes after it. (A `,` for the last `:` where
+/// gcc goes on with another.)
+fn gcc_place(line: &str) -> Option<(&str, u32, Option<u32>, &str)> {
+    let number = |t: &str| {
+        let (n, rest) = t.split_once([':', ',']).unwrap_or((t, ""));
+        Some((n.parse::<u32>().ok()?, rest.len()))
+    };
+    line.match_indices(':').find_map(|(i, _)| {
+        let (n, left) = number(&line[i + 1..])?;
+        let (col, left) = number(&line[line.len() - left..]).map_or((None, left), |(col, left)| (Some(col), left));
+        let rest = &line[line.len() - left..];
+        (rest.is_empty() || rest.starts_with(' ')).then_some((&line[..i], n, col, rest))
+    })
+}
+
+/// ` error: …` and so on, after a place: the severity and the message. (`Error` is the assembler's.)
+fn gcc_severity(rest: &str) -> Option<(&'static str, &str)> {
+    let words = [("fatal error", "fatal error"), ("error", "error"), ("Error", "error"), ("warning", "warning"), ("note", "note")];
+    words.into_iter().find_map(|(word, severity)| Some((severity, rest.strip_prefix(' ')?.strip_prefix(word)?.strip_prefix(": ")?)))
+}
+
 /// 15.7: `__v2_body:12:5: error: …` and `__v2_gen:3: warning: …`, as (generated part, line,
 /// column, severity, message).
 fn parse_gcc_line(line: &str) -> Option<(bool, u32, Option<u32>, &str, &str)> {
-    let (gen, rest) = if let Some(r) = line.strip_prefix("__v2_body:") {
-        (false, r)
-    } else {
-        (true, line.strip_prefix("__v2_gen:")?)
-    };
-    let (num, rest) = rest.split_once(':')?;
-    let line_no: u32 = num.parse().ok()?;
-    let (col, rest) = match rest.split_once(':') {
-        Some((c, r)) if !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()) => (c.parse().ok(), r),
-        _ => (None, rest),
-    };
-    let rest = rest.strip_prefix(' ')?;
-    for severity in ["fatal error", "error", "warning", "note"] {
-        if let Some(message) = rest.strip_prefix(severity).and_then(|r| r.strip_prefix(": ")) {
-            return Some((gen, line_no, col, severity, message));
-        }
-    }
-    None
+    let (file, line_no, col, rest) = gcc_place(line).filter(|(file, ..)| matches!(*file, "__v2_body" | "__v2_gen"))?;
+    let (severity, message) = gcc_severity(rest)?;
+    Some((file == "__v2_gen", line_no, col, severity, message))
 }
 
 /// 7.6: the `rustc` on PATH is usually rustup's proxy, which picks a toolchain from the cwd; a
@@ -839,7 +982,7 @@ impl Interp {
             // `*` leaves out the functions whose wrappers don't compile (15.2).
             if let Some(star) = b.directives.exports.as_ref().and_then(|e| e.star).filter(|_| more.is_empty()) {
                 let refused = match lang {
-                    Lang::Rust => rustc_diagnostics(&output, &gen, b.loc.line_count).into_iter().filter_map(|(place, severity, why)| match place {
+                    Lang::Rust => rustc_diagnostics(&output, &gen, b.loc.line_count, |_| None).into_iter().filter_map(|(place, severity, why)| match place {
                         Place::Gen(n) if severity == "error" => gen.shim_at(n).map(|i| (i, why)),
                         _ => None,
                     }).collect(),
@@ -884,7 +1027,19 @@ impl Interp {
         // A Rust block may define helpers without main: they are legal inside it (15.5); C,
         // C++, Zig and Go have no named functions inside functions.
         if lang != Lang::Rust && !has_main && !defs.is_empty() {
-            let msg = format!("{} defines functions but no main — write main yourself to use helper functions", self.block_name(b));
+            let mut names: Vec<&str> = Vec::new();
+            for d in &defs {
+                let all: Vec<&c::Def> = defs.iter().filter(|x| x.name == d.name).collect();
+                if !names.contains(&&*d.name) && c::star_skip(&all).is_none() {
+                    names.push(&d.name);
+                }
+            }
+            let names = match names.len() {
+                0 => defs[0].name.clone(),
+                1..=3 => names.join(", "),
+                _ => "*".into(),
+            };
+            let msg = format!("{} defines functions but no main: add @export {{ {names} }} to call them from V2, or write main to run the block as a program", self.block_name(b));
             return Err(self.raise(flow("BuildError", msg), b.tag.span));
         }
         let gen = match lang {
@@ -1041,18 +1196,25 @@ impl Interp {
         let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let output = match cargo {
             // cargo's JSON lines hold rustc's; its artifact moves into the build folder.
-            Some(_) => {
+            Some(c) => {
                 let built = if gen.file == "lib.rs" { format!("lib{pkg}.so") } else { pkg.clone() };
                 let from = target.join("release").join(built);
                 if done.status.success() && std::fs::rename(&from, tmp.join(name)).is_err() {
                     let _ = std::fs::copy(&from, tmp.join(name));
                 }
-                cargo_output(&String::from_utf8_lossy(&done.stdout), &String::from_utf8_lossy(&done.stderr))
+                // A path crate is built from its copy, `crates/0`: its files are the user's own.
+                let output = cargo_output(&String::from_utf8_lossy(&done.stdout), &String::from_utf8_lossy(&done.stderr));
+                c.copies.iter().enumerate().fold(output, |text, (i, from)| {
+                    let (copy, own) = (format!("crates/{i}"), serde_json::Value::from(absolute_clean(from).to_string_lossy()).to_string());
+                    let own = &own[1..own.len() - 1];
+                    text.replace(&format!("{}/{copy}", tmp.display()), own).replace(&format!("\"{copy}/"), &format!("\"{own}/")).replace(&format!(" {copy}/"), &format!(" {own}/"))
+                })
             }
             None => format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)),
         };
         let output = match dir {
             Some(d) => output.replace(&*view.to_string_lossy(), d),
+            None if lang == Lang::Go => whole_paths(&output, &tmp),
             None => output,
         };
         let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
@@ -1096,9 +1258,15 @@ impl Interp {
         let file = b.unit_id.file;
         let display = self.sm.file(file).display.clone();
         let mut diags: Vec<Diagnostic> = Vec::new();
+        // `// crate: x = { path = "../x" }`, `#[path = "/y/z.rs"]`: the first line with that file's path in it, or a folder's of it.
+        let dir = self.sm.file(file).path.parent().unwrap_or(Path::new("")).to_path_buf();
+        let names = |file: &str| {
+            let has = |text: &str| Path::new(text).file_name().is_some() && absolute_clean(Path::new(file)).starts_with(absolute_clean(&dir.join(text)));
+            b.body.lines().position(|l| l.split('"').skip(1).step_by(2).any(has)).map(|i| i as u32 + 1)
+        };
         let raw = match lang {
-            Lang::C | Lang::Cpp => gcc_diagnostics(output, &b.body),
-            Lang::Rust => rustc_diagnostics(output, gen, b.loc.line_count),
+            Lang::C | Lang::Cpp => gcc_diagnostics(output, gen, &b.body),
+            Lang::Rust => rustc_diagnostics(output, gen, b.loc.line_count, names),
             Lang::Zig => zig_diagnostics(output, gen, &b.body),
             Lang::Go => go_diagnostics(output, &b.body, gen.file == "main.go"),
         };
@@ -1136,6 +1304,9 @@ impl Interp {
             None => output.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('{')).map_or_else(|| format!("the compiler {status}"), str::to_string),
         };
         let mut e = ErrorValue::new("BuildError", format!("{} failed to compile: {reason}", self.block_name(b)));
+        if ["undefined reference to", "undefined symbol: "].iter().any(|t| reason.contains(t)) {
+            let _ = e.hint.set(linking(lang, &reason).into());
+        }
         let list: Vec<Value> = diags
             .iter()
             .map(|d| {
@@ -1250,10 +1421,10 @@ impl Interp {
     }
 
     /// A `build:` command that failed (17.3): `BuildError`, its message `fixed` (a command that
-    /// succeeded without a program), else the output's first line that says `error:`, else its
-    /// last line, with `block.<ext>:LINE` (and `:COL`) shown as the `.v2` file's place; at that
-    /// line's place, else the output's first, else at the tag. `data.output` holds the output,
-    /// so shown (the caller took the build folder's path out of it).
+    /// succeeded without a program), else the output's first line that says `error:` or is a
+    /// linker's error, else its last line, with `block.<ext>:LINE` (and `:COL`) shown as the `.v2`
+    /// file's place; at that line's place, else the output's first, else at the tag. `data.output`
+    /// holds the output, so shown (the caller took the build folder's path out of it).
     fn custom_build_error(&self, b: &EngineBlock, source: &str, output: &str, fixed: Option<String>, status: &str) -> Flow {
         let file = b.unit_id.file;
         let display = self.sm.file(file).display.clone();
@@ -1298,7 +1469,7 @@ impl Interp {
         let lines: Vec<&str> = output.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
         let headline = match fixed {
             Some(_) => None,
-            None => lines.iter().position(|l| l.to_ascii_lowercase().contains("error:")).or_else(|| lines.len().checked_sub(1)),
+            None => lines.iter().position(|l| l.to_ascii_lowercase().contains("error:") || matches!(other_diagnostic(l), Some(("error", _)))).or_else(|| lines.len().checked_sub(1)),
         };
         let reason = match (fixed, headline) {
             (Some(r), _) => r,
@@ -1343,10 +1514,16 @@ impl Interp {
                 // The old image may still be loaded at that path (it loaded, but lacked a
                 // symbol), and dlopen would hand it back: the new one loads from a copy.
                 let path = if crate::ffi::lib::is_loaded(&fresh.path) { self.fresh_copy(&fresh.path, b.tag.span)? } else { fresh.path.clone() };
-                self.bind_library(b, tag, &fresh, &path, routes, None).map_err(|(why, _)| self.raise(flow("LibraryError", why), b.tag.span))
+                self.bind_library(b, tag, &fresh, &path, routes, None).map_err(|(why, _)| self.not_loaded(b, tag, why))
             }
-            Err((why, _)) => Err(self.raise(flow("LibraryError", why), b.tag.span)),
+            Err((why, _)) => Err(self.not_loaded(b, tag, why)),
         }
+    }
+
+    /// The error of a library that doesn't load. (Only C and C++ link with `--no-undefined`: another language's lacks a name here.)
+    fn not_loaded(&self, b: &EngineBlock, tag: &str, why: String) -> Flow {
+        let hint = why.contains("undefined symbol: ").then(|| linking(Lang::of(tag), &why));
+        self.raise(flow("LibraryError", why).hint(hint), b.tag.span)
     }
 
     /// A copy of a rebuilt library in the run dir, for loading beside a stale image at its path.
@@ -1496,9 +1673,9 @@ impl Interp {
                 self.compiled.go = None;
                 let group = self.go_group(b)?;
                 let (i, art) = self.go_unit(&group, b)?;
-                self.bind_library(b, tag, &art, &art.path, routes, Some(i)).map_err(|(why, _)| self.raise(flow("LibraryError", why), b.tag.span))
+                self.bind_library(b, tag, &art, &art.path, routes, Some(i)).map_err(|(why, _)| self.not_loaded(b, tag, why))
             }
-            Err((why, _)) => Err(self.raise(flow("LibraryError", why), b.tag.span)),
+            Err((why, _)) => Err(self.not_loaded(b, tag, why)),
         }
     }
 
@@ -1901,9 +2078,12 @@ mod tests {
     #[test]
     fn other_lines_and_columns() {
         assert_eq!(other_diagnostic("/usr/bin/ld: unit.o: in function `f':"), None);
-        assert_eq!(other_diagnostic("unit.c:(.text+0x9): undefined reference to `missing_fn'"), Some("error"));
-        assert_eq!(other_diagnostic("/usr/bin/ld: cannot find -lnope: No such file or directory"), Some("error"));
-        assert_eq!(other_diagnostic("/usr/include/x.h:3:1: error: unknown type name 'foo'"), Some("error"));
+        assert_eq!(other_diagnostic("unit.c:(.text+0x9): undefined reference to `missing_fn'"), Some(("error", "undefined reference to `missing_fn'")));
+        assert_eq!(other_diagnostic("/usr/bin/ld: cannot find -lnope: No such file or directory"), Some(("error", "/usr/bin/ld: cannot find -lnope: No such file or directory")));
+        assert_eq!(other_diagnostic("/usr/include/x.h:3:1: error: unknown type name 'foo'"), Some(("error", "/usr/include/x.h:3:1: error: unknown type name 'foo'")));
+        assert_eq!(other_diagnostic("bar.c:(.text+0x5): undefined reference to `baz'"), Some(("error", "bar.c:(.text+0x5): undefined reference to `baz'")));
+        assert_eq!(other_diagnostic("/usr/bin/ld: final link failed: No space left on device"), Some(("error", "/usr/bin/ld: final link failed: No space left on device")));
+        assert_eq!(other_diagnostic("/usr/bin/ld: skipping incompatible ./libx.a when searching for -lx"), None);
         assert_eq!(other_diagnostic("    4 |     return x * y;"), None);
         // gcc counts bytes: `ż` and `ó` are two each.
         assert_eq!(char_col("const char* s = \"żó\"; nope", 26), 24);
@@ -1943,7 +2123,7 @@ mod tests {
         let old = format!(r#"{{"message":"cannot find value `x`","code":null,"level":"error","spans":{span},"children":[],"rendered":"error"}}"#);
         let other = r#"{"artifact":"/b/lib.so","emit":"link"}"#;
         for line in [new, old] {
-            let found = rustc_diagnostics(&format!("{line}\n{other}\n"), &gen, 9);
+            let found = rustc_diagnostics(&format!("{line}\n{other}\n"), &gen, 9, |_| None);
             assert_eq!(found.len(), 1, "{line}");
             assert!(matches!(found[0].0, Place::Body(3, Some(5))) && found[0].1 == "error" && found[0].2 == "cannot find value `x`");
         }
@@ -1956,7 +2136,195 @@ mod tests {
         ] {
             let child = serde_json::json!({"level": "help", "message": help, "spans": [{"suggested_replacement": new}]});
             let line = serde_json::json!({"message": message, "level": "error", "spans": [{"file_name": "lib.rs", "line_start": 3, "column_start": 5, "is_primary": true, "label": label}], "children": [child]});
-            assert_eq!(rustc_diagnostics(&line.to_string(), &gen, 9)[0].2, want);
+            assert_eq!(rustc_diagnostics(&line.to_string(), &gen, 9, |_| None)[0].2, want);
+        }
+    }
+
+    /// Where nothing but the body's and the generated part's lines counts.
+    fn lines_of(file: &'static str, body_line: u32, gen_line: u32) -> shims::Generated {
+        shims::Generated { source: String::new(), header: None, extra: Vec::new(), prelude: String::new(), shim_lines: vec![(40, 44, 0)], import_lines: Vec::new(), file, body_line, gen_line }
+    }
+
+    /// Diagnostics as text: `5:9 error: …` at a place in the body, `g3` in the generated part, `-` nowhere.
+    fn shown(found: Vec<(Place, String, String)>) -> Vec<String> {
+        let at = |p: Place| match p {
+            Place::Body(n, col) => col.map_or(n.to_string(), |c| format!("{n}:{c}")),
+            Place::Gen(n) => format!("g{n}"),
+            Place::Other => "-".to_string(),
+        };
+        found.into_iter().map(|(p, severity, message)| format!("{} {severity}: {message}", at(p))).collect()
+    }
+
+    #[test]
+    fn an_error_in_a_header_is_at_the_line_that_led_there() {
+        // 15.7: its `#include`, or the use of its template, macro or inline function, as gcc and clang tell it.
+        let c = "#include <stdio.h>\n#include \"p/outer.h\"\nint f(int n) {\n    return OUTER(n);\n}\n";
+        let gcc = "In file included from p/outer.h:1,
+                 from __v2_body:2:
+p/inner.h: In function 'inner':
+p/inner.h:1:33: error: 'nothere' undeclared (first use in this function)
+    1 | static int inner(void) { return nothere; }
+      |                                 ^~~~~~~
+p/inner.h:1:33: note: each undeclared identifier is reported only once for each function it appears in
+p/outer.h: In function 'outer':
+p/outer.h:2:33: error: 'nothere2' undeclared (first use in this function)
+__v2_body: In function 'f':
+p/outer.h:3:23: error: 'undefined_in_macro' undeclared (first use in this function)
+    3 | #define OUTER(x) (x + undefined_in_macro)
+__v2_body:4:12: note: in expansion of macro 'OUTER'
+";
+        assert_eq!(shown(gcc_diagnostics(gcc, &lines_of("unit.c", 1, 0), c)), [
+            "2 error: p/inner.h:1:33: 'nothere' undeclared (first use in this function)",
+            "- note: p/inner.h:1:33: note: each undeclared identifier is reported only once for each function it appears in",
+            "2 error: p/outer.h:2:33: 'nothere2' undeclared (first use in this function)",
+            "4:12 error: p/outer.h:3:23: 'undefined_in_macro' undeclared (first use in this function)",
+            "4:12 note: in expansion of macro 'OUTER'",
+        ]);
+        let clang = "In file included from __v2_body:2:
+In file included from ./p/outer.h:1:
+./p/inner.h:1:33: error: use of undeclared identifier 'nothere'
+    1 | static int inner(void) { return nothere; }
+      |                                 ^~~~~~~
+In file included from __v2_body:2:
+./p/outer.h:2:33: error: use of undeclared identifier 'nothere2'
+__v2_body:4:12: error: use of undeclared identifier 'undefined_in_macro'
+./p/outer.h:3:23: note: expanded from macro 'OUTER'
+3 errors generated.
+";
+        assert_eq!(shown(gcc_diagnostics(clang, &lines_of("unit.c", 1, 0), c)), [
+            "2 error: ./p/inner.h:1:33: use of undeclared identifier 'nothere'",
+            "2 error: ./p/outer.h:2:33: use of undeclared identifier 'nothere2'",
+            "4:12 error: use of undeclared identifier 'undefined_in_macro'",
+            "- note: ./p/outer.h:3:23: note: expanded from macro 'OUTER'",
+        ]);
+        let cpp = "#include \"p/sub.h\"\nstruct P { int a; };\ntemplate <class T> int mine(T t) {\n    return both(t);\n}\nint f(int n) {\n    return mine(P{n});\n}\nint g(int n) {\n    return both(n);\n}\n";
+        let gcc = "In file included from __v2_body:1:
+p/sub.h: In instantiation of 'int both(T) [with T = int]':
+__v2_body:10:16:   required from here
+p/sub.h:2:14: error: request for member 'x' in 't', which is of non-class type 'int'
+p/sub.h: In instantiation of 'int both(T) [with T = P]':
+__v2_body:4:16:   required from 'int mine(T) [with T = P]'
+__v2_body:7:16:   required from here
+p/sub.h:2:14: error: 'struct P' has no member named 'x'
+    2 |     return t.x;
+      |            ~~^
+";
+        assert_eq!(shown(gcc_diagnostics(gcc, &lines_of("unit.cpp", 1, 0), cpp)), [
+            "10:16 error: p/sub.h:2:14: request for member 'x' in 't', which is of non-class type 'int'",
+            "7:16 error: p/sub.h:2:14: 'struct P' has no member named 'x'",
+        ]);
+        let clang = "In file included from __v2_body:1:
+./p/sub.h:2:14: error: no member named 'x' in 'P'
+    2 |     return t.x;
+__v2_body:4:12: note: in instantiation of function template specialization 'both<P>' requested here
+    4 |     return both(t);
+__v2_body:7:12: note: in instantiation of function template specialization 'mine<P>' requested here
+In file included from __v2_body:1:
+./p/sub.h:2:13: error: member reference base type 'int' is not a structure or union
+__v2_body:10:12: note: in instantiation of function template specialization 'both<int>' requested here
+2 errors generated.
+";
+        assert_eq!(shown(gcc_diagnostics(clang, &lines_of("unit.cpp", 1, 0), cpp)), [
+            "7:12 error: ./p/sub.h:2:14: no member named 'x' in 'P'",
+            "4:12 note: in instantiation of function template specialization 'both<P>' requested here",
+            "7:12 note: in instantiation of function template specialization 'mine<P>' requested here",
+            "10:12 error: ./p/sub.h:2:13: member reference base type 'int' is not a structure or union",
+            "10:12 note: in instantiation of function template specialization 'both<int>' requested here",
+        ]);
+        let inlined = "In file included from /usr/include/fcntl.h:342,
+                 from __v2_body:1:
+In function 'open',
+    inlined from 'deep' at __v2_body:3:12,
+    inlined from 'f' at __v2_body:6:12:
+/usr/include/bits/fcntl2.h:52:11: error: call to '__open_missing_mode' declared with attribute error: open with O_CREAT needs 3 arguments
+";
+        let c = "#include <fcntl.h>\nstatic int deep(const char* p) {\n    return open(p, O_CREAT);\n}\nint f(const char* p) {\n    return deep(p);\n}\n";
+        assert_eq!(shown(gcc_diagnostics(inlined, &lines_of("unit.c", 1, 0), c)), ["3:12 error: /usr/include/bits/fcntl2.h:52:11: call to '__open_missing_mode' declared with attribute error: open with O_CREAT needs 3 arguments"]);
+        // gcc gives a chain only as far as it hasn't said it before.
+        let again = "In file included from p/outer.h:1,
+                 from __v2_body:2:
+./p/first.h:1:33: error: 'nothere1' undeclared (first use in this function)
+In file included from p/outer.h:2:
+./p/second.h: In function 'second':
+./p/second.h:1:34: error: 'nothere2' undeclared (first use in this function)
+";
+        assert_eq!(shown(gcc_diagnostics(again, &lines_of("unit.c", 1, 0), c)), [
+            "2 error: ./p/first.h:1:33: 'nothere1' undeclared (first use in this function)",
+            "2 error: ./p/second.h:1:34: 'nothere2' undeclared (first use in this function)",
+        ]);
+        // clang names a template's use at its first error only; gcc's next function is another place.
+        let two = "In file included from __v2_body:1:
+./p/sub.h:2:13: error: no member named 'x' in 'P'
+__v2_body:7:12: note: in instantiation of function template specialization 'both<P>' requested here
+In file included from __v2_body:1:
+./p/sub.h:3:13: error: no member named 'y' in 'P'
+";
+        assert_eq!(shown(gcc_diagnostics(two, &lines_of("unit.cpp", 1, 0), cpp)), [
+            "7:12 error: ./p/sub.h:2:13: no member named 'x' in 'P'",
+            "7:12 note: in instantiation of function template specialization 'both<P>' requested here",
+            "7:12 error: ./p/sub.h:3:13: no member named 'y' in 'P'",
+        ]);
+        let late = "In file included from __v2_body:1:
+p/sub.h: In instantiation of 'int both(T) [with T = P]':
+__v2_body:7:16:   required from here
+p/sub.h:2:9: error: unused variable 'y' [-Werror=unused-variable]
+p/sub.h: In function 'int maybe(int)':
+p/sub.h:7:15: error: 'x' is used uninitialized [-Werror=uninitialized]
+cc1plus: all warnings being treated as errors
+";
+        assert_eq!(shown(gcc_diagnostics(late, &lines_of("unit.cpp", 1, 0), cpp)), [
+            "7:16 error: p/sub.h:2:9: unused variable 'y' [-Werror=unused-variable]",
+            "1 error: p/sub.h:7:15: 'x' is used uninitialized [-Werror=uninitialized]",
+        ]);
+        // A template of V2's own, at the wrapper that uses it.
+        let own = "__v2_gen: In instantiation of 'char* __v2_text(T) [with T = K]':\n__v2_gen:41:20:   required from here\n__v2_gen:12:9: error: no match for 'operator<<'\n";
+        assert_eq!(shown(gcc_diagnostics(own, &lines_of("unit.cpp", 1, 0), cpp)), ["g41 error: no match for 'operator<<'"]);
+    }
+
+    #[test]
+    fn an_error_in_a_crate_or_a_module_is_at_the_line_that_names_it() {
+        let rustc = |message: &str, spans: serde_json::Value| serde_json::json!({"message": message, "level": "error", "spans": spans, "children": []}).to_string();
+        let gen = lines_of("lib.rs", 1, 10);
+        let names = |file: &str| file.starts_with("/p/bad/").then_some(2);
+        let own = serde_json::json!([{"file_name": "/p/bad/src/lib.rs", "line_start": 2, "column_start": 9, "is_primary": true}]);
+        assert_eq!(shown(rustc_diagnostics(&rustc("cannot find value `nope`", own), &gen, 9, names)), ["2 error: /p/bad/src/lib.rs:2:9: cannot find value `nope`"]);
+        let far = serde_json::json!([{"file_name": "/r/far/src/lib.rs", "line_start": 2, "column_start": 9, "is_primary": true}]);
+        assert_eq!(shown(rustc_diagnostics(&rustc("cannot find value `nope`", far), &gen, 9, names)), ["- error: /r/far/src/lib.rs:2:9: cannot find value `nope`"]);
+        // In a macro: at its use in the block. The standard library's files aren't named.
+        let used = |file: &str| serde_json::json!([{"file_name": file, "line_start": 3, "column_start": 5, "is_primary": true, "expansion": {"span": {"file_name": "lib.rs", "line_start": 4, "column_start": 7, "is_primary": false}}}]);
+        assert_eq!(shown(rustc_diagnostics(&rustc("mismatched types", used("/p/bad/src/lib.rs")), &gen, 9, names)), ["4:7 error: /p/bad/src/lib.rs:3:5: mismatched types"]);
+        for std in ["/rustc/4a2/library/core/src/macros/mod.rs", "/h/.rustup/toolchains/stable/lib/rustlib/src/rust/library/core/src/macros/mod.rs"] {
+            assert_eq!(shown(rustc_diagnostics(&rustc("mismatched types", used(std)), &gen, 9, names)), ["4:7 error: mismatched types"]);
+        }
+    }
+
+    #[test]
+    fn a_failed_link_gives_the_linker_s_reason() {
+        // 15.7: not the command line, whose flags may hold a linker's words.
+        let ld = "/usr/bin/ld: /tmp/cc1.o: in function `f':\nunit.c:(.text+0x9): undefined reference to `crc32'\n/usr/bin/ld: unit.c:(.text+0x29): undefined reference to `crc32'\ncollect2: error: ld returned 1 exit status\n";
+        assert_eq!(shown(gcc_diagnostics(ld, &lines_of("unit.c", 1, 0), "a\n")), ["- error: undefined reference to `crc32'", "- error: collect2: error: ld returned 1 exit status"]);
+        let child = |m: &str| serde_json::json!({"message": m, "level": "note", "spans": []});
+        let children = [child(" \"cc\" \"-Wl,--no-undefined-version\" \"-m64\" \"/tmp/a.o\""), child("rust-lld: error: unable to find library -lnosuch\ncollect2: error: ld returned 1 exit status\n")];
+        let rustc = serde_json::json!({"message": "linking with `cc` failed: exit status: 1", "level": "error", "spans": [], "children": children}).to_string();
+        assert_eq!(shown(rustc_diagnostics(&rustc, &lines_of("lib.rs", 1, 10), 9, |_| None)), ["- error: linking with `cc` failed: rust-lld: error: unable to find library -lnosuch", "- note: collect2: error: ld returned 1 exit status"]);
+        let go = "# v2prog\n/go/link: running gcc failed: exit status 1\n/usr/bin/gcc -m64 -Wl,--no-undefined -o $WORK/b001/exe/a.out /tmp/go.o\n/usr/bin/ld: warning: x.o: missing .note.GNU-stack section\n/usr/bin/ld: cannot find -lnosuch: No such file or directory\ncollect2: error: ld returned 1 exit status\n";
+        assert_eq!(shown(go_diagnostics(go, "a\n", true)), ["- error: /go/link: running gcc failed: /usr/bin/ld: cannot find -lnosuch: No such file or directory", "- note: /usr/bin/ld: warning: x.o: missing .note.GNU-stack section", "- note: collect2: error: ld returned 1 exit status"]);
+        // An older Go links the C part by itself first.
+        let go = "# v2prog\n/usr/bin/ld: $WORK/b001/_x002.o: in function `_cgo_5a1f_Cfunc_nope':\n/tmp/go-build/cgo-gcc-prolog:49: undefined reference to `nope'\ncollect2: error: ld returned 1 exit status\n";
+        assert_eq!(shown(go_diagnostics(go, "a\n", true)), ["- error: undefined reference to `nope'", "- error: collect2: error: ld returned 1 exit status"]);
+    }
+
+    #[test]
+    fn go_and_zig_errors_in_other_files() {
+        let go = whole_paths("# v2go/u0\nIn file included from u0/body.go:6:\n../../p/x.h: In function 'bad':\n../../p/x.h:2:12: error: 'missing_name' undeclared (first use in this function)\n    2 |     return missing_name;\n../../p/x.h:2:12: note: each undeclared identifier is reported only once\n", Path::new("/h/cache/.tmp-1"));
+        assert_eq!(shown(go_diagnostics(&go_view(&go, 0).0, "// #include \"/h/p/x.h\"\n", false)), ["1 error: /h/p/x.h:2:12: 'missing_name' undeclared (first use in this function)", "- note: /h/p/x.h:2:12: note: each undeclared identifier is reported only once"]);
+        // zig's trace after an error and its notes goes outwards; its linker names a line too, by a whole path or not.
+        let body = "const std = @import(\"std\");\nfn show(n: i64) void {\n    std.debug.print(\"{s}\", .{n});\n}\n";
+        let zig = "/z/std/fmt.zig:9:5: error: invalid format string 's' for type 'i64'\n    @compileError(\"x\");\n    ^~~~\n/z/std/fmt.zig:3:1: note: called here\nreferenced by:\n    print: /z/std/debug.zig:3:39\n    show: unit.zig:3:20\n    f: unit.zig:9:9\n";
+        assert_eq!(shown(zig_diagnostics(zig, &lines_of("unit.zig", 1, 6), body)), ["3:20 error: /z/std/fmt.zig:9:5: invalid format string 's' for type 'i64'", "- note: /z/std/fmt.zig:3:1: note: called here"]);
+        for by in ["unit.zig:3", "unit.zig:3 (/h/.tmp-1/unit.zig:3)"] {
+            let ld = format!("error: ld.lld: undefined symbol: crc32\n    note: referenced by {by}\n    note:               unit.o:(start.main)\n");
+            assert_eq!(shown(zig_diagnostics(&ld, &lines_of("unit.zig", 1, 6), body)), ["3 error: ld.lld: undefined symbol: crc32"]);
         }
     }
 

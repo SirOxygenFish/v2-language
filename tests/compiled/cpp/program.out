@@ -1,7 +1,7 @@
 sum 6
 abab
 42
-BuildError @cpp block at program.v2:29 defines functions but no main — write main yourself to use helper functions
+BuildError @cpp block at program.v2:29 defines functions but no main: add @export { helper } to call them from V2, or write main to run the block as a program
 19
 commented
 2

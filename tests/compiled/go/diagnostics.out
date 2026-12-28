@@ -1,4 +1,6 @@
-BuildError block 'bad' failed to compile: undefined: not_declared 9 9 24 error
-BuildError 20 21
-BuildError cannot read this require line: expected a module and its version, as in // require: github.com/google/uuid v1.6.0 27
+BuildError block 'bad' failed to compile: undefined: not_declared 10 10 24 error
+BuildError 21 21
+BuildError cannot read this require line: expected a module and its version, as in // require: github.com/google/uuid v1.6.0 28
 BuildError 1
+BuildError true false 0
+check its spelling, define it in the block, or link the library that has it, as #cgo LDFLAGS: -lz in the comment above import "C" does for zlib

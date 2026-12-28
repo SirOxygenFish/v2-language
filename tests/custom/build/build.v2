@@ -118,3 +118,12 @@ try {
 } catch e {
     print("undeclared_thing" in e.message, "report_error" in e.message)
 }
+// So is a linker's reason, before gcc's `collect2: error: ld returned 1 exit status`.
+try {
+    @cx {
+        int missing_thing(void);
+        int main(void) { return missing_thing(); }
+    }
+} catch e {
+    print("missing_thing" in e.message, "collect2" in e.message)
+}
