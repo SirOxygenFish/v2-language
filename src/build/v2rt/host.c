@@ -982,10 +982,11 @@ static int prog_call(uint64_t id, const uint8_t *args, size_t n, V2At at, V2Buf 
     Entry here;
     here.outer = entry;
     entry = &here;
-    int status;
+    int status, calls = v2_ncalls;
     V res = V2_NULLV;
     if (setjmp(here.buf)) {
         entry = here.outer;
+        v2_ncalls = calls;
         give(out, v2_int(exit_code));
         return 2;
     }

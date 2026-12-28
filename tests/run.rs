@@ -4002,7 +4002,7 @@ fn without_a_watchdog_an_interrupt_still_ends_the_run() {
 /// and a built program alike.
 #[test]
 fn a_crash_in_native_code_says_where() {
-    needs!("c");
+    needs!("c", "cpp");
     const APP: &str = "@c {
     #include <pthread.h>
     #include <setjmp.h>
@@ -4013,6 +4013,7 @@ fn a_crash_in_native_code_says_where() {
     #include <sys/mman.h>
     #include <sys/wait.h>
     #include <time.h>
+    #include <ucontext.h>
     #include <unistd.h>
     struct three { long a, b, c; };
     int reads(long p) { return *(volatile int *)p; }
@@ -4020,6 +4021,7 @@ fn a_crash_in_native_code_says_where() {
     int wild(void) { return *(volatile int *)0x4141414141414141L; }
     int divides(int a, int b) { return a / b; }
     int endless(int n) { volatile char b[200]; b[0] = n; return endless(n + 1) + b[0]; }
+    int leaps(int n) { volatile char b[100000]; b[0] = n; return leaps(n + 1) + b[0]; }
     void aborts(void) { printf(\"C's own text\"); abort(); }
     int pthread_getattr_np(pthread_t t, pthread_attr_t *a);
     void overruns(void) {
@@ -4034,6 +4036,25 @@ fn a_crash_in_native_code_says_where() {
     int *where(void) { return (int *)0x5000; }
     void calls(void (*f)(int)) { f(1); }
     void gives(void (*f)(const char *)) { f((const char *)1); }
+    void leaves(void (*f)(int)) { f(1); reads(0); }
+    void raises(void) { raise(SIGSEGV); }
+    static ucontext_t here, own;
+    static void over(void) { volatile char b[1000]; for (int i = 0;; i++) b[i] = 1; }
+    void apart(void) {
+        char *stack = mmap(0, (1 << 20) + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        mprotect(stack + (1 << 20), 4096, PROT_NONE);
+        getcontext(&own);
+        own.uc_stack.ss_sp = stack; own.uc_stack.ss_size = 1 << 20;
+        makecontext(&own, over, 0); swapcontext(&here, &own);
+    }
+    void past(unsigned char *xs, int n) { memset(xs, 'x', n); }
+    const char *fills(void) {
+        size_t size = 1 << 26;
+        char *p = memset(malloc(size), 'x', size - 1);
+        p[size - 1] = 0;
+        for (size_t n = size; n >= 4096; n /= 2) while (mmap(0, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) != MAP_FAILED);
+        return p;
+    }
     void frees_twice(void) { char *volatile p = malloc(5000), *volatile q = malloc(5000); q[0] = 1; free(p); free(p); }
     static void (*before)(int);
     static void mine(int s) { before(s); }
@@ -4070,11 +4091,21 @@ fn a_crash_in_native_code_says_where() {
     @import { told } from v2
     @export { spoils, asks, sends }
     @export { reads, writes, wild, divides, endless, aborts, overruns, literal, mapped, bad_text, inside, gives, where, calls }
-    @export { frees_twice, stuck, hands_on, survives, ticks, threads, forks }
+    @export { frees_twice, stuck, hands_on, survives, ticks, threads, forks, leaps, leaves, raises, apart, past, fills }
+}
+@cpp {
+    #include <cstdlib>
+    #include <string>
+    #define free(p) abort()
+    std::string copied() { return \"a text\"; }
+    @export { copied }
 }
 import { reads, writes, wild, divides, endless, aborts, overruns, literal, mapped, bad_text, inside, gives, where, calls } from @c
 import { frees_twice, stuck, hands_on, survives, ticks, threads, forks, spoils, asks, sends } from @c
+import { leaps, leaves, raises, apart, past, fills } from @c
+import { copied } from @cpp
 func told(x) { }
+func stops(n) { exit(4) }
 extern \"c\" as c { unsigned long strlen(const char *s); }
 let what = args()[0]
 print(\"before\")
@@ -4104,6 +4135,13 @@ func run() {
     if what == \"asks\" { asks(n => \"abc\") }
     if what == \"sends\" { sends() }
     if what == \"strlen\" { c.strlen(null) }
+    if what == \"leaps\" { leaps(1) }
+    if what == \"leaves\" { leaves(n => { stops(n) }) }
+    if what == \"raises\" { raises() }
+    if what == \"apart\" { apart() }
+    if what == \"past\" { let xs = []; for i in 0..5000 { xs.push(0) }; past(xs, 5010) }
+    if what == \"fills\" { fills() }
+    if what == \"copied\" { copied() }
 }
 try { run() } catch e { print(\"caught\", e) }
 print(\"after\")
@@ -4126,23 +4164,30 @@ print(\"after\")
     let line = |text: &str| APP.lines().enumerate().find(|(_, l)| l.contains(text)).map(|(i, l)| (i + 1, l)).unwrap();
     let (top, _) = line("try { run() }");
     let hint = "  hint: a crash ends the program: `try` can't catch it\n";
-    for program in ["app.v2", "app"] {
+    let check = |program: &str| {
         for (what, sig, kind, why) in [
             ("reads", libc::SIGSEGV, "SIGSEGV", "reads() crashed: it read through a null pointer"),
             ("writes", libc::SIGSEGV, "SIGSEGV", "writes() crashed: it wrote to address 0x10 (through a null pointer?)"),
             ("wild", libc::SIGSEGV, "SIGSEGV", "wild() crashed: it used a bad pointer (damaged or misaligned)"),
             ("divides", libc::SIGFPE, "SIGFPE", "divides() crashed: it divided an integer by zero (or the smallest one by -1)"),
             ("endless", libc::SIGSEGV, "SIGSEGV", "endless() crashed: its stack is used up (a function that calls itself without end?)"),
+            // Frames larger than the page that ends the stack by itself, which would jump over it.
+            ("leaps", libc::SIGSEGV, "SIGSEGV", "leaps() crashed: its stack is used up (a function that calls itself without end?)"),
             ("aborts", libc::SIGABRT, "SIGABRT", "aborts() called abort()"),
+            ("raises", libc::SIGSEGV, "SIGSEGV", "raises() raised it itself"),
+            // After exit() in a callback, which C goes on from: the calls that it ended aren't in the trace.
+            ("leaves", libc::SIGSEGV, "SIGSEGV", "leaves() crashed: it read through a null pointer"),
             // The page that ends the stack, but not from the stack: malloc's big pieces lie below it.
             ("overruns", libc::SIGSEGV, "SIGSEGV", "overruns() crashed: it wrote to address 0x…, which isn't its memory"),
+            // An array that runs over the top of a stack that C made for itself.
+            ("apart", libc::SIGSEGV, "SIGSEGV", "apart() crashed: it wrote to address 0x…, which isn't its memory"),
             ("literal", libc::SIGSEGV, "SIGSEGV", "literal() crashed: it wrote to address 0x…, which is read-only (a string literal, or past the end of an array?)"),
             ("mapped", libc::SIGBUS, "SIGBUS", "mapped() crashed: it used a part of a mapped file that isn't there (the file is too short, or the disk full?)"),
             // V2's own steps with what a function gives it.
-            ("bad_text", libc::SIGSEGV, "SIGSEGV", "V2 crashed on what bad_text() gave it or wrote (a bad pointer, text without its closing zero, or a write past the end of a list?)"),
-            ("gives", libc::SIGSEGV, "SIGSEGV", "V2 crashed on what gives() gave it or wrote (a bad pointer, text without its closing zero, or a write past the end of a list?)"),
-            ("sends", libc::SIGSEGV, "SIGSEGV", "V2 crashed on what sends() gave it or wrote (a bad pointer, text without its closing zero, or a write past the end of a list?)"),
-            ("inside", libc::SIGABRT, "SIGABRT", "V2 couldn't free the text inside() returned: as a char* it has to be a new one from malloc each time, with nothing written past its end; return a text that C keeps as const char*"),
+            ("bad_text", libc::SIGSEGV, "SIGSEGV", "V2 crashed during the call of bad_text() (a bad pointer or a text without its closing zero from it, or a write past the end of a list or an array, there or in an earlier call?)"),
+            ("gives", libc::SIGSEGV, "SIGSEGV", "V2 crashed during the call of gives() (a bad pointer or a text without its closing zero from it, or a write past the end of a list or an array, there or in an earlier call?)"),
+            ("sends", libc::SIGSEGV, "SIGSEGV", "V2 crashed during the call of sends() (a bad pointer or a text without its closing zero from it, or a write past the end of a list or an array, there or in an earlier call?)"),
+            ("inside", libc::SIGABRT, "SIGABRT", "V2 couldn't free the text inside() returned: it isn't a new one from malloc (return a text that C keeps as const char*), or the heap is damaged (a write past the end of an array?)"),
             // A handler of C's own that gives V2's the signal's number only.
             ("hands_on", libc::SIGSEGV, "SIGSEGV", "hands_on() crashed"),
             // A timer whose signal is the one that V2 limits the report's time with.
@@ -4165,9 +4210,16 @@ print(\"after\")
         let (call, _) = line("c.strlen(null)");
         let (first, last) = (format!("app.v2:{call}:29: ForeignError: SIGSEGV: strlen() crashed: it read through a null pointer\n"), format!("{hint}  at run (app.v2:{call})\n  at app.v2:{top}\n"));
         assert!(status.signal() == Some(libc::SIGSEGV) && err.starts_with(&first) && err.ends_with(&last), "{program}: {status:?} {err}");
-        // V2 code that C calls back runs out of memory: that isn't the C function's crash.
-        let (status, _, err) = crash(program, "memory", &[]);
-        assert!(status.signal() == Some(libc::SIGABRT) && err.starts_with("memory allocation of ") && !err.contains("calls()"), "{program}: {status:?} {err}");
+        // V2 code that C calls back runs out of memory, or V2 as it copies what C returned: that isn't the C function's crash.
+        // (Rust's note says to set the variable, and what it prints then comes between the malloc that failed and abort().)
+        for what in ["memory", "fills"] {
+            let (status, _, err) = crash(program, what, &[("RUST_BACKTRACE", "1".as_ref())]);
+            assert!(status.signal() == Some(libc::SIGABRT) && err.starts_with("memory allocation of ") && !err.contains("ForeignError"), "{program} {what}: {status:?} {err}");
+        }
+        // The text that `free` got is V2's own copy of a std::string: what it finds is the damage of another mistake.
+        let (status, _, err) = crash(program, "copied", &[]);
+        let first = format!("app.v2:{}:5: ForeignError: SIGABRT: V2 found the heap damaged during the call of copied() (a write past the end of a list or an array, there or in an earlier call?)\n", line("copied(").0);
+        assert!(status.signal() == Some(libc::SIGABRT) && err.starts_with(&first), "{program}: {status:?} {err}");
         // And it crashes at its own line.
         let (status, _, err) = crash(program, "V2's", &[]);
         let (call, text) = line("where()[n]");
@@ -4181,7 +4233,8 @@ print(\"after\")
         for (what, sig, line_end) in [
             ("frees_twice", libc::SIGABRT, "SIGABRT: frees_twice() called abort()"),
             ("stuck", libc::SIGSEGV, "SIGSEGV: stuck() crashed: it read through a null pointer"),
-            ("spoils", libc::SIGSEGV, "SIGSEGV: V2 crashed on what spoils() gave it or wrote (a bad pointer, text without its closing zero, or a write past the end of a list?)"),
+            ("spoils", libc::SIGSEGV, "SIGSEGV: V2 crashed during the call of spoils() (a bad pointer or a text without its closing zero from it, or a write past the end of a list or an array, there or in an earlier call?)"),
+            ("past", libc::SIGABRT, "SIGABRT: V2 found the heap damaged during the call of past() (a write past the end of a list or an array, there or in an earlier call?)"),
         ] {
             let (status, _, err) = crash(program, what, &[]);
             let first = format!("app.v2:{}:5: ForeignError: {line_end}\n", line(&format!("{what}(")).0);
@@ -4201,7 +4254,27 @@ print(\"after\")
         // Nor is a process that C forked, which has a copy of what V2 hasn't printed yet.
         let (status, out, err) = crash(program, "forks", &[]);
         assert_eq!((status.code(), out.as_str(), err.as_str()), (Some(0), "before\n11\nafter\n", ""), "{program}");
-    }
+        // As a container's first process, which the default action of a signal never ends.
+        let first = |args: &[&str]| {
+            let mut cmd = program_command(Path::new("unshare"), &home.0);
+            cmd.args(["-Urpf", "--kill-child"]).args(args).current_dir(&home.0);
+            wait_with_timeout(start(with_limit(&mut cmd, libc::RLIMIT_CORE, 0)), Vec::new(), Duration::from_secs(60)).unwrap()
+        };
+        if !first(&["true"]).status.success() {
+            let _ = writeln!(std::io::stderr(), "SKIP a_crash_in_native_code_says_where: as a container's first process (no namespaces without root here)");
+            return;
+        }
+        for what in ["stuck", "raises"] {
+            let path = home.0.join(program).display().to_string();
+            let out = first(&if program == "app" { vec![&*path, what] } else { vec![BIN, &*path, what] });
+            let (stdout, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.code() == Some(139) && stdout == "before\n" && err.contains(&format!("ForeignError: SIGSEGV: {what}()")), "{program} {what}: {out:?}");
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| check("app.v2"));
+        check("app");
+    });
     // A handler that was there before V2 (a preloaded sanitizer's) stays.
     let theirs = home.0.join("libtheirs.so");
     assert!(build_library("#include <signal.h>\n#include <unistd.h>\nstatic void h(int s) { (void)s; if (write(2, \"theirs\\n\", 7)) _exit(7); }\n__attribute__((constructor)) static void c(void) { signal(SIGSEGV, h); }\n", &theirs));

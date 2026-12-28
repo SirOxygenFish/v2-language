@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::io::Write;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::atomic::{compiler_fence, AtomicI32, AtomicPtr, AtomicUsize, Ordering::SeqCst};
@@ -118,18 +119,18 @@ pub(crate) fn report(call: &Call, e: ErrorValue) {
     }
 }
 
-/// The signals a crash ends a process by, and what `watch` found: each one's action before, where the
-/// interpreter's stack ends.
+/// The signals a crash ends a process by, and what `watch` found: each one's action before, and made: the end of the
+/// interpreter's stack that nothing may use.
 const SIGNALS: [(i32, &str); 5] =
     [(libc::SIGSEGV, "SIGSEGV"), (libc::SIGBUS, "SIGBUS"), (libc::SIGFPE, "SIGFPE"), (libc::SIGILL, "SIGILL"), (libc::SIGABRT, "SIGABRT")];
-static BEFORE: OnceLock<([Option<libc::sigaction>; SIGNALS.len()], usize)> = OnceLock::new();
+static BEFORE: OnceLock<([Option<libc::sigaction>; SIGNALS.len()], Range<usize>)> = OnceLock::new();
 
 /// Called on the interpreter's thread before a library loads. A Go library's runtime, which comes later, takes
 /// the crashes of Go code (a nil pointer is a panic) and hands on the others. A signal that something preloaded
 /// handles (a sanitizer) stays with it.
 pub(crate) fn watch() {
     BEFORE.get_or_init(|| {
-        let (mut actions, mut stack_end) = ([None; SIGNALS.len()], null_mut());
+        let (mut actions, mut no_stack) = ([None; SIGNALS.len()], 0..0);
         // The report's own stack: the crash may have used up this thread's, and the one Rust gives a thread
         // for its handler has 8 KB.
         const SIZE: usize = 256 << 10;
@@ -137,12 +138,19 @@ pub(crate) fn watch() {
         unsafe {
             let stack = libc::mmap(null_mut(), SIZE, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
             if stack == libc::MAP_FAILED || libc::sigaltstack(&libc::stack_t { ss_sp: stack, ss_flags: 0, ss_size: SIZE }, null_mut()) != 0 {
-                return (actions, 0);
+                return (actions, no_stack);
             }
+            // (The page that ends it by itself is less than many a function's frame, which would jump over it into the stack of
+            // another thread. V2's own calls stop at 1/8 from the end.)
             let mut attr: libc::pthread_attr_t = std::mem::zeroed();
             if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) == 0 {
-                libc::pthread_attr_getstack(&attr, &mut stack_end, &mut 0);
+                let (mut end, mut size) = (null_mut(), 0);
+                libc::pthread_attr_getstack(&attr, &mut end, &mut size);
                 libc::pthread_attr_destroy(&mut attr);
+                size = (size / 16) & !4095;
+                if libc::mprotect(end, size, libc::PROT_NONE) == 0 {
+                    no_stack = end as usize..end as usize + size;
+                }
             }
             // A process that native code forks isn't in a call of V2's (and has a copy of V2's unprinted output).
             unsafe extern "C" fn forked() {
@@ -166,7 +174,7 @@ pub(crate) fn watch() {
                 }
             }
         }
-        (actions, stack_end as usize)
+        (actions, no_stack)
     });
 }
 
@@ -193,17 +201,20 @@ unsafe extern "C" fn on_crash(sig: libc::c_int, info: *mut libc::siginfo_t, cont
         let mut now: libc::sigaction = std::mem::zeroed();
         let known = libc::sigaction(sig, null(), &mut now) == 0 && now.sa_flags & libc::SA_SIGINFO != 0;
         let sent = sig == libc::SIGABRT || known && (*info).si_code <= 0;
+        // The C library's, which found the heap damaged.
+        let damaged = sig == libc::SIGABRT && known && (*info).si_pid() == libc::getpid() && !crate::alloc::NONE_LEFT.load(SeqCst);
         if ENDING.load(SeqCst) != 0 {
             return give_up(sig); // The report crashed.
         }
         let native = |call: &Call| match call.stage.get() {
             Stage::V2 => false,
-            // (V2 may run out of memory for what it reads.)
-            Stage::Reads | Stage::Pointer => !sent,
+            Stage::Reads => !sent || damaged,
+            Stage::Pointer => !sent,
             Stage::Native | Stage::Frees => true,
         };
-        match running() {
-            Some(call) if native(call) => {
+        let call = running().filter(|call| native(call));
+        match call {
+            Some(call) => {
                 ENDING.store(sig, SeqCst);
                 if !crate::engines::process::interrupted() {
                     tell(call, sig, known.then(|| (&*info, &*(context as *const libc::ucontext_t))));
@@ -213,7 +224,7 @@ unsafe extern "C" fn on_crash(sig: libc::c_int, info: *mut libc::siginfo_t, cont
                 ENDING.store(0, SeqCst);
             }
             // V2's own crash, or one on a thread that native code started: what would have been without this handler.
-            _ => {
+            None => {
                 let i = SIGNALS.iter().position(|(s, _)| *s == sig);
                 match i.and_then(|i| BEFORE.get()?.0[i].as_ref()) {
                     Some(old) => libc::sigaction(sig, old, null_mut()),
@@ -224,6 +235,10 @@ unsafe extern "C" fn on_crash(sig: libc::c_int, info: *mut libc::siginfo_t, cont
         // One that an instruction caused comes again when this returns to it.
         if sent || !known {
             libc::raise(sig);
+            // (The default action never ends a container's first process.)
+            if call.is_some() && libc::getpid() == 1 {
+                libc::_exit(128 + sig);
+            }
         }
     }
 }
@@ -236,13 +251,18 @@ fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_
     hold(&mut plain, format_args!("v2: native code crashed ({kind})\n"));
     // SAFETY: as in `report`.
     let (it, f) = unsafe { (&*call.it, call.f.as_ref()) };
-    let (file, line, col) = match f.and_then(|f| f.compiled.as_ref()) {
-        Some(c) => it.place_in_block(c, 0),
-        None => (call.at.file, call.at.line, call.at.col),
-    };
+    // (In a damaged heap the block's place may be a line that the file doesn't have.)
+    let place = f.and_then(|f| f.compiled.as_ref()).map(|c| it.place_in_block(c, 0)).filter(|p| it.sm.span_at(p.0, p.1, p.2).is_some());
+    let (file, line, col) = place.unwrap_or((call.at.file, call.at.line, call.at.col));
     let name = f.map_or("", |f| &f.sig.name);
     let whole = !name.bytes().any(|b| b < b' ');
-    let what = What { name: if whole { name } else { "the function" }, stage: call.stage.get(), sig, about };
+    let (name, brackets) = if whole { (name, "()") } else { ("the function", "") };
+    let stage = match call.stage.get() {
+        // The text it freed is V2's copy of a std::string, or of a text of Rust, Zig or Go.
+        Stage::Frees if f.is_some_and(|f| f.sig.ret_spelling.contains("std::string") || f.compiled.as_ref().is_some_and(|c| !matches!(c.tag, "c" | "cpp"))) => Stage::Reads,
+        stage => stage,
+    };
+    let what = What { name, brackets, stage, sig, about };
     hold(&mut full, format_args!("{}:{line}:{col}: ForeignError: {kind}: {what}\n", it.sm.file(file).display));
     if !whole {
         return give_up(sig);
@@ -298,6 +318,8 @@ extern "C" fn give_up(why: libc::c_int) {
         let sig = ENDING.load(SeqCst);
         libc::signal(sig, libc::SIG_DFL);
         libc::raise(sig);
+        // (That never ends a container's first process.)
+        libc::_exit(128 + sig);
     }
 }
 
@@ -314,6 +336,7 @@ const FPE_INTDIV: i32 = 1;
 /// What is certain about a crash in a call of `name`; `about` what the kernel says of it.
 struct What<'a> {
     name: &'a str,
+    brackets: &'a str,
     stage: Stage,
     sig: i32,
     about: Option<(&'a libc::siginfo_t, &'a libc::ucontext_t)>,
@@ -321,17 +344,18 @@ struct What<'a> {
 
 impl fmt::Display for What<'_> {
     fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
-        let What { name, stage, sig, about } = self;
+        let What { name, brackets, stage, sig, about } = self;
         // SAFETY: a signal that was sent has its sender's process id.
         let from = about.filter(|(info, _)| info.si_code <= 0).map(|(info, _)| unsafe { info.si_pid() });
         match (stage, from) {
-            (Stage::Reads, _) => return write!(out, "V2 crashed on what {name}() gave it or wrote (a bad pointer, text without its closing zero, or a write past the end of a list?)"),
-            (Stage::Frees, _) => return write!(out, "V2 couldn't free the text {name}() returned: as a char* it has to be a new one from malloc each time, with nothing written past its end; return a text that C keeps as const char*"),
+            (Stage::Reads, Some(_)) => return write!(out, "V2 found the heap damaged during the call of {name}{brackets} (a write past the end of a list or an array, there or in an earlier call?)"),
+            (Stage::Reads, None) => return write!(out, "V2 crashed during the call of {name}{brackets} (a bad pointer or a text without its closing zero from it, or a write past the end of a list or an array, there or in an earlier call?)"),
+            (Stage::Frees, _) => return write!(out, "V2 couldn't free the text {name}{brackets} returned: it isn't a new one from malloc (return a text that C keeps as const char*), or the heap is damaged (a write past the end of an array?)"),
             (Stage::Pointer, _) => write!(out, "V2 crashed on this pointer")?,
-            (_, Some(pid)) if pid != std::process::id() as i32 => return write!(out, "process {pid} sent it during the call of {name}()"),
-            (_, Some(_)) if *sig == libc::SIGABRT => return write!(out, "{name}() called abort()"),
-            (_, Some(_)) => return write!(out, "{name}() raised it itself"),
-            _ => write!(out, "{name}() crashed")?,
+            (_, Some(pid)) if pid != std::process::id() as i32 => return write!(out, "process {pid} sent it during the call of {name}{brackets}"),
+            (_, Some(_)) if *sig == libc::SIGABRT => return write!(out, "{name}{brackets} called abort()"),
+            (_, Some(_)) => return write!(out, "{name}{brackets} raised it itself"),
+            _ => write!(out, "{name}{brackets} crashed")?,
         }
         let Some((info, context)) = about else { return Ok(()) };
         let regs = &context.uc_mcontext.gregs;
@@ -345,10 +369,7 @@ impl fmt::Display for What<'_> {
             _ => {
                 // SAFETY: a page fault's information has its address.
                 let address = unsafe { info.si_addr() } as usize;
-                let (end, stack) = (BEFORE.get().map_or(0, |b| b.1), regs[libc::REG_RSP as usize] as usize);
-                // The stack pointer is there too, less than 1 MB below the end: native code may have a stack of its
-                // own further down. (An array overrun gets to that place from the memory below it.)
-                if address < end && stack <= address + 4096 && end < stack + (1 << 20) {
+                if BEFORE.get().is_some_and(|b| b.1.contains(&address)) {
                     return out.write_str(": its stack is used up (a function that calls itself without end?)");
                 }
                 // The bits of its error code: 2 a write, 16 an instruction.

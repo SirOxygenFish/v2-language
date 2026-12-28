@@ -151,7 +151,7 @@ impl Lists {
             // (Twice as much is more than 128 KB: it would map each by itself. A page more than it looks for: what is free in its heap
             // may do for the lesson, which teaches it nothing then, but never for the lesson alone.)
             chunks.taught = chunks.taught || at_hand(2 * CHUNK + 4096);
-            p = unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK - 16, CHUNK)) };
+            p = or_none(unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK - 16, CHUNK)) });
             // An older glibc (Ubuntu 22.04's) sets the few bytes behind it apart, up to 1 KB by where the place it found began, and
             // the next chunk wouldn't lie there. Made longer than what it sets apart, they join what follows.
             let few = others[0].addr() % CHUNK + 40;
@@ -412,10 +412,20 @@ fn at_hand(n: usize) -> bool {
     }
 }
 
+/// Whether malloc had none left once: Rust ends the program with abort() then, as glibc does when it finds its heap damaged.
+pub static NONE_LEFT: AtomicBool = AtomicBool::new(false);
+
+fn or_none(p: *mut u8) -> *mut u8 {
+    if p.is_null() {
+        NONE_LEFT.store(true, Ordering::Relaxed);
+    }
+    p
+}
+
 // (Not in line: they would be in all the places that take memory.)
 #[inline(never)]
 unsafe fn large(l: Layout) -> *mut u8 {
-    big(unsafe { System.alloc(l) }, l.size())
+    big(or_none(unsafe { System.alloc(l) }), l.size())
 }
 /// One that grows past twice the biggest that was let go of gets a block of its own, as if malloc had been taught nothing: there it
 /// grows without a copy, and many side by side leave no holes. (One over malloc's limit is cut, before any of it is touched.)
@@ -434,7 +444,7 @@ unsafe fn larger(p: *mut u8, l: Layout, size: usize) -> *mut u8 {
                 return q;
             }
         }
-        System.realloc(p, l, size)
+        or_none(System.realloc(p, l, size))
     }
 }
 /// Once 4 MB of malloc's blocks were let go of, 4 MB stay at the end of its heap, for a program that makes many values anew (a
@@ -504,7 +514,7 @@ unsafe impl GlobalAlloc for Small {
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         unsafe {
             if class(l).is_none() {
-                return System.alloc_zeroed(l);
+                return or_none(System.alloc_zeroed(l));
             }
             let p = self.alloc(l);
             if !p.is_null() {
