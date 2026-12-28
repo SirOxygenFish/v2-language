@@ -88,9 +88,9 @@ print(null ?? "default", 1 == 1.0, [1, [2]] == [1, [2]])
 - Operators, lowest first: `c ? a : b`; `??`; `||`; `&&`; `==` `!=`; `<` `>` `<=` `>=` `in`
   `not in`; `+` `-`; `*` `/` `%`; unary `-` `!`; `**` (right-assoc); calls, `x[i]`, `x[a:b]`,
   `x.y`, `x?.y`. `/` is always a float; `div(a, b)` is integer division: `//` starts a comment, so
-  `a // b` is `a` (V2 reports only `a // 2`, with a number, and `a //= b`). `%` follows the divisor's
-  sign. `==` is deep; ints equal floats of the same value; other types are never equal. Comparisons
-  don't chain. `+` joins strs, lists or bytes, never str + number.
+  `a // b` is `a` (V2 reports only `a //= b`, and `a // 2` with nothing but numbers and signs after
+  it). `%` follows the divisor's sign. `==` is deep; ints equal floats of the same value; other types
+  are never equal. Comparisons don't chain. `+` joins strs, lists or bytes, never str + number.
 - Strings: `"…"`, `'…'`, `r"C:\raw"`. A `"…"` or `"""…"""` string fills in `${expr}` (`f"…"` is a
   SyntaxError; `'…'`, raw and `b"…"` strings never fill in); `${x:.2f}` is the only format; `\${` is
   the text `${`. `"""` starts a multi-line string: the text begins on the next line, the closing

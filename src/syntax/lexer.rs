@@ -168,7 +168,12 @@ fn never_closed(open: Open, span: Span) -> Diag {
 /// Whether `text`, after the number of a `// 2`, is the rest of its line of code and no remark:
 /// numbers, signs and closing brackets, a comparison or a `%` only before a number (`// 100%`,
 /// `// 5 -> 6`), a body's `{` at the end. After a `}` it is a string's text or another statement.
-fn goes_on_as_code(text: &str) -> bool {
+/// After a number (`literal`), what holds more than sums is a remark: `let ok = 5 > 2 // 5 > 2`.
+fn goes_on_as_code(text: &str, literal: bool) -> bool {
+    let sum = |c: char| c.is_ascii_digit() || " _.)],;+-*".contains(c);
+    if literal {
+        return text.chars().all(sum);
+    }
     let mut rest = text.split('}').next().unwrap_or("").trim_end();
     rest = rest.strip_suffix('{').unwrap_or(rest);
     while let Some(c) = rest.chars().next() {
@@ -176,7 +181,7 @@ fn goes_on_as_code(text: &str) -> bool {
         rest = rest[sign.map_or(c.len_utf8(), str::len)..].trim_start();
         let fits = match sign {
             Some(_) => rest.strip_prefix('-').unwrap_or(rest).starts_with(|c: char| c.is_ascii_digit()),
-            None => (c.is_ascii_digit() || " _.)],;+-*".contains(c)) && !(c == '-' && rest.starts_with('>')),
+            None => sum(c) && !(c == '-' && rest.starts_with('>')),
         };
         if !fits {
             return false;
@@ -1768,7 +1773,9 @@ impl<'a> Lexer<'a> {
         // (In a `${…}` it starts no statement.)
         if (start == 0 && self.interp_depth == 0) || (start > 0 && matches!(self.toks[start - 1].tok, Tok::Newline | Tok::Semi | Tok::LBrace(_) | Tok::RBrace)) {
             let changed = matches!(prev.tok, Tok::Ident(_) | Tok::Op(Op::RBracket)) && after.strip_prefix('=').is_some_and(|r| !r.starts_with(['=', '>']));
-            return changed.then(|| {
+            // A dict's key or an import's name, and what goes on with `.push(4)` on the next line, can have a remark there.
+            let goes_on = matches!(self.stack.last(), Some((Open::Dict, _))) || self.next_line_starts_with_dot();
+            return (changed && !goes_on).then(|| {
                 Diag::new("`//=` starts a comment in V2, so this line doesn't divide", self.span_of_mark(m, 3))
                     .hint(format!("V2 divides rounding down with div(a, b), as in {left} = div({left}, …)"))
             });
@@ -1777,7 +1784,13 @@ impl<'a> Lexer<'a> {
         let text = after.strip_prefix(' ').unwrap_or(after).trim_end();
         let number_len = text.find(|c: char| !(c.is_ascii_digit() || c == '_' || c == '.')).unwrap_or(text.len());
         let number = &text[..number_len];
-        if !matches!(gap, "" | " ") || !number.starts_with(|c: char| c.is_ascii_digit()) || !goes_on_as_code(&text[number_len..]) {
+        let literal = matches!(prev.tok, Tok::Int(_) | Tok::Float(_));
+        if !matches!(gap, "" | " ") || !number.starts_with(|c: char| c.is_ascii_digit()) || !goes_on_as_code(&text[number_len..], literal) {
+            return None;
+        }
+        // An import divides nothing: `import { serve } from web // 80, 443`.
+        let before = self.toks[..start].iter().rposition(|t| matches!(t.tok, Tok::Newline | Tok::Semi | Tok::LBrace(BraceKind::Body)));
+        if matches!(self.toks[before.map_or(0, |i| i + 1)].tok, Tok::Kw(Kw::Import)) {
             return None;
         }
         Some(
@@ -2522,6 +2535,39 @@ let n = names
             ("whlie x < 3 {\n    x += 1\n}\nlet c = a | b", "1:7 expected end of line, found name `x`"),
         ] {
             assert_eq!(shown(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn remarks_that_look_like_code_stay_comments() {
+        // 3.2: after a number, a comparison is a remark; an import and a dict's key divide nothing,
+        // nor does what goes on with `.push(4)`.
+        for src in [
+            "let ok = 5 > 2 // 5 > 2",
+            "let xs = [\n    6, // 2 * 3 == 6\n    10 // 2 * 5 == 10\n]",
+            "let x = 4 // 10 % 6",
+            "let ok = a && 1 // 0 || 1",
+            "let y = 5 // 5}",
+            "import {\n    mean //= the average\n} from py.statistics",
+            "import { sqrt } from py.math // 3.11, 3.12",
+            "let x = 1\nimport { mean, median // 2 < 3\n} from py.statistics",
+            "if x { import py.math as m // 3.11 < 3.12\n}",
+            "let d = {\n    mean //= a key\n    : 3\n}",
+            "let xs = [1]\nxs //= the list\n    .push(4)",
+        ] {
+            assert_eq!(first_error(src).map(|d| d.message), None, "{src}");
+        }
+        for (src, mark) in [
+            ("let x = 7 // 2 + 1", "// 2"),
+            ("let xs = [10 // 2, 3]", "// 2"),
+            ("let ok = n // 2 == 3", "// 2"),
+            ("let d = {\n    import: 3,\n    half: n // 2\n}", "// 2"),
+            ("import py.math as m\nlet half = n // 2", "// 2"),
+            ("if f(7) // 2 == 3 {\n}", "// 2"),
+            ("n //= 2", "//="),
+            ("if x {\n    n //= 2\n}", "//="),
+        ] {
+            assert_eq!(err(src), format!("`{mark}` starts a comment in V2, so this line doesn't divide"), "{src}");
         }
     }
 

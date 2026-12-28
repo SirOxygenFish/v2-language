@@ -1,0 +1,18 @@
+// Remarks that look like code (DOCS 3.4, INTERNALS 3.2): a comparison after a number, and a `//=` after
+// a dict's key or a value that goes on with `.push(4)` on the next line. None of them divides.
+let ok = 5 > 2 // 5 > 2
+print(ok)
+let xs = [
+    6, // 2 * 3 == 6
+    10 // 2 * 5 == 10
+]
+print(xs)
+xs //= the list
+    .push(4)
+print(xs)
+let limits = {
+    low //= the smallest
+        : 1,
+    high: 9 // 9 < 10
+}
+print(limits.low, limits.high)

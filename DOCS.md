@@ -405,10 +405,11 @@ From lowest to highest precedence:
 Rules worth knowing:
 
 - `/` always produces a `float`: `7 / 2` is `3.5`; `div(7, 2)` rounds down to `3`. `//` starts a
-  comment, so `a // b` is just `a`: V2 reports it where a number follows, as in `7 // 2`, and in
-  `n //= 2`, but not where a name does. `%` follows the sign of the divisor: `-7 % 3` is `2`. Dividing
-  by zero (with `/`, `%` or `div`) is a `ValueError`, and so is an `int` result that doesn't fit in
-  64 bits.
+  comment, so `a // b` is just `a`. V2 reports `n //= 2`, and a `//` with only numbers and signs
+  after it, as in `let m = n // 2` or `if n // 2 == 3 {`. It doesn't where a name follows (`n // k`,
+  `n // 2 == k`) or a comparison after a number (`7 // 2 == 3`): the rest of the line is a comment.
+  `%` follows the sign of the divisor: `-7 % 3` is `2`. Dividing by zero (with `/`, `%` or `div`) is
+  a `ValueError`, and so is an `int` result that doesn't fit in 64 bits.
 - `+` joins two strings, two lists or two bytes values. `"a" + 1` is a `TypeError` — use
   `"a${1}"` or `"a" + str(1)`.
 - `"ab" * 3` is `"ababab"`; `[0] * 3` is `[0, 0, 0]`.
