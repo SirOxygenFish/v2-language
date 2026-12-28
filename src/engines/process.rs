@@ -1508,6 +1508,7 @@ pub(crate) mod tests {
     /// don't: the CPU time says so (8.5).
     #[test]
     fn a_read_waits_awake_while_that_pays() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         fn cpu() -> Duration {
             // SAFETY: an all-zero timespec is valid, and the call fills it.
             unsafe {
@@ -1516,31 +1517,20 @@ pub(crate) mod tests {
                 Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
             }
         }
-        const LATE: u32 = 1;
-        const SOON: u32 = 2;
-        const END: u32 = 3;
+        // A timer in the pipe's place, so that the reply comes so many ns after the call on a busy machine too.
+        const LATE: i64 = 300_000;
+        const SOON: i64 = 10_000;
         let child = start("sleep:60000", Pipe::Null);
-        let (from, mut reply) = std::io::pipe().unwrap();
-        let mut replies = UntilExit::new(from, child.kill_handle());
-        // What is asked for: a reply long after the wait, one at once, or the end. (The worker is awake
-        // all the time, so that a busy machine gives it a CPU of its own.)
-        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let ask = asked.clone();
-        let worker = std::thread::spawn(move || loop {
-            match asked.swap(0, Ordering::SeqCst) {
-                0 => std::hint::spin_loop(),
-                END => break,
-                what => {
-                    if what == LATE {
-                        std::thread::sleep(Duration::from_micros(300));
-                    }
-                    reply.write_all(b"x").unwrap();
-                }
-            }
-        });
-        let mut call = |what| {
-            ask.store(what, Ordering::SeqCst);
-            replies.read_exact(&mut [0]).unwrap();
+        // SAFETY: the timer is made here, and nothing else closes it.
+        let timer = unsafe { OwnedFd::from_raw_fd(libc::timerfd_create(libc::CLOCK_MONOTONIC, 0)) };
+        let fd = timer.as_raw_fd();
+        let mut replies = UntilExit::new(timer, child.kill_handle());
+        let mut call = |after| {
+            let never = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            let once = libc::itimerspec { it_interval: never, it_value: libc::timespec { tv_sec: 0, tv_nsec: after } };
+            // SAFETY: `replies` holds the timer; the call reads one itimerspec.
+            assert_eq!(unsafe { libc::timerfd_settime(fd, 0, &once, std::ptr::null_mut()) }, 0);
+            replies.read_exact(&mut [0; 8]).unwrap();
             replies.late
         };
         let before = cpu();
@@ -1550,11 +1540,7 @@ pub(crate) mod tests {
         // (400 waits of 50 µs would be 20 ms.)
         let took = cpu() - before;
         assert!(took < Duration::from_millis(10), "{took:?}");
-        if std::thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
-            assert!((0..100_000).any(|_| call(SOON) == 0), "never awake again");
-        }
-        ask.store(END, Ordering::SeqCst);
-        worker.join().unwrap();
+        assert!((0..100_000).any(|_| call(SOON) == 0), "never awake again");
     }
 
     #[test]
