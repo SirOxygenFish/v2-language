@@ -1320,7 +1320,7 @@ impl Interp {
             Some(i) => diags[i].message.clone(),
             // A linker's error (`undefined reference to 'sqrt'`) names no line of the block: the
             // first error kept verbatim, else the output's last line.
-            None => output.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('{')).map_or_else(|| format!("the compiler {status}"), str::to_string),
+            None => output.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('{')).map_or_else(|| format!("the compiler failed ({status})"), str::to_string),
         };
         let mut e = ErrorValue::new("BuildError", format!("{} failed to compile: {reason}", self.block_name(b)));
         if diags.iter().any(|d| disk_full(&d.message)) {

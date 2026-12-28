@@ -214,8 +214,8 @@ pub fn lex(sm: &SourceMap, file: FileId) -> Result<Vec<Token>, Diag> {
     };
     if let Err(d) = lx.run() {
         // At a bracket that closes nothing: the mistake may be a missing one before it (`if x > 2`
-        // without its `{`), which the parser finds (3.3).
-        let before = d.message.starts_with("unmatched").then(|| {
+        // without its `{`), which the parser finds (3.3). At a `|`, a type (`let x: str | null`).
+        let before = (d.message.starts_with("unmatched") || d.hint.as_ref().is_some_and(|h| h.ends_with(MERGE_HINT))).then(|| {
             lx.toks.push(Token { tok: Tok::Eof, span: lx.span_here(1) });
             super::parser::error_before_end(sm, lx.toks)
         });
@@ -2488,6 +2488,11 @@ let n = names
     fn dict_merges_and_dollar_names_get_v2s_ways() {
         // 3.2, round 17: Python's `a | b` of two dicts, and JavaScript's `$x` in an import list.
         assert_eq!(diag("let c = a | b").hint.as_deref(), Some("to merge two dicts, copy and set keys: let c = a.copy(), then for k, v in b { c[k] = v }"));
+        // Between two types it is the types that are wrong.
+        for (src, place) in [("let x: str | None = null", (1, 6)), ("const y: int | str = 5", (1, 8)), ("func f(a: int | str) {\n}", (1, 9)), ("func f(a) -> int | None {\n}", (1, 11))] {
+            let (_, at, hint) = told(src);
+            assert!(at == place && hint.as_deref().is_some_and(|h| h.starts_with("V2 has no type annotations")), "{src}: {at:?} {hint:?}");
+        }
         assert_eq!(diag("a |= b").hint.as_deref(), Some("to add one dict's keys to another, set them: for k, v in b { a[k] = v }"));
         // Rust's and Ruby's `|x| x * 2`; a `|` that is neither gets no hint.
         for src in ["let f = |x| x * 2", "xs.map(|x| x * 2)", "xs.sort(|a, b| b - a)", "let f = |x| { return x }", "xs.each { |x| print(x) }"] {
