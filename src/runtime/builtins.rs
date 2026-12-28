@@ -578,9 +578,8 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         Some("a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }".to_string())
     } else if let Some(h) = unicode_twin_hint(path, e) {
         Some(h)
-    } else if let Some(var) = crate::config::unexpanded(path).filter(|_| !p.exists()) {
-        let name = var.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
-        Some(format!("V2 doesn't expand {var} in paths: write env(\"{name}\") in its place"))
+    } else if let Some(h) = unexpanded_hint(path).filter(|_| !p.exists()) {
+        Some(h)
     } else if let Some(d) = no_folder.filter(|_| verb == "write") {
         Some(format!("make the folder first, with make_dir({})", quoted_text(&d.to_string_lossy())))
     } else {
@@ -588,6 +587,13 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         (e.raw_os_error() == Some(27)).then(|| "the file size limit (ulimit -f) stops it: raise the limit, or write less".to_string())
     };
     Err(flow("IOError", format!("cannot {verb} '{}': {why}", shown_path(path))).hint(hint))
+}
+
+/// What to write for a variable in a path, which a shell would have expanded (5.10).
+fn unexpanded_hint(path: &str) -> Option<String> {
+    let var = crate::config::unexpanded(path)?;
+    let name = var.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
+    Some(format!("V2 doesn't expand {var} in paths: write env(\"{name}\") in its place"))
 }
 
 /// Where `path` (without the separators at its end) points when it is a link to a folder that is
@@ -665,6 +671,14 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
     if path.is_empty() {
         return io_error(format!("cannot {verb} '': the path is empty"));
     }
+    match shorthand(path) {
+        Some((why, hint)) => Err(flow("IOError", format!("cannot {verb} '{}': {why}", shown_path(path))).hint(Some(hint))),
+        None => Ok(()),
+    }
+}
+
+/// `shell_shorthand`'s reason and hint for such a path; `None` for any other.
+fn shorthand(path: &str) -> Option<(String, String)> {
     let first = path.split('/').next().unwrap_or_default();
     let write = if first == "~" {
         match &path[1..] {
@@ -677,10 +691,9 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
         let name = first.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
         format!("env(\"{}\") in its place", name)
     } else {
-        return Ok(());
+        return None;
     };
-    Err(flow("IOError", format!("cannot {verb} '{}': V2 doesn't expand {first} in paths", shown_path(path)))
-        .hint(Some(format!("write {write}, or ./{first} for a folder that is really named {first}"))))
+    Some((format!("V2 doesn't expand {first} in paths"), format!("write {write}, or ./{first} for a folder that is really named {first}")))
 }
 
 /// The user of a path that starts with `~user` (up to the first `/`) when there is such a
@@ -698,13 +711,55 @@ fn shell_command_hint(name: &str, argv: &[Value]) -> Option<String> {
     if !SH.contains(&lower.as_str()) {
         return None;
     }
-    let words: Vec<String> = argv.iter().map(|v| if let Value::Str(s) = v { s.to_string() } else { String::new() }).collect();
     // `cd` ends with its shell: the program to run there goes after it, in the same command.
     if lower == "cd" {
-        let line = format!("cd {} && program", words.get(1).map_or("folder", String::as_str));
+        let folder = if let Some(Value::Str(s)) = argv.get(1) { &**s } else { "folder" };
+        let line = format!("cd {folder} && program");
         return Some(format!("'{name}' is a command of the shell, not a program: to run a program in another folder, write exec([\"sh\", \"-c\", {}])", quoted_text(&line)));
     }
-    Some(format!("'{name}' is a command of the shell, not a program: write exec([\"sh\", \"-c\", {}])", quoted_text(&words.join(" "))))
+    Some(format!("'{name}' is a command of the shell, not a program: write exec([\"sh\", \"-c\", {}])", quoted_text(&joined(argv))))
+}
+
+/// Whether only a shell reads the command line `line` as it is meant: a pipe, a quote, a `*`, a
+/// variable, `NAME=value` before the program (5.10).
+fn shell_line(line: &str) -> bool {
+    line.contains(|c| "|&;<>()$`\\\"'*?[]{}~".contains(c)) || line.split_whitespace().next().is_some_and(|w| w.contains('='))
+}
+
+/// A program's name that holds its arguments too (`ls -l`): what to write instead (5.10).
+fn words_hint(name: &str, argv: &[Value], lookup: &Lookup) -> Option<String> {
+    let first = name.split_whitespace().next().filter(|w| *w != name)?;
+    let words: Vec<Value> = name.split_whitespace().map(Value::str).chain(argv[1..].iter().cloned()).collect();
+    if let Some(h) = shell_command_hint(first, &words) {
+        return Some(h);
+    }
+    if !first.contains('=') {
+        first_program(first, lookup)?;
+    }
+    if shell_line(name) {
+        return Some(format!("exec runs a program, without a shell: write exec([\"sh\", \"-c\", {}])", quoted_text(&joined(&words))));
+    }
+    let list = name.split_whitespace().map(quoted_text).collect::<Vec<_>>().join(", ");
+    let more = if argv.len() > 1 { ", …" } else { "" };
+    Some(format!("a program and its arguments are separate items, as in exec([{list}{more}])"))
+}
+
+/// The words of a command line, one after the other.
+fn joined(words: &[Value]) -> String {
+    words.iter().map(|v| if let Value::Str(s) = v { &**s } else { "" }).collect::<Vec<_>>().join(" ")
+}
+
+/// The program that a script's `#!` line names, as the kernel reads it, when it isn't there: then
+/// the script doesn't start, and the OS says so of the script (5.10).
+fn lost_interpreter(file: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+    let mut start = Vec::new();
+    std::fs::File::open(file).ok()?.take(256).read_to_end(&mut start).ok()?;
+    let line = start.strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?;
+    let program = line.split(|b| matches!(b, b' ' | b'\t')).find(|w| !w.is_empty())?;
+    let there = std::fs::metadata(std::ffi::OsStr::from_bytes(program));
+    there.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound).then(|| String::from_utf8_lossy(program).into_owned())
 }
 
 /// A script that doesn't start by itself (one without `#!` or the execute bit): the program that
@@ -1590,7 +1645,8 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         // `exec("git status")`: its words, as the list exec takes; a program's path with a space
         // stays whole.
         Value::Str(s) => {
-            let words: Vec<&str> = if std::path::Path::new(&**s).is_file() { vec![&**s] } else { s.split_whitespace().collect() };
+            let whole = std::path::Path::new(&**s).is_file();
+            let words: Vec<&str> = if whole { vec![&**s] } else { s.split_whitespace().collect() };
             if words.is_empty() {
                 return type_error("exec() argument 'argv' must be a list, got str");
             }
@@ -1599,7 +1655,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
             if let Some(h) = shell_command_hint(words[0], &given) {
                 return Err(flow("TypeError", "exec() argument 'argv' must be a list, got str").hint(Some(h)));
             }
-            let list = words.iter().map(|w| quoted_text(w)).collect::<Vec<_>>().join(", ");
+            let list = if !whole && shell_line(s) { format!("\"sh\", \"-c\", {}", quoted_text(s)) } else { words.iter().map(|w| quoted_text(w)).collect::<Vec<_>>().join(", ") };
             return type_error(format!("exec() argument 'argv' must be a list, got str — as in exec([{list}]): exec runs a program, without a shell"));
         }
         other => return type_error(format!("exec() argument 'argv' must be a list, got {}", other.type_name())),
@@ -1633,10 +1689,15 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
             if p.is_dir() {
                 return io_error(format!("exec: cannot start '{name}': it is a folder, not a program"));
             }
-            if !p.exists() {
-                return io_error(format!("exec: cannot start '{name}': there is no such file"));
+            if std::fs::metadata(&p).is_err_and(|e| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))) {
+                let (why, hint) = match shorthand(name) {
+                    Some((why, hint)) => (why, Some(hint)),
+                    None => ("there is no such file".to_string(), words_hint(name, &items, &lookup).or_else(|| unexpanded_hint(name))),
+                };
+                return Err(flow("IOError", format!("exec: cannot start '{name}': {why}")).hint(hint));
             }
-            // A path that names nothing usable: starting it gives the OS's reason.
+            // A path that names nothing usable, or goes through a folder that may not be entered:
+            // starting it gives the OS's reason.
             p.into_os_string()
         }
         None => {
@@ -1657,7 +1718,10 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
                     .or_else(|| Some(format!("V2 doesn't look in the current folder for a bare name: write exec([{}])", quoted_text(&shown))))
             } else {
                 // A tool an npm package installed for the project (prettier, tsc, eslint).
-                npm_tool(name).then(|| format!("{name} is in node_modules/.bin, where npm puts a package's programs: run it with npx, as in exec([\"npx\", {}, …])", quoted_text(name)))
+                npm_tool(name)
+                    .then(|| format!("{name} is in node_modules/.bin, where npm puts a package's programs: run it with npx, as in exec([\"npx\", {}, …])", quoted_text(name)))
+                    .or_else(|| words_hint(name, &items, &lookup))
+                    .or_else(|| unexpanded_hint(name))
             };
             return Err(flow("IOError", format!("exec: cannot start '{name}': {why}")).hint(hint));
         }
@@ -1675,12 +1739,19 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         Ok(c) => c,
         Err(e) => {
             let file = std::path::Path::new(&argv[0]);
+            let lost = if e.code == Some(libc::ENOENT) { lost_interpreter(file) } else { None };
+            let why = lost.as_ref().map_or(e.reason, |p| format!("its #! line names '{}', which isn't there", shown_path(p)));
             // A command line that is too long.
             let hint = (e.code == Some(libc::E2BIG))
                 .then(|| "pass the data another way: as input (one per line), in a file, or a part at a time".to_string())
+                .or_else(|| match lost {
+                    Some(p) if p.ends_with('\r') => Some("the file's lines end as on Windows (\\r\\n): save it with Unix line ends (\\n)".to_string()),
+                    Some(p) if !p.contains('/') => Some(format!("a #! line needs the program's full path, as in #!/usr/bin/env {p}")),
+                    _ => None,
+                })
                 .or_else(|| unmarked_hint(file, name, false))
                 .or_else(|| script_hint(name).filter(|_| file.is_file()));
-            return Err(flow("IOError", format!("exec: cannot start '{name}': {}", e.reason)).hint(hint));
+            return Err(flow("IOError", format!("exec: cannot start '{name}': {why}")).hint(hint));
         }
     };
     // Past what a str holds: an endless program (`yes`), or a zip bomb unpacked to stdout.

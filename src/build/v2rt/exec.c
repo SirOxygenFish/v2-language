@@ -74,6 +74,22 @@ static int lower_is(const char *s, size_t n, const char *word) {
     return 1;
 }
 
+/* The words of a command line, one after the other. */
+static void joined(const V *words, size_t n, Buf *line) {
+    for (size_t i = 0; i < n; i++) {
+        if (i) v2_buf_add(line, " ", 1);
+        v2_buf_add(line, ((Str *)words[i].o)->p, ((Str *)words[i].o)->len);
+    }
+}
+
+/* The same as items of an exec call. */
+static void quoted_items(const V *words, size_t n, Buf *out) {
+    for (size_t i = 0; i < n; i++) {
+        if (i) v2_buf_str(out, ", ");
+        v2_quoted(out, ((Str *)words[i].o)->p, ((Str *)words[i].o)->len);
+    }
+}
+
 /* A command of the shell (`cd`, `export`), not a program: what to write instead. */
 static int shell_command_hint(const V *words, size_t nw, Buf *h) {
     Str *name = (Str *)words[0].o;
@@ -89,10 +105,7 @@ static int shell_command_hint(const V *words, size_t nw, Buf *h) {
         else v2_buf_str(&line, "folder");
         v2_buf_str(&line, " && program");
     }
-    for (size_t i = 0; !cd && i < nw; i++) {
-        if (i) v2_buf_add(&line, " ", 1);
-        v2_buf_add(&line, ((Str *)words[i].o)->p, ((Str *)words[i].o)->len);
-    }
+    if (!cd) joined(words, nw, &line);
     v2_buf_add(h, "'", 1);
     v2_buf_add(h, name->p, name->len);
     v2_buf_fmt(h, "' is a command of the shell, not a program: %swrite exec([\"sh\", \"-c\", ",
@@ -101,6 +114,67 @@ static int shell_command_hint(const V *words, size_t nw, Buf *h) {
     v2_buf_str(h, "])");
     free(line.p);
     return 1;
+}
+
+/* Whether only a shell reads the command line `line`, whose first word is `first`, as it is meant: a pipe, a quote, a
+ * `*`, a variable, `NAME=value` before the program. */
+static int shell_line(const Str *line, const Str *first) {
+    if (memchr(first->p, '=', first->len)) return 1;
+    for (size_t i = 0; i < line->len; i++)
+        if (line->p[i] && strchr("|&;<>()$`\\\"'*?[]{}~", line->p[i])) return 1;
+    return 0;
+}
+
+/* A program's name that holds its arguments too (`ls -l`): what to write instead. */
+static int words_hint(const List *argv, const char *path, const char *cwd, Buf *h) {
+    const Str *name = (Str *)argv->items[0].o;
+    V words, any = V2_NULLV;
+    v2m_str_split(&argv->items[0], &any, 0, &words);
+    List *w = (List *)words.o;
+    size_t own = w->len;
+    int found = 0;
+    if (own && ((Str *)w->items[0].o)->len < name->len) {
+        for (size_t i = 1; i < argv->len; i++) {
+            v2_inc(argv->items[i]);
+            v2_list_push(w, argv->items[i]);
+        }
+        const Str *first = (Str *)w->items[0].o;
+        Buf at = {0}, line = {0};
+        if (shell_command_hint(w->items, w->len, h)) found = 1;
+        else if (memchr(first->p, '=', first->len) || first_program(first->p, first->len, path, cwd, &at)) {
+            found = 1;
+            if (shell_line(name, first)) {
+                joined(w->items, w->len, &line);
+                v2_buf_str(h, "exec runs a program, without a shell: write exec([\"sh\", \"-c\", ");
+                v2_quoted(h, line.p, line.len);
+                v2_buf_str(h, "])");
+            } else {
+                v2_buf_str(h, "a program and its arguments are separate items, as in exec([");
+                quoted_items(w->items, own, h);
+                v2_buf_str(h, argv->len > 1 ? ", \xE2\x80\xA6])" : "])");
+            }
+        }
+        free(at.p);
+        free(line.p);
+    }
+    v2_rel(&words);
+    return found;
+}
+
+/* The program that a script's `#!` line names, as the kernel reads it, when it isn't there: then the script doesn't
+ * start, and the OS says so of the script. Its name, or NULL. */
+static Str *lost_interpreter(const char *file) {
+    char start[257];
+    int fd = open(file, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    ssize_t n = read(fd, start, 256);
+    close(fd);
+    if (n < 2 || memcmp(start, "#!", 2)) return NULL;
+    start[n] = 0;
+    char *p = start + 2 + strspn(start + 2, " \t");
+    p[strcspn(p, " \t\n")] = 0;
+    struct stat st;
+    return *p && stat(p, &st) && errno == ENOENT ? v2_lossy(p, strlen(p)) : NULL;
 }
 
 /* The exec call that runs a script through its program, by its extension. */
@@ -438,7 +512,8 @@ int v2b_exec(V *a, int site, V *out) {
         /* `exec("git status")`: its words, as the list exec takes. */
         Str *s = (Str *)a[0].o;
         V words, any = V2_NULLV;
-        if (!memchr(s->p, 0, s->len) && is_regular(s->p)) words = v2_obj(T_LIST, v2_list_from(&a[0], 1));
+        int whole = !memchr(s->p, 0, s->len) && is_regular(s->p);
+        if (whole) words = v2_obj(T_LIST, v2_list_from(&a[0], 1));
         else v2m_str_split(&a[0], &any, site, &words);
         List *w = (List *)words.o;
         Buf h = {0}, msg = {0};
@@ -447,10 +522,10 @@ int v2b_exec(V *a, int site, V *out) {
             if (h.p) v2_err->hint = v2_buf_take(&h);
         } else {
             v2_buf_str(&msg, "exec() argument 'argv' must be a list, got str \xE2\x80\x94 as in exec([");
-            for (size_t k = 0; k < w->len; k++) {
-                if (k) v2_buf_str(&msg, ", ");
-                v2_quoted(&msg, ((Str *)w->items[k].o)->p, ((Str *)w->items[k].o)->len);
-            }
+            if (!whole && shell_line(s, (Str *)w->items[0].o)) {
+                v2_buf_str(&msg, "\"sh\", \"-c\", ");
+                v2_quoted(&msg, s->p, s->len);
+            } else quoted_items(w->items, w->len, &msg);
             v2_buf_str(&msg, "]): exec runs a program, without a shell");
             v2_fail_str("TypeError", v2_buf_take(&msg));
         }
@@ -500,14 +575,18 @@ int v2b_exec(V *a, int site, V *out) {
             Buf p = {0};
             v2_joined_path(&p, cwd, name->p, name->len);
             struct stat st;
-            int there = stat(p.p, &st) == 0;
+            int there = stat(p.p, &st) == 0, why = there ? 0 : errno;
             if (there && S_ISDIR(st.st_mode)) {
                 v2_buf_fmt(&msg, "exec: cannot start '%s': it is a folder, not a program", name->p);
                 r = v2_io_fail(&msg, NULL);
-            } else if (!there) {
-                v2_buf_fmt(&msg, "exec: cannot start '%s': there is no such file", name->p);
-                r = v2_io_fail(&msg, NULL);
-            } else
+            } else if (why == ENOENT || why == ENOTDIR) {
+                v2_buf_fmt(&msg, "exec: cannot start '%s': ", name->p);
+                if (!v2_shorthand(name->p, name->len, &msg, &h)) {
+                    v2_buf_str(&msg, "there is no such file");
+                    if (!words_hint(l, path, cwd, &h)) v2_unexpanded_hint(name->p, name->len, &h);
+                }
+                r = v2_io_fail(&msg, &h);
+            } else /* (Through a folder that may not be entered: starting it gives the OS's reason.) */
                 prog = p;
             if (r) free(p.p);
         } else {
@@ -535,7 +614,7 @@ int v2b_exec(V *a, int site, V *out) {
                 v2_buf_str(&h, " is in node_modules/.bin, where npm puts a package's programs: run it with npx, as in exec([\"npx\", ");
                 v2_quoted(&h, name->p, name->len);
                 v2_buf_str(&h, ", \xE2\x80\xA6])");
-            }
+            } else if (!words_hint(l, path, cwd, &h)) v2_unexpanded_hint(name->p, name->len, &h);
             free(p3.p);
             free(here.p);
             free(dotted.p);
@@ -548,14 +627,23 @@ int v2b_exec(V *a, int site, V *out) {
         int e = run(prog.p, argv, input, in_len, &ran);
         if (e) {
             Buf msg = {0}, h = {0};
-            v2_buf_fmt(&msg, "exec: cannot start '%s': %s", name->p, v2_strerror(e));
+            Str *lost = e == ENOENT ? lost_interpreter(prog.p) : NULL;
+            v2_buf_fmt(&msg, "exec: cannot start '%s': ", name->p);
+            if (lost) {
+                v2_buf_str(&msg, "its #! line names '");
+                v2_shown_path(&msg, lost->p, lost->len);
+                v2_buf_str(&msg, "', which isn't there");
+            } else v2_buf_str(&msg, v2_strerror(e));
             if (e == E2BIG) v2_buf_str(&h, "pass the data another way: as input (one per line), in a file, or a part at a time");
+            else if (lost && lost->p[lost->len - 1] == '\r') v2_buf_str(&h, "the file's lines end as on Windows (\\r\\n): save it with Unix line ends (\\n)");
+            else if (lost && !strchr(lost->p, '/')) v2_buf_fmt(&h, "a #! line needs the program's full path, as in #!/usr/bin/env %s", lost->p);
             else if (!unmarked_hint(prog.p, name->p, name->len, 0, &h) && is_regular(prog.p)) {
                 Buf call2 = {0}, ext = {0};
                 if (script_call(name->p, name->len, &call2, &ext)) v2_buf_fmt(&h, "a .%s file runs through its program: write %s", ext.p, call2.p);
                 free(call2.p);
                 free(ext.p);
             }
+            if (lost) v2_dec(v2_str(lost));
             r = v2_io_fail(&msg, &h);
         } else if (ran.over) {
             free(ran.out.p);

@@ -20,3 +20,23 @@ try {
 } catch e {
     print(e.message, "|", e.hint)
 }
+
+// What a shell would have read in a program's name is taken as written, and the error says what to write.
+let home = env("HOME")
+func why(argv) {
+    try { print(exec(argv).stdout.trim()) } catch e { print(e.message.replace(home, "HOME"), "|", (e.hint ?? "no hint").replace(home, "HOME")) }
+}
+for argv in [["~/tool.sh"], ["$HOME/tool.sh"], ["/nowhere/$USER/tool.sh"], ["$NO_SUCH_EDITOR", "notes.txt"], ["./no/such/tool"]] { why(argv) }
+// A command line where the name goes: its words are items of their own, and sh reads what only a shell does.
+for argv in [["echo a b"], ["echo a", "b c"], ["/bin/sh x.sh"], ["echo a | cat"], ["A=1 env"], ["cd web"], ["no-such-v2-tool -l"], "echo a b", "echo 'a b' > c", "A=1 env"] { why(argv) }
+// A script that is there, whose #! line names a program that isn't.
+func script(name, text) {
+    let path = home + "/" + name
+    write_file(path, text)
+    exec(["chmod", "+x", path])
+    return [path]
+}
+why(script("tool", "#!/bin/sh\necho it runs\n"))
+why(script("windows", "#!/bin/sh\r\necho hi\r\n"))
+why(script("bare", "#!python3\nprint(1)\n"))
+why(script("moved.py", "#! /nowhere/python3 -u\nprint(1)\n"))

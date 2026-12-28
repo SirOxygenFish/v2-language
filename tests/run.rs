@@ -7417,6 +7417,26 @@ fn a_folder_v2_may_not_read_says_so() {
     }
 }
 
+/// 5.10: a program in a folder that V2 may not look into is refused by the OS, and exec says so,
+/// not that there is no such file; a built program the same.
+#[test]
+fn exec_in_a_folder_it_may_not_look_into_says_so() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        let _ = writeln!(std::io::stderr(), "SKIP exec_in_a_folder_it_may_not_look_into_says_so (root looks into every folder)");
+        return;
+    }
+    let text = "for p in [\"locked/tool\", \"open/tool\"] {\n    try { exec([p]) } catch e { print(e.message, e.hint) }\n}\n";
+    let home = home_with(&[("t.v2", text), ("locked/tool", "#!/bin/sh\n"), ("open/other", "")]);
+    executable(home.0.join("locked/tool"));
+    let _locked = Unreadable::new(&home.0.join("locked"), 0o000);
+    for (kind, mut cmd) in built_kinds(&home, "t") {
+        let (code, stdout, stderr) = finish(&mut cmd);
+        assert_eq!((code, stderr.as_str()), (Some(0), ""), "{kind}");
+        assert_eq!(stdout, "exec: cannot start 'locked/tool': Permission denied null\nexec: cannot start 'open/tool': there is no such file null\n", "{kind}");
+    }
+}
+
 #[test]
 fn several_scripts_for_v2_check_get_the_docs_loop() {
     // 19.1 (round 19): `v2 check *.v2` that a shell expanded gives several files: v2 check takes one,

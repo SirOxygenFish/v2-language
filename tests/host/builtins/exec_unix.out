@@ -5,3 +5,22 @@ piped
 "a�b"
 ArityError | exec takes argv and input only: for a variable or another folder, start a shell, as in exec(["sh", "-c", "cd web && NODE_ENV=production npm run build"])
 exec() argument 'argv' must be a list, got str | 'export' is a command of the shell, not a program: write exec(["sh", "-c", "export X=1"])
+exec: cannot start '~/tool.sh': V2 doesn't expand ~ in paths | write env("HOME") + "/tool.sh", or ./~ for a folder that is really named ~
+exec: cannot start '$HOME/tool.sh': V2 doesn't expand $HOME in paths | write env("HOME") in its place, or ./$HOME for a folder that is really named $HOME
+exec: cannot start '/nowhere/$USER/tool.sh': there is no such file | V2 doesn't expand $USER in paths: write env("USER") in its place
+exec: cannot start '$NO_SUCH_EDITOR': not found on PATH | V2 doesn't expand $NO_SUCH_EDITOR in paths: write env("NO_SUCH_EDITOR") in its place
+exec: cannot start './no/such/tool': there is no such file | no hint
+exec: cannot start 'echo a b': not found on PATH | a program and its arguments are separate items, as in exec(["echo", "a", "b"])
+exec: cannot start 'echo a': not found on PATH | a program and its arguments are separate items, as in exec(["echo", "a", …])
+exec: cannot start '/bin/sh x.sh': there is no such file | a program and its arguments are separate items, as in exec(["/bin/sh", "x.sh"])
+exec: cannot start 'echo a | cat': not found on PATH | exec runs a program, without a shell: write exec(["sh", "-c", "echo a | cat"])
+exec: cannot start 'A=1 env': not found on PATH | exec runs a program, without a shell: write exec(["sh", "-c", "A=1 env"])
+exec: cannot start 'cd web': not found on PATH | 'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd web && program"])
+exec: cannot start 'no-such-v2-tool -l': not found on PATH | no hint
+exec() argument 'argv' must be a list, got str — as in exec(["echo", "a", "b"]): exec runs a program, without a shell | no hint
+exec() argument 'argv' must be a list, got str — as in exec(["sh", "-c", "echo 'a b' > c"]): exec runs a program, without a shell | no hint
+exec() argument 'argv' must be a list, got str — as in exec(["sh", "-c", "A=1 env"]): exec runs a program, without a shell | no hint
+it runs
+exec: cannot start 'HOME/windows': its #! line names '/bin/sh\r', which isn't there | the file's lines end as on Windows (\r\n): save it with Unix line ends (\n)
+exec: cannot start 'HOME/bare': its #! line names 'python3', which isn't there | a #! line needs the program's full path, as in #!/usr/bin/env python3
+exec: cannot start 'HOME/moved.py': its #! line names '/nowhere/python3', which isn't there | a .py file runs through its program: write exec(["python3", "HOME/moved.py"]), or run its code in a @py block

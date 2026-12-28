@@ -509,12 +509,8 @@ static void var_name(const char *v, size_t n, const char **out, size_t *on) {
     *on = n;
 }
 
-/* A path whose first part a shell would have expanded (`~`, `~user`, `$HOME`): refused, as V2
- * takes paths as written. */
-static int shorthand(const char *verb, const char *p, size_t n) {
-    /* Every file builtin starts here: after an interrupt nothing is read or written (6.5). */
-    V2_STOP_POINT();
-    if (!n) return v2_fail("IOError", "cannot %s '': the path is empty", verb);
+/* A path whose first part a shell would have expanded (`~`, `~user`, `$HOME`): why it isn't taken, and what to write. */
+int v2_shorthand(const char *p, size_t n, Buf *msg, Buf *hint) {
     size_t fl = 0;
     while (fl < n && p[fl] != '/') fl++;
     Buf write = {0};
@@ -549,19 +545,44 @@ static int shorthand(const char *verb, const char *p, size_t n) {
         v2_buf_str(&write, "\") in its place");
     } else
         return 0;
-    Buf msg = {0}, hint = {0};
-    cannot(&msg, verb, p, n);
-    v2_buf_str(&msg, "V2 doesn't expand ");
-    v2_buf_add(&msg, p, fl);
-    v2_buf_str(&msg, " in paths");
-    v2_buf_str(&hint, "write ");
-    v2_buf_add(&hint, write.p, write.len);
-    v2_buf_str(&hint, ", or ./");
-    v2_buf_add(&hint, p, fl);
-    v2_buf_str(&hint, " for a folder that is really named ");
-    v2_buf_add(&hint, p, fl);
+    v2_buf_str(msg, "V2 doesn't expand ");
+    v2_buf_add(msg, p, fl);
+    v2_buf_str(msg, " in paths");
+    v2_buf_str(hint, "write ");
+    v2_buf_add(hint, write.p, write.len);
+    v2_buf_str(hint, ", or ./");
+    v2_buf_add(hint, p, fl);
+    v2_buf_str(hint, " for a folder that is really named ");
+    v2_buf_add(hint, p, fl);
     free(write.p);
+    return 1;
+}
+
+/* Such a path is refused, as V2 takes paths as written. */
+static int shorthand(const char *verb, const char *p, size_t n) {
+    /* Every file builtin starts here: after an interrupt nothing is read or written (6.5). */
+    V2_STOP_POINT();
+    if (!n) return v2_fail("IOError", "cannot %s '': the path is empty", verb);
+    Buf why = {0}, msg = {0}, hint = {0};
+    if (!v2_shorthand(p, n, &why, &hint)) return 0;
+    cannot(&msg, verb, p, n);
+    v2_buf_add(&msg, why.p, why.len);
+    free(why.p);
     return v2_io_fail(&msg, &hint);
+}
+
+/* What to write for a variable in a path, which a shell would have expanded. */
+int v2_unexpanded_hint(const char *p, size_t n, Buf *h) {
+    size_t at, vn, len = unexpanded(p, n, &at);
+    if (!len) return 0;
+    const char *v;
+    var_name(p + at, len, &v, &vn);
+    v2_buf_str(h, "V2 doesn't expand ");
+    v2_buf_add(h, p + at, len);
+    v2_buf_str(h, " in paths: write env(\"");
+    v2_buf_add(h, v, vn);
+    v2_buf_str(h, "\") in its place");
+    return 1;
 }
 
 /* `f.txt/` names a folder: refused when the name before the slash is a file (or anything but a
@@ -707,7 +728,7 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
         v2_buf_str(&msg, os_msg(e));
     free(link_to.p);
     Buf h = {0};
-    size_t at, len, k, ke;
+    size_t k, ke;
     if (has_control(p, n))
         v2_buf_str(&h, "in \"…\", a backslash starts an escape (\\n is a line break, \\t a tab): write the path with /, "
                        "as in \"notes/new.txt\"");
@@ -725,15 +746,7 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
         Buf twin = {0};
         if (e == ENOENT && file_name(p, n, &k, &ke) && (unicode_twin(p, n, &twin) || folder_twin(p, n, &twin)))
             v2_shown_path(&h, twin.p, twin.len);
-        else if ((len = unexpanded(p, n, &at)) && !exists_(p, n)) {
-            const char *v;
-            size_t vn;
-            var_name(p + at, len, &v, &vn);
-            v2_buf_str(&h, "V2 doesn't expand ");
-            v2_buf_add(&h, p + at, len);
-            v2_buf_str(&h, " in paths: write env(\"");
-            v2_buf_add(&h, v, vn);
-            v2_buf_str(&h, "\") in its place");
+        else if (!exists_(p, n) && v2_unexpanded_hint(p, n, &h)) {
         } else if (no_folder && !strcmp(verb, "write")) {
             v2_buf_str(&h, "make the folder first, with make_dir(");
             v2_quoted(&h, p, dn);
