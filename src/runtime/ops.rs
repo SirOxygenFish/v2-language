@@ -156,6 +156,8 @@ fn overflow<T>(op: &str) -> Exec<T> {
     value_error(format!("integer overflow in '{op}'"))
 }
 
+const COUNT_TEXT: &str = " — to count with text such as input() gives, convert it: int(x) or float(x)";
+
 #[cold]
 #[inline(never)]
 fn unsupported<T>(op: &str, a: &Value, b: &Value) -> Exec<T> {
@@ -177,8 +179,8 @@ fn unsupported<T>(op: &str, a: &Value, b: &Value) -> Exec<T> {
         msg.push_str(" — to join text, make text of the bytes: x.decode()");
     } else if op == "+" && (matches!(a, Value::Str(_)) || matches!(b, Value::Str(_))) {
         msg.push_str(" — to join text, use \"...${x}\" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)");
-    } else if text_and_number(a, b) {
-        msg.push_str(" — to count with text such as input() gives, convert it: int(x) or float(x)");
+    } else if text_and_number(a, b) || matches!((a, b), (Value::Str(_), Value::Str(_))) {
+        msg.push_str(COUNT_TEXT);
     }
     type_error(msg)
 }
@@ -368,7 +370,7 @@ pub fn neg(v: &Value) -> Exec<Value> {
         Value::Int(n) => n.checked_neg().map(Value::Int).map_or_else(|| overflow("-"), Ok),
         Value::Float(x) => Ok(Value::Float(-x)),
         other => {
-            let hint = handle_hint(other, "-h", "-h", "-h");
+            let hint = if matches!(other, Value::Str(_)) { COUNT_TEXT.into() } else { handle_hint(other, "-h", "-h", "-h") };
             type_error(format!("bad operand type for unary -: '{}'{hint}", other.type_name()))
         }
     }

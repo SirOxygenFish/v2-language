@@ -3,7 +3,7 @@
 true
 6
 ValueError integer overflow in '+'
-TypeError unsupported operand types for -: 'str' and 'str'
+TypeError unsupported operand types for -: 'str' and 'str' — to count with text such as input() gives, convert it: int(x) or float(x)
 IndexError list index 3 out of range (length 1)
 TypeError
 TypeError cannot assign to constant 'fixed'

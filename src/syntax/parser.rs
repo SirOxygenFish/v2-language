@@ -162,6 +162,9 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         _ if matches!(tok(0), Some(Tok::Kw(Kw::Catch))) && closed_by(toks, i) == Some(Kw::Catch) => {
             "a try has one catch, for every error: catch e { … }, then test e.type".into()
         }
+        _ if matches!(tok(0), Some(Tok::Kw(Kw::Catch))) && closed_by(toks, i) == Some(Kw::Finally) => "the catch goes before the finally: try { ... } catch e { ... } finally { ... }".into(),
+        // Python's `raise` and Ruby's, alone.
+        _ if ends_line && matches!(tok(1), Some(Tok::Kw(Kw::Throw))) => "throw needs an error: throw e passes a caught one on, throw error(\"ValueError\", \"text\") makes a new one".into(),
         // `quadrat(x) {`: a function written without func.
         _ if matches!(tok(0), Some(Tok::LBrace(_))) && matches!(tok(1), Some(Tok::Op(Op::RParen))) && {
             let j = line_start(toks, i);
@@ -2950,6 +2953,8 @@ if x and x {
             ("try {\n}\ncatch a {\n}\ncatch b {\n}", "expected an expression, found keyword `catch`", Some(one)),
             ("try {\n} catch (a, b) {\n}", "expected `)`, found `,`", Some("V2 catches every error: catch e { … }, then test e.type")),
             ("try {\n} catch e if e.lang == null {\n}", "expected `{`, found keyword `if`", Some("V2 catches every error: catch e { … }, then test e.type")),
+            ("try {\n} finally {\n} catch e {\n}", "expected end of line, found keyword `catch`", Some("the catch goes before the finally: try { ... } catch e { ... } finally { ... }")),
+            ("try {\n} catch e {\n    throw\n}", "expected an expression, found end of line", Some("throw needs an error: throw e passes a caught one on, throw error(\"ValueError\", \"text\") makes a new one")),
             ("if x {\n} catch e {\n}", "expected end of line, found keyword `catch`", None),
             ("try {\n} catch e {\n} else {\n}", "expected end of line, found keyword `else`", Some(no_else)),
             ("try {\n} catch e {\n}\nelse {\n}", "expected an expression, found keyword `else`", Some(no_else)),

@@ -42,6 +42,12 @@ for f in [
     () => { import "helpers/text" as text },
     () => { import "nope.v2" as nope },
     () => { import "./numpy" as np },
+    () => { import "js.lodash" as lodash },
+    () => { import "py.os.path" as path },
+    () => { import "js.@scope/tool" as tool },
+    () => { import "lib.js" as lib },
+    () => { import { f } from basics },
+    () => { import { f } from no_file },
 ] {
     try { f() } catch e { print(e.message, "|", e.hint ?? "no hint") }
 }

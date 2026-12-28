@@ -11,6 +11,9 @@ exit(4) | {"exit_code": 4}
 exit(1) | {"exit_code": 1}
 exit(1) | {"exit_code": 1}
 exit(0) | {"exit_code": 0}
+exit(2) | {"exit_code": 2}
+exit(0) | {"exit_code": 0}
+exit() | {"exit_code": 0}
 exit(3) | {"exit_code": 3}
 exit(0) | {"exit_code": 0}
 exit(1) | {"exit_code": 1}

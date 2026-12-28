@@ -1237,6 +1237,10 @@ impl Interp {
         if self.files[&file].modules.contains_key(l) {
             return what;
         }
+        // A V2 file beside this one.
+        if self.sm.folder(file).join(format!("{l}.v2")).is_file() {
+            return format!("{what}: a V2 file is imported with import \"./{l}.v2\" as {l}, then {l}.{}", name.unwrap_or("name"));
+        }
         // A package written without its language: npm's when node_modules has it.
         if npm_has(&self.sm.folder(file), l) {
             format!("{what}: an npm package is imported with js.{l}")

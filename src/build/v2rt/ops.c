@@ -110,6 +110,8 @@ int v2_eq(V a, V b, int *out) { return eq_at(&a, &b, 0, out); }
 
 /* -- ordering (5.2) ------------------------------------------------------------------------------ */
 
+#define COUNT_TEXT " — to count with text such as input() gives, convert it: int(x) or float(x)"
+
 static int text_and_number(V a, V b) {
     int an = a.t == T_INT || a.t == T_FLOAT, bn = b.t == T_INT || b.t == T_FLOAT;
     return (a.t == T_STR && bn) || (an && b.t == T_STR);
@@ -175,8 +177,8 @@ static int unsupported(const char *op, V a, V b) {
         extra = " — to join text, make text of the bytes: x.decode()";
     } else if (!strcmp(op, "+") && (a.t == T_STR || b.t == T_STR)) {
         extra = " — to join text, use \"...${x}\" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)";
-    } else if (text_and_number(a, b)) {
-        extra = " — to count with text such as input() gives, convert it: int(x) or float(x)";
+    } else if (text_and_number(a, b) || (a.t == T_STR && b.t == T_STR)) {
+        extra = COUNT_TEXT;
     }
     return v2_fail("TypeError", "unsupported operand types for %s: '%s' and '%s'%s", op, v2_type_name(a), v2_type_name(b), extra);
 }
@@ -444,7 +446,7 @@ int v2_neg(V *a, int site, V *out) {
         return 0;
     }
     if (V2_HANDLE(*a)) v2_handle_fail(*a, "-h", "-h", "-h", "bad operand type for unary -: '%s'", v2_type_name(*a));
-    else v2_fail("TypeError", "bad operand type for unary -: '%s'", v2_type_name(*a));
+    else v2_fail("TypeError", "bad operand type for unary -: '%s'%s", v2_type_name(*a), a->t == T_STR ? COUNT_TEXT : "");
     int h = a->t == T_NULL ? v2_prog->sites[site].hb : 0;
     if (h) v2_set_hint(v2_prog->hints[h - 1]);
     v2_rel(a);

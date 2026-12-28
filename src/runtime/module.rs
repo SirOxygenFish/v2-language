@@ -257,12 +257,17 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
     Err((format!("cannot import '{spec}': import loads .v2 files; {next}"), None))
 }
 
-/// `import "lodash" as x`, a package's name where a file's path goes: how a package is imported
-/// (DOCS 3.10). `None` for what may name a file: a path with a `.`, and one with a `/`, unless
-/// that is how npm names it (`@scope/pkg`) or node_modules has the package (`lodash/fp`).
+/// `import "lodash" as x`, a package's name where a file's path goes, or its selector in quotes
+/// (`"js.lodash"`): how a package is imported (DOCS 3.10). `None` for what may name a file: another
+/// path with a `.`, and one with a `/`, unless that is how npm names it (`@scope/pkg`) or
+/// node_modules has the package (`lodash/fp`).
 fn package_hint(folder: &Path, spec: &str) -> Option<String> {
     use crate::engines::imports::{npm_has, py_dotted};
     use crate::syntax::parser::{alias_for, package_selector};
+    if let Some((lang @ ("py" | "js"), name)) = spec.split_once('.') {
+        let what = if lang == "py" { "a Python module" } else { "an npm package" };
+        return Some(format!("{what} is imported with import {} as {}", package_selector(&format!("\"{spec}\""))?, alias_for(name)));
+    }
     let name = spec.strip_prefix("node:").unwrap_or(spec);
     let scope = name.strip_prefix('@');
     let parts: Vec<&str> = scope.unwrap_or(name).split('/').collect();

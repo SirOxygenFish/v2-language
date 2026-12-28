@@ -19,3 +19,9 @@ cannot find module 'errors' (looked for errors) | a Python module is imported wi
 cannot find module 'helpers/text' (looked for helpers/text) | no hint
 cannot find module 'nope.v2' (looked for nope.v2) | no hint
 cannot find module './numpy' (looked for numpy) | no hint
+cannot find module 'js.lodash' (looked for js.lodash) | an npm package is imported with import js.lodash as lodash
+cannot find module 'py.os.path' (looked for py.os.path) | a Python module is imported with import py.os.path as os_path
+cannot find module 'js.@scope/tool' (looked for js.@scope/tool) | an npm package is imported with import js."@scope/tool" as tool
+cannot find module 'lib.js' (looked for lib.js) | no hint
+no block in this file is labeled 'basics': a V2 file is imported with import "./basics.v2" as basics, then basics.f | no hint
+no block in this file is labeled 'no_file': a Python module is imported with py.no_file, an npm package with js.no_file | no hint
