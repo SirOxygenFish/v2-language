@@ -270,21 +270,24 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         // `switch x {`, Python's `match x:`; `switch (x) {` parses as a call, then stops at `{`.
         (Some("switch" | "match"), Some(_), _) => "V2 has no switch or match: write if x == 1 { ... } elif x == 2 { ... } else { ... }".into(),
         _ if matches!(tok(0), Some(Tok::LBrace(_))) && first_word_of_line(toks, i) == Some("switch") => "V2 has no switch or match: write if x == 1 { ... } elif x == 2 { ... } else { ... }".into(),
-        // `raise ValueError("bad")`, `throw new Error("bad")`; `raise e` and `raise error("T", "m")`
-        // keep their value.
-        (Some("raise"), _, _) if matches!(tok(0), Some(Tok::Ident(_) | Tok::Str(_) | Tok::FStr(_))) => match error_type(toks, i) {
-            Some((kind, at)) => format!("V2 throws an error with throw error(\"{kind}\", {})", message_after(toks, at)),
-            None => format!("V2 throws an error with throw {}", written(toks, i, sm)),
-        },
-        (Some("new"), Some(_), _) if matches!(tok(2), Some(Tok::Kw(Kw::Throw))) => match error_type(toks, i) {
-            Some((kind, at)) => {
-                let message = message_after(toks, at);
-                format!("V2 has no new: throw error(\"{kind}\", {message}), or throw {message} for a plain Error")
+        // `throw new Error("bad")`, `raise new Error("bad")`.
+        (Some("new"), Some(_), _) if matches!(tok(2), Some(Tok::Kw(Kw::Throw))) => without_new(toks, i, sm),
+        (Some("raise"), Some("new"), _) if matches!(next, Some(Tok::Ident(_))) => without_new(toks, i + 1, sm),
+        // `raise ValueError("bad")`; `raise e` and `raise error("T", "m")` keep their value, and Ruby's
+        // `raise "bad" if x < 0` its condition.
+        (Some("raise"), _, _) if matches!(tok(0), Some(Tok::Ident(_) | Tok::Str(_) | Tok::FStr(_))) => {
+            let (value, end) = expression(toks, i, sm);
+            let throw = match error_type(toks, i) {
+                Some((kind, at)) => format!("throw error(\"{kind}\", {})", message_after(toks, at, sm)),
+                None => format!("throw {value}"),
+            };
+            match toks.get(end).map(|t| &t.tok) {
+                Some(Tok::Kw(Kw::If)) => format!("V2 writes the condition first: if {} {{ {throw} }}", expression(toks, end + 1, sm).0),
+                _ => format!("V2 throws an error with {throw}"),
             }
-            None => format!("V2 has no new: throw {}", written(toks, i, sm)),
-        },
+        }
         // `new Error("bad")` as a value, `new Foo()`.
-        (Some("new"), Some(kind), _) if ERROR_TYPES.contains(&kind) => format!("V2 has no new: make an error with error(\"{kind}\", {})", message_after(toks, i)),
+        (Some("new"), Some(kind), _) if ERROR_TYPES.contains(&kind) => format!("V2 has no new: make an error with error(\"{kind}\", {})", message_after(toks, i, sm)),
         (Some("new"), Some(kind), _) => format!("V2 has no new: call it, as in {kind}(…)"),
         // JavaScript's `===`, `!==` and `a ??= 5`, Rust's `..=`; `x =< 2`, `x < = 2`.
         (_, _, Some(Op::Eq)) if op(1) == Some(Op::EqEq) => "V2 compares with == (there is no ===)".into(),
@@ -604,43 +607,62 @@ fn from_import_hint(toks: &[Token]) -> Option<String> {
 }
 
 /// The error type that `raise ValueError(…)` or `throw new errors.NotFound(…)` names at `toks[i]`,
-/// and where its last word is: a name with a capital that this file doesn't declare.
+/// and where its last word is: a name with a capital that is no variable, parameter or function of
+/// this file. (An import may be: V2 can't throw what another language's class makes.)
 fn error_type(toks: &[Token], i: usize) -> Option<(&str, usize)> {
     let mut at = i;
     while let (Some(Tok::Op(Op::Dot)), Some(Tok::Ident(_))) = (toks.get(at + 1).map(|t| &t.tok), toks.get(at + 2).map(|t| &t.tok)) {
         at += 2;
     }
-    let Tok::Ident(w) = &toks[at].tok else { return None };
-    let declares = |t: &[Token]| matches!((&t[0].tok, &t[1].tok), (Tok::Kw(Kw::Let | Kw::Const | Kw::Func), Tok::Ident(n)) if n == w);
-    let own = at == i && toks.windows(2).any(declares);
+    // (Ruby's `ArgumentError.new("bad")`.)
+    let name = if at > i && matches!(&toks[at].tok, Tok::Ident(w) if &**w == "new") { at - 2 } else { at };
+    let Tok::Ident(w) = &toks[name].tok else { return None };
+    // With let, const or func; a catch's or a loop's; a parameter.
+    let declared = |k: usize| {
+        let before = |j: usize, back: usize| j.checked_sub(back).map(|j| &toks[j].tok);
+        matches!(before(k, 1), Some(Tok::Kw(Kw::Let | Kw::Const | Kw::Func | Kw::Catch | Kw::For)))
+            || matches!(toks[k + 1].tok, Tok::Op(Op::FatArrow) | Tok::Kw(Kw::In))
+            || around(toks, k).0.filter(|&j| matches!(toks[j].tok, Tok::Op(Op::LParen))).is_some_and(|j| {
+                matches!(before(j, 1), Some(Tok::Kw(Kw::Catch))) || matches!(before(j, 2), Some(Tok::Kw(Kw::Func))) || matches!(after_parens(toks, j), Some(Tok::Op(Op::FatArrow)))
+            })
+    };
+    let own = name == i && (0..toks.len()).any(|k| matches!(&toks[k].tok, Tok::Ident(n) if n == w) && declared(k));
     (w.starts_with(char::is_uppercase) && !own).then_some((&**w, at))
 }
 
-/// The value that starts at `toks[i]` as written: `e`, `"bad"`, `error("ValueError", "bad")`, with
-/// `(…)` for arguments over several lines.
-fn written(toks: &[Token], i: usize, sm: &SourceMap) -> String {
-    let text = |j: usize| sm.file(toks[i].span.file).text.get(toks[i].span.lo as usize..toks[j].span.hi as usize).unwrap_or_default().to_string();
-    let mut at = i;
-    loop {
-        match (toks.get(at + 1).map(|t| &t.tok), toks.get(at + 2).map(|t| &t.tok)) {
-            (Some(Tok::Op(Op::Dot)), Some(Tok::Ident(_))) => at += 2,
-            (Some(Tok::Op(Op::LParen)), _) => match closing(toks, at + 1) {
-                Some(end) if toks[end].span.line == toks[i].span.line => at = end,
-                _ => return text(at) + "(…)",
-            },
-            _ => return if text(at).contains('\n') { "\"text\"".into() } else { text(at) },
-        }
-    }
+/// The code at `span` as it is written, or `…` where it goes over several lines.
+fn written(sm: &SourceMap, span: Span) -> &str {
+    let text = &sm.file(span.file).text[span.lo as usize..span.hi as usize];
+    if text.contains('\n') { "…" } else { text }
+}
+
+/// The expression that starts at `toks[i]`, as written, and where the token after it is; `…` where
+/// more than Ruby's `if` or Python's `from` comes after it.
+fn expression<'a>(toks: &[Token], i: usize, sm: &'a SourceMap) -> (&'a str, usize) {
+    let mut p = Parser { sm, toks: toks[i..].to_vec(), pos: 0, depth: 0, links: 0, peak: 0 };
+    let whole = p.expr().is_ok() && matches!(p.peek(), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof | Tok::Kw(Kw::If | Kw::From));
+    (if whole { written(sm, toks[i].span.to(p.prev_span())) } else { "…" }, i + p.pos)
 }
 
 /// The message of `raise ValueError("bad")` as written, `…` for one that isn't a string alone
 /// (`"no " + name`), and `"text"` where there is none.
-fn message_after(toks: &[Token], i: usize) -> String {
+fn message_after<'a>(toks: &[Token], i: usize, sm: &'a SourceMap) -> &'a str {
     let tok = |after: usize| toks.get(i + after).map(|t| &t.tok);
     match (tok(1), tok(2), tok(3)) {
-        (Some(Tok::Op(Op::LParen)), Some(Tok::Str(m)), Some(Tok::Op(Op::RParen | Op::Comma))) => format!("{:?}", &**m),
-        (Some(Tok::Op(Op::LParen)), Some(first), _) if !matches!(first, Tok::Op(Op::RParen)) => "…".into(),
-        _ => "\"text\"".into(),
+        (Some(Tok::Op(Op::LParen)), Some(Tok::Str(_) | Tok::FStr(_)), Some(Tok::Op(Op::RParen | Op::Comma))) => written(sm, toks[i + 2].span),
+        (Some(Tok::Op(Op::LParen)), Some(first), _) if !matches!(first, Tok::Op(Op::RParen)) => "…",
+        _ => "\"text\"",
+    }
+}
+
+/// For `throw new ValueError("bad")`, with the name at `toks[i]` (2.4).
+fn without_new(toks: &[Token], i: usize, sm: &SourceMap) -> String {
+    match error_type(toks, i) {
+        Some((kind, at)) => {
+            let message = message_after(toks, at, sm);
+            format!("V2 has no new: throw error(\"{kind}\", {message}), or throw {message} for a plain Error")
+        }
+        None => format!("V2 has no new: throw {}", expression(toks, i, sm).0),
     }
 }
 
@@ -1410,10 +1432,9 @@ impl<'a> Parser<'a> {
         self.expect_op(Op::LParen)?;
         let open = self.prev_span();
         let (params, rest) = self.params()?;
+        let as_written = |p: &Self| written(p.sm, Span { lo: open.hi, hi: p.prev_span().lo, ..open });
         if self.at_op(Op::FatArrow) {
-            // The parameters as written, with their defaults.
-            let args = &self.sm.file(open.file).text[open.hi as usize..self.prev_span().lo as usize];
-            let (f, args) = (&name.text, args.split_whitespace().collect::<Vec<_>>().join(" "));
+            let (f, args) = (&name.text, as_written(self));
             return Err(Diag::new("expected {, found `=>`", self.span())
                 .hint(format!("a named function has a {{ }} body: func {f}({args}) {{ return … }}, or write let {f} = ({args}) => …")));
         }
@@ -2345,7 +2366,7 @@ impl<'a> Parser<'a> {
                 }
                 let (word, value) = match &self.toks[self.pos - 1].tok {
                     Tok::Ident(n) => (n.to_string(), n.to_string()),
-                    Tok::Str(k) => (crate::runtime::value::quoted_text(k), "1".to_string()),
+                    Tok::Str(_) => (written(self.sm, self.prev_span()).to_string(), "1".to_string()),
                     _ => return d,
                 };
                 match self.peek() {
@@ -3062,6 +3083,32 @@ if x and x {
     }
 
     #[test]
+    fn a_hint_has_the_code_as_it_is_written() {
+        // 2.4: a default of two spaces keeps them, and a key in '…' its quotes: "…" would fill in ${…}.
+        let named = |args: &str| Some(format!("a named function has a {{ }} body: func f({args}) {{ return … }}, or write let f = ({args}) => …"));
+        for (src, args) in [
+            ("func f(a, sep = \"  \") => a + sep", "a, sep = \"  \""),
+            ("func f(a /* the text */) => a", "a /* the text */"),
+            ("func f() => 1", ""),
+            ("func f(\n    a, // the text\n    b = 2 // how often\n) => a * b", "…"),
+            ("func f(a = x => {\n    let y = 1\n    return y\n}) => a", "…"),
+        ] {
+            assert_eq!(diag(src).hint, named(args), "{src}");
+        }
+        for (src, hint) in [
+            ("let d = {'${name}' => 'Ada'}", "a key and its value are written with :, as in {'${name}': …}"),
+            ("let d = {'${name}' = 'Ada'}", "a key and its value are written with :, as in {'${name}': …}"),
+            ("let d = {'${name}', 'b'}", "write each key with its value, as in {'${name}': 1}; V2 has no sets: use a list, as in ['${name}']"),
+            ("let d = {r\"C:\\new\" = 1}", "a key and its value are written with :, as in {r\"C:\\new\": …}"),
+            ("raise ValueError('use ${name}')", "V2 throws an error with throw error(\"ValueError\", 'use ${name}')"),
+            ("throw new Error('use ${name}')", "V2 has no new: throw error(\"Error\", 'use ${name}'), or throw 'use ${name}' for a plain Error"),
+            ("let e = new Error('use ${name}')", "V2 has no new: make an error with error(\"Error\", 'use ${name}')"),
+        ] {
+            assert_eq!(diag(src).hint.as_deref(), Some(hint), "{src}");
+        }
+    }
+
+    #[test]
     fn a_word_that_v2_lacks_gets_what_v2_has() {
         // 2.4: Rust's mut, `++i`, the loops of Go, C and Lua, and an `else` after a loop.
         let loops = "V2's loops have no else: set a variable in the loop, and test it after";
@@ -3100,19 +3147,64 @@ if x and x {
             ("raise err.cause", "V2 throws an error with throw err.cause"),
             ("raise \"bad\"", "V2 throws an error with throw \"bad\""),
             ("raise error(\"ValueError\", \"bad port\")", "V2 throws an error with throw error(\"ValueError\", \"bad port\")"),
-            ("raise error(\"ValueError\",\n    \"bad port\")", "V2 throws an error with throw error(…)"),
+            ("raise error(\"ValueError\",\n    \"bad port\")", "V2 throws an error with throw …"),
             ("let Bad = error(\"Bad\", \"x\")\nraise Bad", "V2 throws an error with throw Bad"),
             ("raise ValueError", "V2 throws an error with throw error(\"ValueError\", \"text\")"),
             ("raise ValueError()", "V2 throws an error with throw error(\"ValueError\", \"text\")"),
             ("raise ValueError(reason)", "V2 throws an error with throw error(\"ValueError\", …)"),
             ("raise ValueError(\"no \" + name)", "V2 throws an error with throw error(\"ValueError\", …)"),
-            ("raise ValueError(\"no ${name}\")", "V2 throws an error with throw error(\"ValueError\", …)"),
+            ("raise ValueError(\"no ${name}\")", "V2 throws an error with throw error(\"ValueError\", \"no ${name}\")"),
             ("raise errors.NotFound(\"gone\")", "V2 throws an error with throw error(\"NotFound\", \"gone\")"),
+            ("raise ArgumentError.new(\"bad\")", "V2 throws an error with throw error(\"ArgumentError\", \"bad\")"),
             ("throw new error(\"ValueError\", \"x\")", "V2 has no new: throw error(\"ValueError\", \"x\")"),
             ("throw new TypeError(\"x\")", "V2 has no new: throw error(\"TypeError\", \"x\"), or throw \"x\" for a plain Error"),
             ("throw new Error(\"x\", { cause: e })", "V2 has no new: throw error(\"Error\", \"x\"), or throw \"x\" for a plain Error"),
             ("throw new Error(reason)", "V2 has no new: throw error(\"Error\", …), or throw … for a plain Error"),
             ("let e = new Error(\"x\")", "V2 has no new: make an error with error(\"Error\", \"x\")"),
+        ] {
+            assert_eq!(diag(src).hint.as_deref(), Some(hint), "{src}");
+        }
+    }
+
+    #[test]
+    fn raise_keeps_all_of_its_statement() {
+        // 2.4: the value to its end, and Ruby's condition.
+        let throws = "V2 throws an error with throw ";
+        for (src, value) in [
+            ("raise \"no \" + name", "\"no \" + name"),
+            ("let errs = [\"a\"]\nraise errs[0]", "errs[0]"),
+            ("raise x.y(1)[0]", "x.y(1)[0]"),
+            ("raise e ?? f", "e ?? f"),
+            ("raise n > 1 ? \"a\" : \"b\" // why", "n > 1 ? \"a\" : \"b\""),
+            ("raise e from err", "e"),
+            ("func f() { raise str(x) + \" is bad\" }", "str(x) + \" is bad\""),
+            // More than it can keep.
+            ("raise \"bad \" +\n    \"port\"", "…"),
+            ("raise \"bad\" unless x", "…"),
+            ("raise \"bad\", 3", "…"),
+            // The file's own names.
+            ("try {\n} catch E {\n    raise E\n}", "E"),
+            ("try {\n} catch (E) {\n    raise E.cause\n}", "E.cause"),
+            ("func fail(Err) { raise Err }", "Err"),
+            ("func fail(a, Err = null) { raise Err }", "Err"),
+            ("func fail(...Errs) { raise Errs }", "Errs"),
+            ("let fail = Err => { raise Err }", "Err"),
+            ("let fail = (a, Err) => { raise Err }", "Err"),
+            ("for Err in errs { raise Err }", "Err"),
+            ("for i, Err in errs { raise Err }", "Err"),
+            // Named elsewhere, but not declared; imported, where V2 can't throw what the class makes.
+            ("print(NotFound, [NotFound], f({a: NotFound}))\nraise NotFound(\"x\")", "error(\"NotFound\", \"x\")"),
+            ("import { NotFound } from py.errs\nraise NotFound(\"x\")", "error(\"NotFound\", \"x\")"),
+        ] {
+            assert_eq!(diag(src).hint, Some(format!("{throws}{value}")), "{src}");
+        }
+        for (src, hint) in [
+            ("raise \"bad\" if x < 0", "V2 writes the condition first: if x < 0 { throw \"bad\" }"),
+            ("func f(x) { raise ValueError(\"bad\") if x < 0 }", "V2 writes the condition first: if x < 0 { throw error(\"ValueError\", \"bad\") }"),
+            ("raise A(\"a\") if x else B(\"b\")", "V2 writes the condition first: if … { throw error(\"A\", \"a\") }"),
+            ("raise new ValueError(\"bad\")", "V2 has no new: throw error(\"ValueError\", \"bad\"), or throw \"bad\" for a plain Error"),
+            ("raise new thing(\"bad\")", "V2 has no new: throw thing(\"bad\")"),
+            ("throw new thing(\"bad\").with(1)", "V2 has no new: throw thing(\"bad\").with(1)"),
         ] {
             assert_eq!(diag(src).hint.as_deref(), Some(hint), "{src}");
         }
