@@ -359,6 +359,15 @@ fn continues_line(t: &Tok) -> bool {
     }
 }
 
+/// `print("He said "hi"")`, `["a, "bb", "c"]`: for the word `toks[i]` right after a string's end (3.2).
+pub fn quote_hint(text: &str, toks: &[Token], i: usize) -> Option<String> {
+    let (string, word) = (toks.get(i.checked_sub(1)?)?, toks.get(i)?);
+    let part = |s: Span| text.get(s.lo as usize..s.hi as usize);
+    let quote = part(string.span)?.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let joined = string.span.hi == word.span.lo && matches!(word.tok, Tok::Ident(_) | Tok::Kw(_) | Tok::Int(_));
+    joined.then_some(format!("the {quote} before {} ends a string: write \\{quote} for a quote inside the text, or add the one that is missing", part(word.span)?))
+}
+
 /// Tokens that can end a value; no other value starts right after one.
 fn ends_value(t: &Tok) -> bool {
     matches!(
@@ -734,6 +743,7 @@ impl<'a> Lexer<'a> {
 
     fn operator(&mut self, m: Mark) -> Result<(), Diag> {
         let r = self.rest();
+        let after_value = self.toks.last().is_some_and(|t| ends_value(&t.tok));
         for bad in ["<<", ">>", "&", "|", "^", "~"] {
             if r.starts_with(bad) && !r.starts_with("&&") && !r.starts_with("||") {
                 // `${x:^10}`: an alignment (or a fill character) in a format.
@@ -745,7 +755,9 @@ impl<'a> Lexer<'a> {
                     "^" => d.hint("V2 writes a power as 2 ** 3"),
                     // Python's `a | b` and `a |= b` of two dicts.
                     "|" if r.starts_with("|=") => d.hint("to add one dict's keys to another, set them: for k, v in b { a[k] = v }"),
-                    "|" => d.hint(format!("to merge two dicts, {MERGE_HINT}")),
+                    "|" if after_value => d.hint(format!("to merge two dicts, {MERGE_HINT}")),
+                    // Rust's and Ruby's `|x| x * 2`.
+                    "|" if self.function_bars() => d.hint("V2 writes an anonymous function as x => x * 2"),
                     _ => d,
                 });
             }
@@ -792,6 +804,13 @@ impl<'a> Lexer<'a> {
         Err(Diag { hint, ..d })
     }
 
+    /// At a `|`: names up to another `|` on its line, and a value after that one.
+    fn function_bars(&self) -> bool {
+        let line = self.rest()[1..].split('\n').next().unwrap_or("");
+        let names = |s: &str| s.chars().all(|c| is_ident_continue(c) || ", &*".contains(c));
+        line.split_once('|').is_some_and(|(params, body)| names(params) && body.trim_start().starts_with(|c| is_ident_continue(c) || "\"'([{!".contains(c)))
+    }
+
     /// Inside the `{ }` of a V2-level `import { … }` (or `@import { … }`, refused by the parser).
     fn in_import_list(&self) -> bool {
         let Some(&(Open::Dict, open)) = self.stack.last() else { return false };
@@ -805,7 +824,9 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         self.eat_word();
         let w = &self.src[start..self.pos];
-        if matches!(self.peek(), Some('"' | '\'')) {
+        // (Not in `["a, "bb", "c"]`: a string can't start right where another ends.)
+        let after_string = self.toks.last().is_some_and(|t| t.span.hi as usize == start && matches!(t.tok, Tok::Str(_) | Tok::FStr(_) | Tok::Bytes(_)));
+        if matches!(self.peek(), Some('"' | '\'')) && !after_string {
             let kind = match w {
                 "r" => Some(StrKind::Raw),
                 "b" => Some(StrKind::Bytes),
@@ -982,6 +1003,12 @@ impl<'a> Lexer<'a> {
     /// A `"…"` or `"""…"""` string fills in `${…}`; `'…'`, raw and bytes strings never do (3.5).
     fn string(&mut self, kind: StrKind, m: Mark) -> Result<(), Diag> {
         let quote = self.peek().unwrap_or('"');
+        // Python's: here an empty string and the start of another, which is an error anyway.
+        if let Some(after) = self.rest().strip_prefix("'''") {
+            let one_line = after.split('\n').next().is_some_and(|line| line.contains("'''"));
+            let hint = if one_line { "text on one line goes in '…' or \"…\"".to_string() } else { format!("text over several lines goes in {TRIPLE_STRING}") };
+            return Err(Diag::new("V2 has no ''' strings", self.span_here(3)).hint(hint));
+        }
         let triple = quote == '"' && self.rest().starts_with("\"\"\"");
         let parts = if triple { self.triple_body(kind, m)? } else { self.one_line_body(kind, quote)? };
         let tok = match &parts[..] {
@@ -1029,7 +1056,11 @@ impl<'a> Lexer<'a> {
         if rest.trim_end().ends_with(&format!("\\{quote}")) {
             return format!("\\{quote} is a quote inside the string, so it goes on: write \\\\ for a backslash, and end a path with /, as in \"notes/\"");
         }
-        format!("end the string with {quote} on this line; for text over several lines, write \\n for a line break, or use a \"\"\" string: \"\"\" at the end of the line, the text on the lines after it, and \"\"\" alone on the last line")
+        let mut on_line = (0..self.toks.len()).filter(|&i| self.toks[i].span.line == self.line);
+        if let Some(hint) = on_line.find_map(|i| quote_hint(self.src, &self.toks, i)) {
+            return hint;
+        }
+        format!("end the string with {quote} on this line; for text over several lines, write \\n for a line break, or use {TRIPLE_STRING}")
     }
 
     /// `"…"` / `'…'`: no line breaks inside.
@@ -1311,6 +1342,8 @@ impl<'a> Lexer<'a> {
         after_value || (own_line && self.stack.len() == 1 && !matches!(last.tok, Tok::Op(Op::Plus)))
     }
 }
+
+const TRIPLE_STRING: &str = "a \"\"\" string: \"\"\" at the end of the line, the text on the lines after it, and \"\"\" alone on the last line";
 
 const DECORATOR_HINT: &str = "V2 has no decorators: @tag starts an embedded block of another language";
 
@@ -2456,6 +2489,13 @@ let n = names
         // 3.2, round 17: Python's `a | b` of two dicts, and JavaScript's `$x` in an import list.
         assert_eq!(diag("let c = a | b").hint.as_deref(), Some("to merge two dicts, copy and set keys: let c = a.copy(), then for k, v in b { c[k] = v }"));
         assert_eq!(diag("a |= b").hint.as_deref(), Some("to add one dict's keys to another, set them: for k, v in b { a[k] = v }"));
+        // Rust's and Ruby's `|x| x * 2`; a `|` that is neither gets no hint.
+        for src in ["let f = |x| x * 2", "xs.map(|x| x * 2)", "xs.sort(|a, b| b - a)", "let f = |x| { return x }", "xs.each { |x| print(x) }"] {
+            assert_eq!(diag(src).hint.as_deref(), Some("V2 writes an anonymous function as x => x * 2"), "{src}");
+        }
+        for src in ["let n = |x|", "if |x| > 1 {\n}", "f(| 1)"] {
+            assert_eq!(diag(src).hint, None, "{src}");
+        }
         let quote = "write a name that isn't a V2 name in quotes, with a V2 name after as: import";
         for (src, hint) in [
             ("import { $x as dx } from d", format!("{quote} {{ \"$x\" as dx }} from …")),
@@ -2487,6 +2527,24 @@ let n = names
         assert!(hint("print('it's me')").starts_with("an apostrophe inside '…' ends the string"));
         assert_eq!(hint("let p = \"C:\\temp\\\""), "\\\" is a quote inside the string, so it goes on: write \\\\ for a backslash, and end a path with /, as in \"notes/\"");
         assert!(hint("print(\"hello)").starts_with("end the string with \" on this line; for text over several lines"));
+        // A quote that is missing, or one inside the text without its \: letters after a string are no prefix.
+        for (src, word) in [("let xs = [\"a, \"b\", \"dog\"]", "b"), ("let xs = [\"a, \"bb\", \"dog\"]", "bb"), ("print(\"He said \"hi\")", "hi"), ("print(\"5\"6\")", "6")] {
+            assert_eq!(diag(src).message, "unterminated string", "{src}");
+            assert_eq!(hint(src), format!("the \" before {word} ends a string: write \\\" for a quote inside the text, or add the one that is missing"), "{src}");
+        }
+        assert_eq!(err("print(\"a\", bb\"c\")"), "unknown string prefix `bb`");
+    }
+
+    #[test]
+    fn three_single_quotes_are_no_string() {
+        // 3.2: Python's `'''…'''`.
+        let lines = "text over several lines goes in a \"\"\" string: \"\"\" at the end of the line, the text on the lines after it, and \"\"\" alone on the last line";
+        let line = "text on one line goes in '…' or \"…\"";
+        for (src, col, hint) in [("let s = '''\nhello\n'''", 9, lines), ("let s = r'''hello\nthere'''", 10, lines), ("let s = '''hello'''", 9, line)] {
+            assert_eq!(told(src), ("V2 has no ''' strings".into(), (1, col), Some(hint.into())), "{src}");
+        }
+        assert_eq!(kinds("f('', 'a')"), "f ( \"\" , \"a\" ) EOF");
+        assert!(lex_str("@py { '''text''' }").is_ok());
     }
 
     #[test]

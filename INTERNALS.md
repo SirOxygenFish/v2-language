@@ -107,7 +107,7 @@ A bracket that closes nothing (`` unmatched `}` ``) ends the lexing, but the err
 ### 3.4 Numbers
 DOCS 3.2. Above 2^63: `integer literal does not fit in 64 bits`; 2^63 only under unary minus. Floats: `lexer::parse_float` (5.10); ±inf is an error. The parser makes a minus right before a number part of it (`-1` is a literal, `-2 ** 2` isn't one).
 ### 3.5 Strings and bytes
-DOCS 3.5. Triple-quoted escapes decode after dedent. In a `"…"` or `"""…"""` string (not `'…'`, `r`, `b`), `${` lexes recursively on a fresh stack; a string with one is an `FStr` token, else a `Str`. The only format is `:.Nf` (N ≤ 99). One without its `}` is `` `${` is never closed `` at the `${`, not a mistake in what the lexer read past the string's end (`unclosed`). An `f` prefix: `strings fill in ${...} by themselves now: drop the f`.
+DOCS 3.5. Triple-quoted escapes decode after dedent. In a `"…"` or `"""…"""` string (not `'…'`, `r`, `b`), `${` lexes recursively on a fresh stack; a string with one is an `FStr` token, else a `Str`. The only format is `:.Nf` (N ≤ 99). One without its `}` is `` `${` is never closed `` at the `${`, not a mistake in what the lexer read past the string's end (`unclosed`). `'''`: `V2 has no ''' strings`. An `f` prefix: `strings fill in ${...} by themselves now: drop the f`.
 ### 3.6 The `@` sigil
 `@TAG` after `from`, `import` or `@import` is a selector (`AtTag`); elsewhere a `BlockHead`. A `{` after `import` is a dict brace, as after `@import`. Tags aren't checked here: unknown ones raise `UnknownLangError` when reached.
 ### 3.7 Block heads and raw bodies

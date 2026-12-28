@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use super::ast::*;
 use super::directives;
-use super::lexer::{decimal_comma_hint, format_hint, lex, DIVISION_HINT, KWARGS_HINT, LABEL_HINT, MERGE_HINT, ONLY_FIXED};
+use super::lexer::{decimal_comma_hint, format_hint, lex, quote_hint, DIVISION_HINT, KWARGS_HINT, LABEL_HINT, MERGE_HINT, ONLY_FIXED};
 use super::span::{SourceMap, Span};
 use super::token::{BraceKind, Delim, FPartTok, Kw, Op, Tok, Token};
 use super::Diag;
@@ -312,7 +312,13 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         _ if matches!(tok(0), Some(Tok::LBrace(_))) && anonymous_function_before(toks, i) => {
             "V2 writes an anonymous function as (x) => { ... }".into()
         }
-        _ => return None,
+        // `"He said "hi" to me"`: the quote that ends the quotation follows (`"Hello "name` lacks a sign).
+        _ => {
+            let text = &sm.file(at.file).text;
+            let line = text[at.lo as usize..].split('\n').next().unwrap_or("");
+            let quoted = line.split_once(['"', '\'']).is_some_and(|(said, _)| said.ends_with(|c: char| c.is_alphanumeric() || ".,!?)…%".contains(c)));
+            return quote_hint(text, toks, i).filter(|_| quoted);
+        }
     };
     Some(hint)
 }
@@ -2659,6 +2665,13 @@ if x and x {
         assert_eq!(hint("func by_len(s) => len(s)"), "a named function has a { } body: func by_len(s) { return … }, or write let by_len = (s) => …");
         assert_eq!(hint("func f(a, b = 2, ...c) => a"), "a named function has a { } body: func f(a, b = 2, ...c) { return … }, or write let f = (a, b = 2, ...c) => …");
         assert_eq!(hint("print \"hi\""), "print is a function in V2: print(\"hello\")");
+        // A quote inside the text; without one that ends the quotation, it is a missing sign or comma.
+        for (src, word) in [("print(\"He said \"hi\" to me\")", "hi"), ("let j = \"{\"a\": 1}\"", "a"), ("print(\"the \"bur\", he said\")", "bur")] {
+            assert_eq!(hint(src), format!("the \" before {word} ends a string: write \\\" for a quote inside the text, or add the one that is missing"), "{src}");
+        }
+        for src in ["print(\"Hello \"name)", "print(\"Hello \"name, \"!\")", "print(\"a b\"split(\" \"))", "print(\"a\" b)"] {
+            assert_eq!(diag(src).hint, None, "{src}");
+        }
         // Python's import forms (11.8: `import numpy as np` reads as the label numpy, then `as`).
         let numpy = "a Python module is imported with import py.numpy as np; another .v2 file with import \"./util.v2\" as util";
         assert_eq!(diag("import numpy as np").message, "only a package selector (py.name, js.name) can be imported as a whole module");

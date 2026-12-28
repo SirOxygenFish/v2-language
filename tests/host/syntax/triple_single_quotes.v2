@@ -1,0 +1,8 @@
+// exit: 1
+// stderr: triple_single_quotes.v2:6:12: SyntaxError: V2 has no ''' strings
+// stderr: hint: text over several lines goes in a """ string: """ at the end of the line, the text on the lines after it, and """ alone on the last line
+// Python's ''' (INTERNALS 3.5).
+let name = "Ada"
+let poem = '''
+Roses are red,
+''' + name
