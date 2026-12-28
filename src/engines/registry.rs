@@ -22,6 +22,37 @@ pub(crate) fn shell_engine(tag: &str) -> Option<String> {
     Some(format!("lang {tag} {{ run: \"{command}\", ext: \"{ext}\" }}"))
 }
 
+/// Why the program of a custom language can't be run though `file` is there, and what to do about it (7.4); `None` when it isn't
+/// there. A program `by_variable` (`V2_LANG_<TAG>`) is one word: none can go before it.
+fn unusable(file: &std::path::Path, by_variable: bool) -> Option<(String, String)> {
+    use std::io::{Error, ErrorKind, Read};
+    let refused = |e: Error| Some((format!("can't be run: {}", crate::syntax::span::os_message(&e)), String::new()));
+    let meta = match std::fs::metadata(file) {
+        Ok(m) => m,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return None,
+        Err(e) => return refused(e),
+    };
+    if !meta.is_file() {
+        return Some((format!("is {}, not a program", if meta.is_dir() { "a folder" } else { "a pipe or a device" }), String::new()));
+    }
+    // Marked, but not for this user, or on a disk mounted noexec.
+    if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0 {
+        return refused(Error::from_raw_os_error(libc::EACCES));
+    }
+    let mut start = Vec::new();
+    if let Err(e) = std::fs::File::open(file).and_then(|f| f.take(4).read_to_end(&mut start)) {
+        return refused(e);
+    }
+    let word = crate::syntax::span::shown_path(&crate::cli::shell_word(&file.display().to_string()));
+    // Once marked, a compiled program or a script with a `#!` line starts by itself; any other would be read by sh, whatever
+    // language it is in.
+    Some(if start.starts_with(b"#!") || start == b"\x7fELF" {
+        ("isn't marked as a program".into(), format!("; mark it once with chmod +x {word}"))
+    } else {
+        ("isn't marked as a program and has no #! line".into(), if by_variable { String::new() } else { format!("; run it through its program: PROGRAM {word} …") })
+    })
+}
+
 /// The engines of this run. Resolution is lazy and memoized per id, failures included (7.1).
 pub struct Registry {
     specs: Vec<Rc<EngineSpec>>,
@@ -123,6 +154,15 @@ impl Registry {
             (None, false) => ConfigSource::Env(c.origin.clone()),
         };
         let Some(path) = found else {
+            let set_by = c.program_from.as_ref().map(|v| format!("set by {v}, ")).unwrap_or_default();
+            let declared = format!("({set_by}language declared {} {})", if in_toml { "in" } else { "at" }, c.origin);
+            // `/proj/./tool.sh` without the `.`, as `first_program` gives it.
+            let file: std::path::PathBuf = std::path::Path::new(program).components().collect();
+            if let Some((why, fix)) = path_like.then(|| unusable(&file, c.program_from.is_some())).flatten() {
+                let shown = file.display().to_string();
+                let message = format!("'{0}' {why} {declared}{fix}", crate::syntax::span::shown_path(&shown));
+                return Err(NotFound { status: Status::Broken, message, command: Some(shown), from: Some(super::resolve::source_label(&source)), skipped: Vec::new() });
+            }
             // 7.4: `'perl' not found on PATH (engine declared in /proj/v2.toml)`, or `at
             // main.v2:3`; with the hints of a configured command (18.1, 18.5).
             let mut hint = match crate::config::unexpanded(program) {
@@ -134,9 +174,7 @@ impl Registry {
                     hint = format!("; {h}");
                 }
             }
-            let set_by = c.program_from.as_ref().map(|v| format!("set by {v}, ")).unwrap_or_default();
-            let declared = format!("{} {}", if in_toml { "in" } else { "at" }, c.origin);
-            let message = format!("'{}' not found{} ({set_by}language declared {declared}){hint}", crate::syntax::span::shown_path(program), if path_like { "" } else { " on PATH" });
+            let message = format!("'{}' not found{} {declared}{hint}", crate::syntax::span::shown_path(program), if path_like { "" } else { " on PATH" });
             // Doctor's missing row: `-` in the other columns, the message in its note (19.2).
             return Err(NotFound { status: Status::Missing, message, command: None, from: None, skipped: Vec::new() });
         };
@@ -335,6 +373,49 @@ adapter = ["tools\new"]
             let nf = reg.resolve_custom(reg.canonical(tag).unwrap()).unwrap_err();
             assert!(nf.message.ends_with(&format!("write the path with / or in single quotes, as in {key} = [\"a/new\", …]")), "{}", nf.message);
         }
+    }
+
+    #[test]
+    fn a_custom_languages_program_that_is_there_says_why_it_cant_run() {
+        // 7.4: a script of one's own without its x bit isn't "not found"; what a `#!` line or a compiled program needs is
+        // chmod +x, and any other file the program that runs it, as sh would read it once it is marked.
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::testing::temp("unmarked");
+        std::fs::create_dir_all(d.join("folder")).unwrap();
+        let toml: String = ["tool.sh", "a tool.py", "elf", "plain.py", "folder", "marked", "gone.sh"]
+            .iter()
+            .zip('a'..)
+            .map(|(name, tag)| format!("[lang.x{tag}]\nrun = [\"./{name}\", \"{{file}}\"]\n"))
+            .collect();
+        std::fs::write(d.join("v2.toml"), toml).unwrap();
+        for (name, start, mode) in [
+            ("tool.sh", &b"#!/bin/sh\n"[..], 0o644),
+            ("a tool.py", b"#!/usr/bin/env python3\n", 0o600),
+            ("elf", b"\x7fELF\x02\x01", 0o644),
+            ("plain.py", b"import sys\n", 0o644),
+            ("marked", b"#!/bin/sh\n", 0o755),
+        ] {
+            std::fs::write(d.join(name), start).unwrap();
+            std::fs::set_permissions(d.join(name), PermissionsExt::from_mode(mode)).unwrap();
+        }
+        let reg = Registry::new(Rc::new(crate::config::load(&d).unwrap()), Box::new(Counting(Rc::default())), Lookup::default(), ProbeCache::off());
+        let resolve = |tag: &str| reg.resolve_custom(reg.canonical(tag).unwrap());
+        let (at, declared) = (d.display(), format!("(language declared in {}/v2.toml)", d.display()));
+        for (tag, name, why, fix) in [
+            ("xa", "tool.sh", "isn't marked as a program", format!("; mark it once with chmod +x {at}/tool.sh")),
+            ("xb", "a tool.py", "isn't marked as a program", format!("; mark it once with chmod +x \"{at}/a tool.py\"")),
+            ("xc", "elf", "isn't marked as a program", format!("; mark it once with chmod +x {at}/elf")),
+            ("xd", "plain.py", "isn't marked as a program and has no #! line", format!("; run it through its program: PROGRAM {at}/plain.py …")),
+            ("xe", "folder", "is a folder, not a program", String::new()),
+        ] {
+            let nf = resolve(tag).unwrap_err();
+            assert_eq!(nf.message, format!("'{at}/{name}' {why} {declared}{fix}"));
+            // Doctor's row: broken, with the program and where it was set.
+            assert_eq!((nf.status, nf.command, nf.from.as_deref()), (Status::Broken, Some(format!("{at}/{name}")), Some("v2.toml")));
+        }
+        assert!(resolve("xf").is_ok());
+        let gone = resolve("xg").unwrap_err();
+        assert_eq!((gone.message, gone.status, gone.command), (format!("'{at}/./gone.sh' not found {declared}"), Status::Missing, None));
     }
 
     #[test]

@@ -7551,6 +7551,28 @@ fn custom_engine_programs_their_overrides_and_messages() {
     assert_eq!(rows["perl"], ["missing", "-", "-", "-"], "{stdout}");
 }
 
+#[test]
+fn a_custom_languages_own_script_that_isnt_marked_says_chmod() {
+    // 7.4, 19.2: `run: "./tool.sh {file}"` with a tool.sh that lacks its x bit is there, not "not found"; the line of the hint
+    // makes it run. Set by a variable, a script without a `#!` line gets no hint: no program can go before it there.
+    let toml = "[lang.up]\nrun = \"tools/tool.sh {file}\"\n";
+    let src = "lang my { run: \"./tools/tool.sh {file}\" }\nprint(has_lang(\"my\"))\n\
+               lang other { run: \"sh {file}\" }\ntry { @other { x } } catch e { print(e.message) }\n@my { hello }\n";
+    let home = home_with(&[("v2.toml", toml), ("t.v2", src), ("tools/tool.sh", "#!/bin/sh\ncat \"$1\"\n"), ("tools/plain.py", "import sys\n")]);
+    let run = |args: &[&str]| finish(v2_command(&home.0).args(args).current_dir(&home.0).env("V2_LANG_OTHER", "tools/plain.py"));
+    let tools = format!("{}/tools", real_path(&home.0));
+    let (code, stdout, stderr) = run(&["t.v2"]);
+    assert_eq!((code, stdout), (Some(3), format!("false\n'{tools}/plain.py' isn't marked as a program and has no #! line (set by V2_LANG_OTHER, language declared at t.v2:3)\n")), "{stderr}");
+    let message = format!("t.v2:5:1: LangNotFoundError: '{tools}/tool.sh' isn't marked as a program (language declared at t.v2:1); mark it once with chmod +x {tools}/tool.sh\n");
+    assert!(stderr.starts_with(&message), "{stderr}");
+    let stdout = ok(run(&["doctor"])).0;
+    assert_eq!(doctor_rows(&stdout)["up"], ["broken", &format!("{tools}/tool.sh"), "-", "v2.toml"], "{stdout}");
+    executable(home.0.join("tools/tool.sh"));
+    assert_eq!(doctor_rows(&ok(run(&["doctor"])).0)["up"][0], "ok");
+    let (_, stdout, stderr) = run(&["t.v2"]);
+    assert!(stdout.starts_with("true\n") && stdout.ends_with("hello\n"), "{stdout}{stderr}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // extern (INTERNALS 16.1, 16.2; ROADMAP 2.2)
 

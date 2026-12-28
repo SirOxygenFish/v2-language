@@ -107,7 +107,8 @@ impl Prober for RealProber {
 #[derive(Clone, Debug, PartialEq)]
 enum Judged {
     Usable(Version),
-    TooOld(Version, String),
+    /// With why, and the line that the program printed its version on.
+    TooOld(Version, String, String),
     Skipped(String),
 }
 
@@ -115,20 +116,16 @@ impl Judged {
     fn reason(&self) -> Option<&str> {
         match self {
             Judged::Usable(_) => None,
-            Judged::TooOld(_, r) | Judged::Skipped(r) => Some(r),
+            Judged::TooOld(_, r, _) | Judged::Skipped(r) => Some(r),
         }
     }
 }
 
 /// What to write instead of a folder where the program goes (7.8): a virtual environment's
-/// `[python] venv`, else the program in the folder, when there is one.
-fn folder_hint(who: &str, id: &str, dir: &Path) -> String {
-    let names: &[&str] = match id {
-        "py" => &["python3", "python", "bin/python3", "bin/python"],
-        _ => &["node", "bin/node"],
-    };
-    let inside = names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
-    if id == "py" && dir.join("pyvenv.cfg").is_file() {
+/// `[python] venv`, else the language's program in the folder or its `bin`, when there is one.
+fn folder_hint(who: &str, spec: &EngineSpec, dir: &Path) -> String {
+    let inside = [dir.to_path_buf(), dir.join("bin")].iter().flat_map(|d| spec.candidates.iter().map(|n| d.join(&**n))).find(|p| p.is_file());
+    if &*spec.id == "py" && dir.join("pyvenv.cfg").is_file() {
         let its = inside.map(|p| format!(", or point {who} at its python, {}", p.display())).unwrap_or_default();
         let venv = crate::config::toml_string(&dir.display().to_string());
         return format!("; {who} names a virtual environment: write [python] venv = {venv} in v2.toml{its}");
@@ -171,7 +168,7 @@ fn judge(spec: &EngineSpec, outcome: &ProbeOutcome, limit: Option<Duration>) -> 
                 }
             }
             match spec.too_old_in(version, output) {
-                Some(why) => Judged::TooOld(version, why),
+                Some(why) => Judged::TooOld(version, why, output.lines().map(str::trim).find(|l| pattern.find(l).is_some()).unwrap_or_default().to_string()),
                 None => Judged::Usable(version),
             }
         }
@@ -831,20 +828,24 @@ impl Resolver<'_> {
                     Some(gone) => format!("language '{}' {what} (set by {}) is not usable: {gone}", spec.id, set_by(from)),
                     None => format!("language '{}' {what} (set by {}) is not usable: {reason}{hint}", spec.id, set_by(from)),
                 };
-                if let (Judged::TooOld(v, _), Some(min)) = (&other, spec.min_version) {
+                if let (Judged::TooOld(v, _, said), Some(min)) = (&other, spec.min_version) {
                     // Worded as for one found on PATH (7.8), with what to do.
                     let found = if *v >= min {
                         format!("is not supported: found {v}, which has no type stripping; V2 needs {}", spec.needs(min))
-                    } else {
+                    } else if spec.names_itself(&path, said) {
                         format!("is too old: found {v}, V2 needs {}", spec.needs(min))
+                    } else {
+                        // `V2_LANG_C=python3`: any program's version is read (7.7), so this may be another program's.
+                        format!("is too old, or isn't {}: found {v}, V2 needs {} (it printed: {})", spec.language, spec.needs(min), clip_middle(said, 80))
                     };
                     // The program, not the language: a newer Node.js.
                     let program = if &*spec.id == "js" { "Node.js" } else { &*spec.language };
-                    let next = format!("point it at a newer {program}, or install one: {}", install_hint(&spec.id));
-                    message = format!("language '{}' {what} (set by {}) {found}; {next}", spec.id, set_by(from));
+                    // (The run languages have no install line, 7.8.)
+                    let install = if spec.kind == super::spec::EngineKind::Run { String::new() } else { format!(", or install one: {}", install_hint(&spec.id)) };
+                    message = format!("language '{}' {what} (set by {}) {found}; point it at a newer {program}{install}", spec.id, set_by(from));
                 }
                 let mut nf = NotFound::broken(message, join_words(&argv), origin.label());
-                if let Judged::TooOld(v, _) = other {
+                if let Judged::TooOld(v, ..) = other {
                     nf.status = Status::Old(v);
                 }
                 Err(nf)
@@ -883,7 +884,7 @@ impl Resolver<'_> {
                         ConfigSource::Env(var) => var.clone(),
                         ConfigSource::Project(_) => format!("[lang.{}] program", spec.id),
                     };
-                    folder_hint(&who, &spec.id, Path::new(name))
+                    folder_hint(&who, spec, Path::new(name))
                 }
                 ConfigSource::Env(var) if split.is_some() => {
                     let k = split.unwrap_or(1);
@@ -1093,7 +1094,7 @@ impl Resolver<'_> {
                         tilde_skips(spec, &path, Some(dir.as_path()), crate::config::home_dir().as_deref(), &seen, &mut skipped);
                         return Ok(ResolvedEngine { spec: spec.clone(), origin: Origin::Path, argv, version: Some(v), skipped });
                     }
-                    Judged::TooOld(v, reason) => {
+                    Judged::TooOld(v, reason, _) => {
                         newest_old = newest_old.max(Some(v));
                         skipped.push((hit, reason));
                     }
@@ -2103,6 +2104,54 @@ mod tests {
         let next = format!("; point it at a newer Python, or install one: {}", install_hint("py"));
         assert!(nf.message.contains(&format!("(set by V2_LANG_PY) is too old: found 3.9.6, V2 needs 3.10+{next}")), "{}", nf.message);
         assert_eq!(nf.status, Status::Old(Version(3, 9, 6)), "{}", nf.message);
+    }
+
+    #[test]
+    fn a_folder_given_for_a_language_names_that_languages_program() {
+        // 7.8: `V2_LANG_RUST=/usr/bin` is pointed at its rustc, not at the node beside it, and `V2_LANG_JAVA=/opt/jdk` at the
+        // java in its bin; without one of the language's own programs, no other is named.
+        let d = temp("ownprogram");
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        for name in ["node", "rustc", "lua5.3", "bin/node", "bin/java"] {
+            std::fs::write(d.join(name), "").unwrap();
+        }
+        for (id, own) in [("rust", Some("rustc")), ("js", Some("node")), ("java", Some("bin/java")), ("c", None), ("go", None), ("lua", None), ("ruby", None)] {
+            let var = format!("V2_LANG_{}", id.to_uppercase());
+            let cfg = with_command(id, &[&d.to_string_lossy()], ConfigSource::Env(var.clone()));
+            let m = resolve_with(&cfg, &lookup(&[]), &fake(|_| says("")), &mut ProbeCache::off(), id).unwrap_err().message;
+            let at = own.map_or("the program, not at its folder".to_string(), |name| format!("the program in it, {}", d.join(name).display()));
+            assert!(m.ends_with(&format!("; {var} names a folder: point it at {at}")), "{m}");
+        }
+    }
+
+    #[test]
+    fn a_configured_program_that_may_be_another_languages_shows_what_it_printed() {
+        // 7.7, 7.8: V2 reads the version of a C compiler, Lua, Zig, Go, Java and C# from any program: `V2_LANG_C=python3` isn't
+        // an old C. One whose file or output names the language is worded as one found on PATH.
+        let d = temp("another");
+        let install = |id: &str| format!(", or install one: {}", install_hint(id));
+        for (id, file, printed, found) in [
+            ("c", "python3", "Python 3.14.10\n", format!("is too old, or isn't C: found 3.14.10, V2 needs 7.0+ (it printed: Python 3.14.10); point it at a newer C{}", install("c"))),
+            ("cpp", "make", "GNU Make 4.4.1\nBuilt for x86_64-pc-linux-gnu\n", format!("is too old, or isn't C++: found 4.4.1, V2 needs 7.0+ (it printed: GNU Make 4.4.1); point it at a newer C++{}", install("cpp"))),
+            // The line with the version: `python3 -v` lists what it imports first.
+            ("lua", "python3", "import _imp # builtin\n# /usr/lib/python3.9/x.py\n", format!("is too old, or isn't Lua: found 3.9.0, V2 needs 5.4+ (it printed: # /usr/lib/python3.9/x.py); point it at a newer Lua{}", install("lua"))),
+            ("go", "zig", "0.17.1\n", format!("is too old, or isn't Go: found 0.17.1, V2 needs 1.21+ (it printed: 0.17.1); point it at a newer Go{}", install("go"))),
+            // V2 has no install line for a run language.
+            ("java", "python3", "Python 3.14.10\n", "is too old, or isn't Java: found 3.14.10, V2 needs 11.0+ (it printed: Python 3.14.10); point it at a newer Java".to_string()),
+            ("java", "java", "openjdk 10.0.2 2018-07-17\n", "is too old: found 10.0.2, V2 needs 11.0+; point it at a newer Java".to_string()),
+            ("c", "gcc-6", "gcc-6 (Debian 6.3.0-18) 6.3.0 20170516\n", format!("is too old: found 6.3.0, V2 needs 7.0+; point it at a newer C{}", install("c"))),
+            ("c", "my-cc", "cc (GCC) 4.8.5 20150623\n", format!("is too old: found 4.8.5, V2 needs 7.0+; point it at a newer C{}", install("c"))),
+            ("lua", "lua5.3", "Lua 5.3.6  Copyright (C) 1994-2020 Lua.org, PUC-Rio\n", format!("is too old: found 5.3.6, V2 needs 5.4+; point it at a newer Lua{}", install("lua"))),
+            ("zig", "zig", "0.13.0\n", format!("is too old: found 0.13.0, V2 needs 0.14+; point it at a newer Zig{}", install("zig"))),
+            ("js", "node18", "v18.19.1\n", format!("is too old: found 18.19.1, V2 needs 22.13+, not 23.0 or 23.1; point it at a newer Node.js{}", install("js"))),
+        ] {
+            let program = exe(&d, file);
+            let var = format!("V2_LANG_{}", id.to_uppercase());
+            let cfg = with_command(id, &[&program.to_string_lossy()], ConfigSource::Env(var.clone()));
+            let nf = resolve_with(&cfg, &lookup(&[]), &fake(move |_| says(printed)), &mut ProbeCache::off(), id).unwrap_err();
+            assert_eq!(nf.message, format!("language '{id}' program '{}' (set by {var}) {found}", program.display()));
+            assert!(matches!(nf.status, Status::Old(_)), "{id} {file}");
+        }
     }
 
     #[test]

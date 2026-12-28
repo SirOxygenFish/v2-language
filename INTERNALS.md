@@ -301,7 +301,7 @@ An `EngineSpec` (`kind` `Bridged | Compiled | Run`; `session_of` `js` for ts) re
 
 ### 7.4 Custom engines in the registry
 
-A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl' not found on PATH (language declared in /p/v2.toml)`.
+A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl' not found on PATH (language declared in /p/v2.toml)`. A path that is there but can't be run says why (`registry::unusable`; doctor: `broken`): `'/p/tool.sh' isn't marked as a program (…); mark it once with chmod +x /p/tool.sh` for a `#!` script or an ELF file, `… and has no #! line (…); run it through its program: PROGRAM /p/tool.py …` for any other, `is a folder, not a program`, `can't be run: <OS message>`.
 
 ### 7.5 Finding an executable
 
@@ -309,7 +309,7 @@ A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl
 
 ### 7.6 Per-engine rules
 
-- A configured command or venv (18.3) never falls back: `LangNotFoundError: language 'py' program '…' not found (set by /p/v2.toml)` or `… is not usable: <reason>`.
+- A configured command or venv (18.3) never falls back: `LangNotFoundError: language 'py' program '…' not found (set by /p/v2.toml)` or `… is not usable: <reason>`. Too old is worded as in 7.8; where neither the file's name nor its output names the language (`EngineSpec::names_itself`; the probes of c, cpp, zig, go, lua, java and cs read any program's version), `… is too old, or isn't C: found 3.14.10, V2 needs 7.0+ (it printed: Python 3.14.10)`.
 - Else the candidates, folder by folder, stop at the first usable hit; others go to `skipped` with a reason (`too old: 3.9.6 < 3.10`, `version probe timed out (10 s)`).
 - py uses a venv's `bin/python` or `bin/python3` only with `pyvenv.cfg`; broken venvs have their own messages (`venv_maker`, `foreign_venv`, `activated_venv_problem`).
 - ts resolves as js. rust's `host` must be V2's triple; builds use the `<sysroot>/bin/rustc` rustup picks. go builds with `GOTOOLCHAIN=local`.

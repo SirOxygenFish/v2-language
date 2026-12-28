@@ -436,6 +436,15 @@ impl EngineSpec {
     fn is_node(&self) -> bool {
         matches!(self.probe, Some((_, VersionPattern::Node)))
     }
+
+    /// Whether the program at `path`, too old by the line `said` of its version probe, is surely one of this language's: only
+    /// they print such a line (`Python 3.9.6`), or its file's name or that line holds one of their names as a word
+    /// (`gcc-6 (Debian 6.3.0-18) 6.3.0`). The other patterns read any program's version, and `zig version` prints a number alone (7.7).
+    pub fn names_itself(&self, path: &std::path::Path, said: &str) -> bool {
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut words = [&*file, said].into_iter().flat_map(|t| t.split(|c: char| !c.is_alphanumeric() && c != '+'));
+        matches!(self.probe, Some((_, VersionPattern::Python | VersionPattern::Node | VersionPattern::Rustc))) || words.any(|w| self.candidates.iter().any(|n| w.eq_ignore_ascii_case(n)))
+    }
 }
 
 /// Whether a Node version has `module.stripTypeScriptTypes`: 22.13+ on the 22 line, or 23.2+
