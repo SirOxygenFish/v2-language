@@ -5,8 +5,13 @@ func why(argv) {
 }
 // A command line where the name goes: sh gets it as it is written, and … stands for the other items.
 for argv in [["printf '[%s]' *.tmp", "old file.txt"], ["cat *.log", "|", "wc", "-l"], ["echo 'a   b' | cat"], ['echo ${HOME}'], 'echo ${HOME} | wc -c'] { why(argv) }
+// An address has signs of the shell too, and so has a version: each is one argument.
+for argv in [["echo http://localhost:8000/list?page=1&size=2"], "echo http://localhost:8000/list?page=1&size=2", "echo http://localhost:8000/ | cat"] { why(argv) }
+for argv in ["echo requests[socks]>=2.0,<3", "echo 1 > one", "echo 1 >one"] { why(argv) }
 // A command of the shell: a line that goes on after cd is shown whole, and a folder with a space in its name is quoted.
 for argv in [["cd", "my folder"], ["cd", "Files (old)"], ["cd", "web", "npm", "test"], ["cd 'my folder'", "ls"], ["cd web && npm", "test"], "cd 'my folder' && ls", "cd web || exit 1", "cd 'my folder'", "cd my folder", ["CD"]] { why(argv) }
+// (~ and $HOME stay what they are for a shell, and so does a > after the name.)
+for argv in [["cd", "~/My Documents"], ["cd", "$HOME/My Documents"], "cd web 2>/dev/null || exit 1"] { why(argv) }
 for argv in [["export", "A=1", "B=2"], ["export", "A=1", "&&", "env"], ["export A='b   c'", "env"], "export A='b   c'", ["export", 'A=${HOME}']] { why(argv) }
 // A file that isn't marked as a program: chmod +x where it starts by itself then, else the program that reads it.
 func file(name, text) {

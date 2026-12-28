@@ -716,7 +716,12 @@ fn shell_command_hint(name: &str, rest: &str, more: &str) -> Option<String> {
         // (The folder's name ends at a bar: `cd web || exit 1`.)
         let folder = match rest.split('|').next().unwrap_or_default().trim() {
             "" => "folder".to_string(),
-            dir if dir.contains(char::is_whitespace) && !dir.contains(['$', '`', '\'', '"', '\\']) => format!("'{dir}'"),
+            dir if dir.contains(char::is_whitespace) && !dir.contains(['`', '\'', '"', '\\', '<', '>']) => {
+                // A shell reads ~ only outside quotes, and $NAME not in '…'.
+                let (home, dir) = dir.split_at(if dir.starts_with("~/") { 2 } else { 0 });
+                let quote = if dir.contains('$') { '"' } else { '\'' };
+                format!("{home}{quote}{dir}{quote}")
+            }
             dir => dir.to_string(),
         };
         ("to run a program in another folder, ", format!("cd {folder} && program"))
@@ -727,9 +732,17 @@ fn shell_command_hint(name: &str, rest: &str, more: &str) -> Option<String> {
 }
 
 /// Whether only a shell reads the command line `line` as it is meant: a pipe, a quote, a `*`, a
-/// variable, `NAME=value` before the program (5.10).
+/// variable, `NAME=value` before the program (5.10). An address has some of these signs of its own
+/// (`http://host/list?page=1&size=2`), and so has a version (`requests>=2.0`).
 fn shell_line(line: &str) -> bool {
-    line.contains(|c| "|&;<>()$`\\\"'*?[]{}~".contains(c)) || line.split_whitespace().next().is_some_and(|w| w.contains('='))
+    line.split_whitespace().enumerate().any(|(i, word)| {
+        let signs = match word {
+            w if w.contains("://") => "|<>$`\\\"'",
+            w if w.contains(">=") => "|&;$`\\\"'",
+            _ => "|&;<>()$`\\\"'*?[]{}~",
+        };
+        word.contains(|c| signs.contains(c)) || i == 0 && word.contains('=')
+    })
 }
 
 /// A program's name that holds its arguments too (`ls -l`): what to write instead (5.10).

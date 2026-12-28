@@ -117,9 +117,11 @@ static int shell_command_hint(const Str *name, const char *rest, size_t n, const
         const char *bar = n ? memchr(rest, '|', n) : NULL; /* `cd web || exit 1` */
         if (bar) n = bar - rest;
         v2_trim(&rest, &n);
-        const char *q = has_space(rest, n) && !has_any(rest, n, "$`'\"\\") ? "'" : "";
-        v2_buf_fmt(&line, "cd %s", q);
-        v2_buf_add(&line, n ? rest : "folder", n ? n : 6);
+        /* A shell reads ~ only outside quotes, and $NAME not in '…'. */
+        const char *q = !has_space(rest, n) || has_any(rest, n, "`'\"\\<>") ? "" : has_any(rest, n, "$") ? "\"" : "'";
+        size_t home = *q && !memcmp(rest, "~/", 2) ? 2 : 0;
+        v2_buf_fmt(&line, "cd %s%s", home ? "~/" : "", q);
+        v2_buf_add(&line, n ? rest + home : "folder", n ? n - home : 6);
         v2_buf_fmt(&line, "%s && program", q);
     } else {
         v2_buf_str(&line, lower);
@@ -145,10 +147,18 @@ static const char *after(const Str *line, const Str *first, size_t *n) {
     return p + first->len;
 }
 
-/* Whether only a shell reads the command line `line`, whose first word is `first`, as it is meant: a pipe, a quote, a
- * `*`, a variable, `NAME=value` before the program. */
-static int shell_line(const Str *line, const Str *first) {
-    return has_any(line->p, line->len, "|&;<>()$`\\\"'*?[]{}~") || memchr(first->p, '=', first->len);
+/* Whether only a shell reads a command line of these words as it is meant: a pipe, a quote, a `*`, a variable,
+ * `NAME=value` before the program. An address has some of these signs of its own (`http://host/list?page=1&size=2`), and
+ * so has a version (`requests>=2.0`). */
+static int shell_line(const List *words) {
+    for (size_t i = 0; i < words->len; i++) {
+        const Str *w = (Str *)words->items[i].o;
+        const char *signs = memmem(w->p, w->len, "://", 3) ? "|<>$`\\\"'"
+                          : memmem(w->p, w->len, ">=", 2)  ? "|&;$`\\\"'"
+                                                           : "|&;<>()$`\\\"'*?[]{}~";
+        if (has_any(w->p, w->len, signs) || (!i && memchr(w->p, '=', w->len))) return 1;
+    }
+    return 0;
 }
 
 /* A program's name that holds its arguments too (`ls -l`): what to write instead. */
@@ -167,7 +177,7 @@ static int words_hint(const List *argv, const char *path, const char *cwd, Buf *
         if (shell_command_hint(first, rest, n, &more, h)) found = 1;
         else if (memchr(first->p, '=', first->len) || first_program(first->p, first->len, path, cwd, &at)) {
             found = 1;
-            if (shell_line(name, first)) {
+            if (shell_line(w)) {
                 Buf line = {0};
                 v2_buf_add(&line, name->p, name->len);
                 v2_buf_add(&line, more.p, more.len);
@@ -566,7 +576,7 @@ int v2b_exec(V *a, int site, V *out) {
             if (h.p) v2_err->hint = v2_buf_take(&h);
         } else {
             v2_buf_str(&msg, "exec() argument 'argv' must be a list, got str \xE2\x80\x94 as in exec([");
-            if (!whole && shell_line(s, (Str *)w->items[0].o)) {
+            if (!whole && shell_line(w)) {
                 v2_buf_str(&msg, "\"sh\", \"-c\", ");
                 v2_quoted(&msg, s->p, s->len);
             } else quoted_items(w->items, w->len, &msg);

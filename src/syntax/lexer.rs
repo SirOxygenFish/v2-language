@@ -616,10 +616,12 @@ impl<'a> Lexer<'a> {
     /// Right after a `:` at the top level of an interpolation, with only what a format holds
     /// between them (a fill character first, when an alignment follows it: `${x:*^10}`).
     fn in_format(&self, pos: usize) -> bool {
+        if !matches!(self.stack.last(), Some((Open::Interp, _))) {
+            return false;
+        }
         let Some(open) = self.src[..pos].rfind("${") else { return false };
         let text = &self.src[open..pos];
-        let top = matches!(self.stack.last(), Some((Open::Interp, _)));
-        top && !text.contains('?')
+        !text.contains('?')
             && text.rfind(':').is_some_and(|c| {
                 let spec = &text[c + 1..];
                 let mut after = self.src[open + c + 1..].chars();
@@ -785,7 +787,11 @@ impl<'a> Lexer<'a> {
                 let d = Diag::new("V2 has no bitwise operators", self.span_here(bad.chars().count()));
                 // Python's `a | b` of two dicts, or a type.
                 if after_value && bad == "|" && !r.starts_with("|=") {
-                    self.bar.get_or_insert(d.hint(format!("to merge two dicts, {MERGE_HINT}")));
+                    // Java's `catch (A | B e)`.
+                    let before = |back: usize| self.toks.iter().nth_back(back).map(|t| &t.tok);
+                    let caught = matches!((before(2), before(1)), (_, Some(Tok::Kw(Kw::Catch))) | (Some(Tok::Kw(Kw::Catch)), Some(Tok::Op(Op::LParen))));
+                    let hint = if caught { super::parser::catch_hint(None) } else { format!("to merge two dicts, {MERGE_HINT}") };
+                    self.bar.get_or_insert(d.hint(hint));
                     self.bump();
                     return Ok(());
                 }
@@ -2399,6 +2405,10 @@ let n = names
             // The opening one is missing.
             ("show() => twice(-1))", "1:8 expected end of line, found `=>`; this `)` closes nothing 1:20"),
             ("func f() {\n    if x {\n        g()\n    }} else {\n        h()\n    }\n}", "4:8 expected end of line, found keyword `else`; this `}` closes nothing 7:1"),
+            // After a function's parameters it is all that is wrong, unless a line before has a mistake too.
+            ("let add = (a, b)) => a + b", "1:17 unmatched `)`"),
+            ("let one = ()) => 1", "1:13 unmatched `)`"),
+            ("let t = 1, 2\nlet add = (a, b)) => a + b", "1:10 expected end of line, found `,`; this `)` closes nothing 2:17; hint: V2 declares one name per let: let a = 1, then let b = 2 (or one list, let ab = [1, 2])"),
         ] {
             assert_eq!(shown(src), want, "{src}");
         }
@@ -2426,6 +2436,7 @@ let n = names
             // A later one: the `}` stands further in, or an `@export` comes after it.
             ("@js {\n    if (x)\n        f()\n    }\n    f()\n    var a = 1\n}", "6:9 expected end of line, found name `a`; the @js block ended here 4:5; this `}` closes nothing 7:1"),
             ("@js m {\nfunction f(n)\n    return n\n}\nf(1)\nvar a = 1\n@export { f }\n}", "6:5 expected end of line, found name `a`; the @js block ended here 4:1; this `}` closes nothing 8:1"),
+            ("@js {\n    function f(n) {\n        return n\n    }\n}\n    function g(n) { return n }\n}", "6:14 expected end of line, found name `g`; the @js block ended here 5:1; this `}` closes nothing 7:1"),
             ("@js m {\n    if (x)\n        f()\n    }\n    @export { f }\n}", "5:5 @export is only valid inside an embedded block; the @js block ended here 4:5; this `}` closes nothing 6:1"),
             // Nothing is in it, or a remark that Python doesn't take for one.
             ("@py { // }\n    import sys\n}", "2:12 only a package selector (py.name, js.name) can be imported as a whole module; the @py block ended here 1:10; this `}` closes nothing 3:1"),
@@ -2437,6 +2448,9 @@ let n = names
         for (src, want) in [
             ("@js m {\n    let a = 1\n}\nlet x = 3\nif x > 2 and x < 5 {\n}\n}", "5:10 expected {, found name `and`; this `}` closes nothing 7:1; hint: V2 writes and, or and not as &&, || and !"),
             ("@js { f() }\nif x > 2 and x < 5 {\n}\n}", "2:10 expected {, found name `and`; this `}` closes nothing 4:1; hint: V2 writes and, or and not as &&, || and !"),
+            // Also in the first statement after it, where the block's code stands further in.
+            ("let n = @py {\n    1\n}\n\nif n > 5:\n    print(n)\n}", "5:9 expected {, found `:`; this `}` closes nothing 7:1; hint: V2 puts a block in { }, not after a colon: if x > 1 { ... }"),
+            ("extern \"m\" as m {\n    double cos(double x);\n}\nprint\"done\")", "4:6 expected end of line, found string; this `)` closes nothing 4:12; hint: print is a function in V2: print(\"hello\")"),
         ] {
             assert_eq!(shown(src), want, "{src}");
         }
@@ -2524,9 +2538,13 @@ let n = names
             assert!(d.hint.as_ref().is_some_and(|h| h.starts_with("V2 has no type annotations")), "{src}: {:?}", d.hint);
             assert_eq!(told(src), (d.message, (d.span.line, d.span.col), d.hint), "{src}");
         }
-        for src in ["let c = a | b", "f(1, opts: a | b)", "let d = {k: a | b}", "let c = x ? a : a | b", "print(a |\n    b)"] {
+        for src in ["let c = a | b", "f(1, opts: a | b)", "let d = {k: a | b}", "let c = x ? a : a | b", "print(a |\n    b)", "try { } catch { a | b }"] {
             assert_eq!(told(src).2, Some(format!("to merge two dicts, {MERGE_HINT}")), "{src}");
         }
+        // However many there are, the file is read once.
+        let start = std::time::Instant::now();
+        assert_eq!(told(&"let x: str | null = 1\n".repeat(40_000)).1, (1, 6));
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
         // The first error in the file. (No misspelled keyword: `misspelled` lexes a copy of the file with
         // the right one, which has the `|` too, and would do so again for each such word.)
         for (src, want) in [

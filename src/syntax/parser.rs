@@ -30,8 +30,8 @@ pub fn parse_program(sm: &SourceMap, toks: Vec<Token>) -> Result<Vec<Stmt>, Diag
 /// The error in a file whose tokens the lexer ended at `stop`, mostly a bracket that closes nothing, if
 /// the ones before it settle one (3.3): it is where the parser stopped, or at the token before, or
 /// others follow. `try { … }` at the end isn't one, as its `catch` could come, nor one whose `catch`
-/// comes after a `}` too many; and for `import a, b }` the bracket says it better. (Without a `stop` it
-/// is any error. `misspelled` isn't asked: it calls the lexer, which calls this.)
+/// comes after a `}` too many; and for `import a, b }` and `(a, b)) => a` the bracket says it better.
+/// (Without a `stop` it is any error. `misspelled` isn't asked: it calls the lexer, which calls this.)
 pub fn error_before_end(sm: &SourceMap, toks: Vec<Token>, stop: Option<&Diag>) -> Option<Diag> {
     let mut p = Parser { sm, toks, pos: 0, depth: 0, links: 0, peak: 0 };
     let mut d = p.program().err()?;
@@ -50,7 +50,7 @@ pub fn error_before_end(sm: &SourceMap, toks: Vec<Token>, stop: Option<&Diag>) -
     let lost = |k: usize| matches!(p.toks[k].tok, Tok::Kw(Kw::Catch | Kw::Finally)) && !matches!(closed_by(&p.toks, k), Some(Kw::Try | Kw::Catch));
     let rest = sm.file(stop.span.file).text[stop.span.hi as usize..].trim_start();
     let has_catch = d.message.starts_with("try needs a catch") && ((p.pos..p.toks.len()).any(lost) || rest.starts_with("catch") || rest.starts_with("finally"));
-    if !settled || names || has_catch {
+    if !settled || names || has_catch || rest.starts_with("=>") && d.span.line == stop.span.line {
         return None;
     }
     let text = |s: Span| &sm.file(s.file).text[s.lo as usize..s.hi as usize];
@@ -75,7 +75,8 @@ pub fn error_before_end(sm: &SourceMap, toks: Vec<Token>, stop: Option<&Diag>) -
 /// The block or extern before the error at `at`, and its `}`, if that `}` ended it early, at a `{`
 /// missing in its code or a `}` too many: V2 then reads the rest of that code as its own (3.3). It did
 /// if an `@export` or `@import` comes after it, if the `}` stands further in or out than the first line,
-/// or if the error, with a hint for V2 code (`hinted`), is in the first statement after it.
+/// or if the error, with a hint for V2 code (`hinted`), is in the first statement after it, which stands
+/// as far in as the block's code.
 fn ended_early(toks: &[Token], at: Span, hinted: bool, sm: &SourceMap) -> Option<(String, Span)> {
     let i = toks.partition_point(|t| t.span.lo < at.lo);
     let head = toks[..i].iter().rposition(|t| matches!(t.tok, Tok::BlockHead { .. } | Tok::Kw(Kw::Extern)))?;
@@ -95,8 +96,10 @@ fn ended_early(toks: &[Token], at: Span, hinted: bool, sm: &SourceMap) -> Option
     // (One with code on a line of its own is whole: `@py { print(1) }`, not `@py {}` or `@py { // }`.)
     let empty = raw.text.trim().is_empty() || raw.text.trim_start().starts_with("//");
     let whole = !raw.text.contains('\n') && !empty && raw.close.line != at.line;
+    let code = raw.text.lines().skip(1).find(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len());
+    let then = toks[body + 1..].iter().find(|t| !matches!(t.tok, Tok::Newline | Tok::Semi)).map(|t| indent(t.span));
     let mut rest = toks[body + 1..].iter().take_while(|t| !matches!(t.tok, Tok::BlockBody(_) | Tok::ExternBody(_)));
-    let early = rest.any(|t| matches!(t.tok, Tok::DirExport | Tok::DirImport)) || !whole && (indent(raw.close) != indent(toks[head].span) || next && hinted);
+    let early = rest.any(|t| matches!(t.tok, Tok::DirExport | Tok::DirImport)) || !whole && (indent(raw.close) != indent(toks[head].span) || next && hinted && code <= then);
     let what = match &toks[head].tok {
         Tok::BlockHead { tag, .. } => format!("@{tag} block"),
         _ => "extern".into(),
@@ -137,7 +140,7 @@ const ERROR_TYPES: [&str; 21] = [
 
 /// For a `catch` that names the error's type; `None` for several of them, or a condition (2.4). (An error of
 /// another language has its type there in `foreign_type`.)
-fn catch_hint(kind: Option<&str>) -> String {
+pub(super) fn catch_hint(kind: Option<&str>) -> String {
     match kind {
         // Other languages' types of every error.
         Some("Error" | "Exception" | "Throwable" | "BaseException" | "unknown" | "any") => "V2 catches every error: catch e { … }".into(),
@@ -1241,17 +1244,20 @@ impl<'a> Parser<'a> {
                             self.bump();
                         }
                         let n = self.expect_name("a name for the error")?;
+                        // No second type follows: `ValueError | KeyError`.
+                        let head = self.toks[self.pos..].iter().take_while(|t| t.span.line == n.span.line && !matches!(t.tok, Tok::LBrace(_)));
+                        let types = head.filter(|t| matches!(&t.tok, Tok::Ident(w) if w.starts_with(char::is_uppercase))).count();
                         // Python's `except ValueError:`: that name would hold any error.
                         if ERROR_TYPES.contains(&&*n.text) {
                             let d = Diag::new(format!("expected a name for the error, found the error type `{}`", n.text), n.span);
-                            return Err(d.hint(catch_hint((!self.at_op(Op::Comma)).then_some(&*n.text))));
+                            return Err(d.hint(catch_hint((types == 0).then_some(&*n.text))));
                         }
                         // TypeScript's `catch (e: Error)`, Java's `catch (Exception e)`, Python's
                         // `Exception as e` and `(A, B)`; `e if …`.
                         if matches!(self.peek(), Tok::Op(Op::Colon | Op::Comma) | Tok::Ident(_) | Tok::Kw(Kw::As | Kw::If)) {
                             let d = Diag::new(format!("expected {}, found {}", if paren { "`)`" } else { "`{`" }, self.peek()), self.span());
                             let kind = match (self.peek(), self.peek_at(1)) {
-                                (Tok::Op(Op::Colon), Tok::Ident(kind)) if self.toks[self.pos + 1].span.line == self.span().line => Some(&**kind),
+                                (Tok::Op(Op::Colon), Tok::Ident(kind)) if self.toks[self.pos + 1].span.line == self.span().line && types < 2 => Some(&**kind),
                                 (Tok::Ident(_) | Tok::Kw(Kw::As), _) => Some(&*n.text),
                                 _ => None,
                             };
@@ -3359,7 +3365,7 @@ if x and x {
         // Types that aren't V2's (an error of Python's is a ForeignError), several, a condition, and Python's colon,
         // with the body's first word on the next line.
         let several = "V2 catches every error: catch e { … }, then test e.type, or e.foreign_type for an error of another language";
-        for src in ["FileNotFoundError as e", "(IOException e)", "e: MyError", "(ValueError, KeyError)", "ValueError, KeyError", "(A, B)", "e if e.lang == null", "e when e.type == \"A\"", "err as e"] {
+        for src in ["FileNotFoundError as e", "(IOException e)", "e: MyError", "(ValueError, KeyError)", "ValueError, KeyError", "(A, B)", "(e: ValueError | KeyError)", "e: ValueError, KeyError", "(IOError | ValueError e)", "(IOException | SQLException e)", "A | B", "e if e.lang == null", "e when e.type == \"A\"", "err as e"] {
             assert_eq!(hint(src), several, "{src}");
         }
         assert_eq!(diag("try {\n} catch e:\n    print(1)\n").hint.as_deref(), Some(several));

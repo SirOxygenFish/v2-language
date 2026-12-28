@@ -3,6 +3,12 @@ exec runs a program, without a shell: write exec(["sh", "-c", "cat *.log …"])
 exec runs a program, without a shell: write exec(["sh", "-c", "echo 'a   b' | cat"])
 exec runs a program, without a shell: write exec(["sh", "-c", "echo \${HOME}"])
 exec() argument 'argv' must be a list, got str — as in exec(["sh", "-c", "echo \${HOME} | wc -c"]): exec runs a program, without a shell
+a program and its arguments are separate items, as in exec(["echo", "http://localhost:8000/list?page=1&size=2"])
+exec() argument 'argv' must be a list, got str — as in exec(["echo", "http://localhost:8000/list?page=1&size=2"]): exec runs a program, without a shell
+exec() argument 'argv' must be a list, got str — as in exec(["sh", "-c", "echo http://localhost:8000/ | cat"]): exec runs a program, without a shell
+exec() argument 'argv' must be a list, got str — as in exec(["echo", "requests[socks]>=2.0,<3"]): exec runs a program, without a shell
+exec() argument 'argv' must be a list, got str — as in exec(["sh", "-c", "echo 1 > one"]): exec runs a program, without a shell
+exec() argument 'argv' must be a list, got str — as in exec(["sh", "-c", "echo 1 >one"]): exec runs a program, without a shell
 'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd 'my folder' && program"])
 'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd 'Files (old)' && program"])
 'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd web && program"])
@@ -13,6 +19,9 @@ exec() argument 'argv' must be a list, got str — as in exec(["sh", "-c", "echo
 'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd 'my folder' && program"])
 'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd 'my folder' && program"])
 'CD' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd folder && program"])
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd ~/'My Documents' && program"])
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd \"$HOME/My Documents\" && program"])
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd web 2>/dev/null && program"])
 'export' is a command of the shell, not a program: write exec(["sh", "-c", "export A=1 B=2"])
 'export' is a command of the shell, not a program: write exec(["sh", "-c", "export A=1 && env"])
 'export' is a command of the shell, not a program: write exec(["sh", "-c", "export A='b   c' …"])
