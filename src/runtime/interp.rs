@@ -2660,7 +2660,7 @@ pub(crate) fn null_source(sm: &SourceMap, e: &Expr) -> Option<String> {
 pub(crate) fn name_habit(name: &str) -> Option<String> {
     match name {
         "True" | "False" => Some(format!("V2 writes {}", name.to_lowercase())),
-        "None" | "undefined" | "nil" | "NULL" => Some("V2 writes null".to_string()),
+        "None" | "undefined" | "nil" | "nul" | "NULL" => Some("V2 writes null".to_string()),
         "console" | "System" => Some("V2 prints with print(...)".to_string()),
         "require" => Some("V2 imports a package with import { name } from js.package".to_string()),
         "open" | "readFile" | "readFileSync" => Some("V2 reads a file with read_file(path) and writes one with write_file(path, text)".to_string()),
@@ -2706,7 +2706,16 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         "datetime" | "date" | "Date" | "now" | "today" => {
             Some("V2's time() gives the seconds since 1970; dates come from Python: import py.datetime as dt, then dt.datetime.now()".to_string())
         }
-        _ => None,
+        // `ture`, `flase`, `retrun (x)`: the letters of a word of V2's in another order.
+        _ => {
+            let letters = |s: &str| {
+                let mut all = s.as_bytes().to_vec();
+                all.sort_unstable();
+                all
+            };
+            let same = |word: &&str| word.len() == name.len() && letters(word) == letters(name);
+            ["true", "false", "null", "return"].into_iter().find(same).map(|word| format!("did you mean '{word}'?"))
+        }
     }
 }
 

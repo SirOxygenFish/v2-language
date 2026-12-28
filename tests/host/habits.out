@@ -1,6 +1,11 @@
 NameError 'True' is not declared — V2 writes true
 NameError 'None' is not declared — V2 writes null
 NameError 'undefined' is not declared — V2 writes null
+NameError 'ture' is not declared — did you mean 'true'?
+NameError 'flase' is not declared — did you mean 'false'?
+NameError 'nul' is not declared — V2 writes null
+NameError 'retrun' is not declared — did you mean 'return'?
+NameError 'trees' is not declared
 NameError 'console' is not declared — V2 prints with print(...)
 TypeError list has no method 'append' — did you mean 'push'?
 TypeError list has no field 'length' — V2 writes len(x)

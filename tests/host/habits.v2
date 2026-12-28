@@ -10,6 +10,12 @@ func try_it(f) {
 try_it(() => { print(True) })
 try_it(() => { print(None) })
 try_it(() => { print(undefined) })
+// A word of V2's with its letters in another order.
+try_it(() => { print(ture) })
+try_it(() => { print(!flase) })
+try_it(() => { print(nul) })
+try_it(() => { retrun (1) })
+try_it(() => { print(trees) })
 try_it(() => { console.log(1) })
 let xs = [1, 2]
 let s = "Ab"

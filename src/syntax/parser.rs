@@ -1276,10 +1276,12 @@ impl<'a> Parser<'a> {
             return Err(Diag::new("expected `(`, found `{`", self.span()).hint(format!("a function has brackets for its parameters, even none: func {}() {{ ... }}", name.text)));
         }
         self.expect_op(Op::LParen)?;
+        let open = self.prev_span();
         let (params, rest) = self.params()?;
         if self.at_op(Op::FatArrow) {
-            let names: Vec<&str> = params.iter().map(|(p, _)| &*p.text).collect();
-            let (f, args) = (&name.text, names.join(", "));
+            // The parameters as written, with their defaults.
+            let args = &self.sm.file(open.file).text[open.hi as usize..self.prev_span().lo as usize];
+            let (f, args) = (&name.text, args.split_whitespace().collect::<Vec<_>>().join(" "));
             return Err(Diag::new("expected {, found `=>`", self.span())
                 .hint(format!("a named function has a {{ }} body: func {f}({args}) {{ return … }}, or write let {f} = ({args}) => …")));
         }
@@ -2612,6 +2614,7 @@ if x and x {
         assert_eq!(hint("try {\n} except (e) {\n}"), "V2 writes except as catch: try { ... } catch e { ... }");
         assert_eq!(hint("try {\n}\nexcept (e) {\n}"), "V2 writes except as catch: try { ... } catch e { ... }");
         assert_eq!(hint("func by_len(s) => len(s)"), "a named function has a { } body: func by_len(s) { return … }, or write let by_len = (s) => …");
+        assert_eq!(hint("func f(a, b = 2, ...c) => a"), "a named function has a { } body: func f(a, b = 2, ...c) { return … }, or write let f = (a, b = 2, ...c) => …");
         assert_eq!(hint("print \"hi\""), "print is a function in V2: print(\"hello\")");
         // Python's import forms (11.8: `import numpy as np` reads as the label numpy, then `as`).
         let numpy = "a Python module is imported with import py.numpy as np; another .v2 file with import \"./util.v2\" as util";
