@@ -1,0 +1,12 @@
+4
+-1
+a callback's result: C would keep a copy that is gone when the callback returns; return a native pointer, as from C's strdup
+a callback's result: C would keep a copy that is gone when the callback returns; return a native pointer, as from C's malloc
+a callback's result: expected a native pointer or null, got int
+7
+a callback's result: C would keep a copy that is gone when the callback returns; return a native pointer, as from C's malloc
+a callback's result: expected a native pointer or null, got str
+a callback's result: C would keep a copy that is gone when the callback returns; return a native pointer, as from C's malloc
+a callback's result: expected a native pointer or null, got int
+a callback's result: expected a native pointer or null, got str
+a callback's result: expected a native pointer or null, got list

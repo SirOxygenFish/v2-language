@@ -533,8 +533,9 @@ c.free(p)
   value and as dicts, and are native pointers behind a pointer; an enum has the size C gives it.
 - Callbacks: a function-pointer parameter (`int (*cmp)(const int*, const int*)`) takes a V2
   function, valid for the rest of the run, one C pointer per function and C signature (read back, it
-  is the V2 function again); its errors are raised when the C call returns. A declaration ending in
-  `...` is variadic: extra ints go as `long long` (`%lld`), floats as `double`, strs as
+  is the V2 function again); its errors are raised when the C call returns. Where C wants a pointer
+  back it returns `null` or a native pointer (of C's `strdup`), not a `str` or a list. A declaration
+  ending in `...` is variadic: extra ints go as `long long` (`%lld`), floats as `double`, strs as
   `const char*`, `bytes` as a pointer to them. `#include <sqlite3.h>` in the body (which then needs
   `as name`) reads a header through the C compiler of `@c` blocks (with its `flags`) and binds every
   function the library has, and the constants: enum names and `#define`s that are a number, a text

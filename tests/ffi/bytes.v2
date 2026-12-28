@@ -119,4 +119,5 @@ extern "c" as keeps {
 let kept = keeps.calloc(1, 16)
 show(() => { kept.data = b"x" })
 show(() => { kept.name = "x" })
+show(() => { kept.name = 5 })
 keeps.free(kept)

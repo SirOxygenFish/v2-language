@@ -149,7 +149,13 @@ fn give(result: &mut u64, ty: &CTy, v: &Value) -> Result<(), String> {
     if *ty == CTy::Void {
         return Ok(());
     }
-    super::mem::write((result as *mut u64).cast::<u8>(), ty, v, None)?;
+    super::mem::write((result as *mut u64).cast::<u8>(), ty, v, None).map_err(|why| {
+        if !why.starts_with(super::mem::NO_COPY) {
+            return why;
+        }
+        let from = if let Value::Str(_) = v { "strdup" } else { "malloc" };
+        format!("C would keep a copy that is gone when the callback returns; return a native pointer, as from C's {from}")
+    })?;
     if let (CTy::Int { .. }, Value::Int(n)) = (ty, v) {
         *result = *n as u64;
     }

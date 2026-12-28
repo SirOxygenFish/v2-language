@@ -30,3 +30,4 @@ ConvertError: argument 1 ('to', struct pair*) of 'memcpy': the dict has no 'x', 
 [{"a": {"quot": 0, "rem": 0}, "b": {"quot": 0, "rem": 0}}]
 ConvertError: struct texts*.data: V2 can't store bytes through a pointer: its copy would outlive the call; store a native pointer
 ConvertError: struct texts*.name: V2 can't store a str through a pointer: its copy would outlive the call; store a native pointer
+ConvertError: struct texts*.name: expected a native pointer or null, got int

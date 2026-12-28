@@ -367,6 +367,9 @@ fn write_struct(p: *mut u8, def: &StructDef, v: &Value, keep: Option<&mut Keep>)
     Ok(())
 }
 
+/// How `pointer_arg` begins to refuse what it copies for a call, outside one.
+pub(crate) const NO_COPY: &str = "V2 can't store";
+
 /// The address a V2 value gives a pointer of type `ty` (to `to`), in memory or as an argument
 /// (16.8): NULL, a native pointer's address, a callback for a function pointer, and with the
 /// call's `keep` a copy of a `str`, a list or a dict.
@@ -384,7 +387,7 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
             let (p, k) = match (v, keep) {
                 (Value::Str(s), Some(k)) => (c_string(s, &mut k.strings)?, k),
                 (Value::Bytes(b), Some(k)) => (c_bytes(b, &mut k.strings), k),
-                _ => return Err(format!("V2 can't store {} through a pointer: its copy would outlive the call; store a native pointer", if let Value::Str(_) = v { "a str" } else { "bytes" })),
+                _ => return Err(format!("{NO_COPY} {} through a pointer: its copy would outlive the call; store a native pointer", if let Value::Str(_) = v { "a str" } else { "bytes" })),
             };
             // (Read back as text, a str behind a `const char*` is the same one.)
             if !k.open.is_empty() && !(konst && ty.is_text_pointer() && matches!(v, Value::Str(_))) {
@@ -393,7 +396,7 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
             Ok(p as usize)
         }
         Value::List(l) if knowable(to) => {
-            let Some(keep) = keep else { return Err("V2 can't store a list through a pointer: its copy would outlive the call".into()) };
+            let Some(keep) = keep else { return Err(format!("{NO_COPY} a list through a pointer: its copy would outlive the call")) };
             let items: Vec<Value> = l.borrow().clone();
             let size = to.size_align().map_or(0, |(s, _)| s);
             keep.copy_in(v, to, items.len(), konst, |p, keep| {
@@ -403,9 +406,11 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
             })
         }
         Value::Dict(_) if matches!(to, CTy::Struct(_)) => {
-            let Some(keep) = keep else { return Err("V2 can't store a dict through a pointer: its copy would outlive the call".into()) };
+            let Some(keep) = keep else { return Err(format!("{NO_COPY} a dict through a pointer: its copy would outlive the call")) };
             keep.copy_in(v, to, 1, konst, |p, keep| write(p, to, v, Some(keep)))
         }
+        // Outside a call it takes none of what it copies for one.
+        _ if keep.is_none() && !matches!(to, CTy::Func(_)) => Err(format!("expected a native pointer or null, got {}", v.type_name())),
         Value::Str(_) | Value::Bytes(_) if not_const(v, to).is_some() => Err(not_const(v, to).expect("just asked")),
         other => {
             let mut what = vec!["a native pointer", "null"];

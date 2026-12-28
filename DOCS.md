@@ -2291,6 +2291,9 @@ print(xs)                         // [1, 3, 5, 9]
   call. One V2 function is the same C function each time it is passed for one C signature, so
   `remove_listener(f)` finds what `add_listener(f)` added, and reading it back gives the V2 function
   again.
+- Where C wants a pointer back, it returns `null` or a native pointer: V2's copy of a `str` or a list
+  would be gone when the callback returns. For a text, declare `char* strdup(const char* s)` and return
+  `c.strdup("text")`.
 - An error in it can't travel through C: C gets `0` (or NULL), the callback isn't called again
   during that call, and the error is raised when the call returns. The same for `exit(n)`.
 - It runs on V2's thread, while V2 is in a call to that library. A call from another thread

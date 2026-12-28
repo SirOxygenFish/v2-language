@@ -722,7 +722,7 @@ C layouts (`StructDef::new`); `call::call_rich` holds a `mem::Keep`. A struct is
 
 ### 16.9 Callbacks (`ffi/callback.rs`)
 
-One leaked closure per function and signature (`MADE`). Its signature can't have a struct as the result, `...` or a C++ string (`callback_problem`). Off-thread: `v2: a C library called a V2 callback from another thread, or while V2 wasn't calling it: …`, then abort. The first error is kept (`PENDING`), C gets 0, and it is raised after the call.
+One leaked closure per function and signature (`MADE`). Its signature can't have a struct as the result, `...` or a C++ string (`callback_problem`). For a pointer it gives `null` or a native pointer (`give`): `a callback's result: C would keep a copy that is gone when the callback returns; return a native pointer, as from C's strdup`. Off-thread: `v2: a C library called a V2 callback from another thread, or while V2 wasn't calling it: …`, then abort. The first error is kept (`PENDING`), C gets 0, and it is raised after the call.
 
 ### 16.10 Variadic functions
 

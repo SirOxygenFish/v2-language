@@ -1,0 +1,38 @@
+// requires: c
+// DOCS 12.3, INTERNALS 16.9: a callback gives C null or a native pointer where its result is one. A text, bytes, a list or a dict,
+// which V2 copies for an argument, it can't give: the copy would be gone when the callback returns.
+@c lib {
+    #include <string.h>
+    struct rec { int n; const char* name; };
+    int text(const char* (*f)(int)) { const char* s = f(1); return s ? (int)strlen(s) : -1; }
+    int items(int* (*f)(int)) { int* p = f(1); return p ? p[0] : -1; }
+    int record(struct rec* (*f)(int)) { struct rec* p = f(1); return p ? p->n : -1; }
+    int any(void* (*f)(int)) { return f(1) ? 1 : -1; }
+    @export { text, items, record, any }
+}
+import { text, items, record, any } from lib
+extern "c" as c {
+    char* strdup(const char* s);
+    int* malloc(size_t n);
+}
+func show(f) {
+    try {
+        print(f())
+    } catch e {
+        print(e.message)
+    }
+}
+show(() => text(n => c.strdup("five")))
+show(() => text(n => null))
+show(() => text(n => "five"))
+show(() => text(n => b"five"))
+show(() => text(n => 5))
+let p = c.malloc(4)
+p[0] = 7
+show(() => items(n => p))
+show(() => items(n => [7]))
+show(() => items(n => "seven"))
+show(() => record(n => ({n: 7, name: "x"})))
+show(() => record(n => 7))
+show(() => any(n => "x"))
+show(() => any(n => [1]))
