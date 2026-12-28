@@ -5266,12 +5266,17 @@ fn names_that_arent_utf8_say_what_to_do() {
         (code, err)
     };
     let latin = |b: &'static [u8]| std::ffi::OsStr::from_bytes(b);
-    for args in [&[latin(b"J\xfcrgen.v2")][..], &[latin(b"check"), latin(b"J\xfcrgen.v2")]] {
+    let file = latin(b"J\xfcrgen.v2");
+    for args in [&[file][..], &[latin(b"check"), file], &[latin(b"build"), file], &[latin(b"build"), latin(b"--pack"), file], &[latin(b"build"), file, latin(b"--pack")]] {
         assert_eq!(
             run(args, &[]),
-            (Some(2), "v2: the file name 'J\u{FFFD}rgen.v2' is not valid UTF-8, which V2 needs: the name is in another encoding; rename it\n".to_string())
+            (Some(2), "v2: the file name 'J\u{FFFD}rgen.v2' is not valid UTF-8, which V2 needs: the name is in another encoding; rename it\n".to_string()),
+            "{args:?}"
         );
     }
+    // An argument of the trial run (after --) is no FILE: the missing file is the one named.
+    let (code, stderr) = run(&[latin(b"build"), latin(b"--pack"), latin(b"none.v2"), latin(b"--"), file], &[]);
+    assert!(code == Some(2) && stderr.starts_with("v2: cannot find 'none.v2' in "), "{stderr}");
     std::fs::write(home.0.join("rf.v2"), "print(read_file(args().get(0) ?? env(\"DATA\")))\n").unwrap();
     let hint = |what: &str| format!("  hint: the path holds U+FFFD where {what} wasn't UTF-8: rename the file to a UTF-8 name, or use a UTF-8 locale\n");
     let (code, stderr) = run(&[latin(b"rf.v2"), latin(b"gr\xfc\xdfe.txt")], &[]);

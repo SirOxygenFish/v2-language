@@ -105,7 +105,12 @@ fn main() {
     let carried = build::carried::find();
     let raw: Vec<std::ffi::OsString> = if carried.is_some() { Vec::new() } else { std::env::args_os().skip(1).collect() };
     // A file V2 couldn't name in its messages and paths: said so, not "no such file" (19.1).
-    let file = raw.get(usize::from(raw.first().is_some_and(|w| w == "check")));
+    let file = match raw.first() {
+        Some(w) if w == "check" => raw.get(1),
+        // Not a flag, nor one of the trial run's arguments, which may be any (after --).
+        Some(w) if w == "build" => raw[1..].iter().take_while(|w| *w != "--").find(|w| !w.as_encoded_bytes().starts_with(b"-")),
+        first => first,
+    };
     if let Some(file) = file.filter(|f| f.to_str().is_none()) {
         stderrln!("v2: the file name '{}' is not valid UTF-8, which V2 needs: the name is in another encoding; rename it", syntax::span::shown_path(&file.to_string_lossy()));
         exit(EXIT_USAGE);

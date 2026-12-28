@@ -19,7 +19,7 @@ const DATA_LIMIT: u64 = 1 << 20;
 /// The message for an entry FILE that is missing, a folder, not a regular file, or a large file
 /// that isn't a script, ending with what to do next; `None` when FILE is fine (the loader reports
 /// anything else). `rest` is the arguments after FILE, for `v2 run hello.v2`; `command` is how the
-/// suggestions start (`v2`, or `v2 check`). Each line has control characters escaped, so a file
+/// suggestions start (`v2`, `v2 check` or `v2 build`). Each line has control characters escaped, so a file
 /// name that holds one can't split it or act on the terminal (2.1).
 pub fn entry_error(file: &str, rest: &[&str], command: &str) -> Option<String> {
     let lines = entry_lines(file, rest, command)?;
@@ -142,7 +142,8 @@ fn missing_message(file: &str, path: &Path, rest: &[&str], command: &str) -> Vec
 fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: &str) -> String {
     let next = rest.first().copied();
     let word = file.to_ascii_lowercase();
-    let plain = !file.contains('/') && path.extension().is_none();
+    // Only the first word may be meant as a command: `v2 check guild` names a file.
+    let plain = command == "v2" && !file.contains('/') && path.extension().is_none();
     if plain {
         match word.as_str() {
             "run" | "exec" | "start" => {
@@ -187,12 +188,16 @@ fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: 
         return format!("did you mean '{written}.v2'?");
     }
     // `v2 doctr`, `v2 chek x.v2`: a command, misspelled; `v2 CHECK x.v2`, in another case.
-    let commands = ["check", "doctor", "cache"];
+    let commands = ["check", "build", "doctor", "cache"];
     let cased = commands.into_iter().find(|c| *c == word);
     if let Some(command) = cased.or_else(|| did_you_mean(&word, commands)).filter(|_| plain) {
         let rest = match (command, next) {
             ("check", Some(script)) => format!(" {}", shell_word(script)),
-            ("check", None) => " FILE".to_string(),
+            // Every word as typed (--pack, the trial run's arguments), where `v2 build` takes them.
+            ("build", Some(_)) if super::parse(&["build"].iter().chain(rest).map(|w| w.to_string()).collect::<Vec<_>>()).is_ok() => {
+                rest.iter().map(|w| format!(" {}", shell_word(w))).collect()
+            }
+            ("check" | "build", _) => " FILE".to_string(),
             ("cache", _) => " clean".to_string(),
             _ => String::new(),
         };
@@ -380,6 +385,18 @@ mod tests {
         assert_eq!(hint("CHECK", Some("echo.v2")).unwrap(), "did you mean 'v2 check echo.v2'? (commands are lower case)");
         assert_eq!(hint("Doctor", None).unwrap(), "did you mean 'v2 doctor'? (commands are lower case)");
         assert_eq!(hint("CACHE", Some("clean")).unwrap(), "did you mean 'v2 cache clean'? (commands are lower case)");
+        // `build`, with every word after it when `v2 build` takes them.
+        let build = |words: &[&str]| entry_error(words[0], &words[1..], "v2").map(|m| m.lines().nth(1).unwrap().to_string());
+        assert_eq!(build(&["biuld", "app.v2"]).unwrap(), "did you mean 'v2 build app.v2'?");
+        assert_eq!(build(&["buidl", "--pack", "my app.v2", "--", "x"]).unwrap(), "did you mean 'v2 build --pack \"my app.v2\" -- x'?");
+        assert_eq!(build(&["bulid"]).unwrap(), "did you mean 'v2 build FILE'?");
+        assert_eq!(build(&["biuld", "app.v2", "x"]).unwrap(), "did you mean 'v2 build FILE'?");
+        assert_eq!(build(&["Build", "app.v2"]).unwrap(), "did you mean 'v2 build app.v2'? (commands are lower case)");
+        // After a command, the word is a FILE.
+        for (word, command) in [("guild", "v2 check"), ("doctr", "v2 build"), ("run", "v2 check")] {
+            let m = entry_error(word, &[], command).unwrap();
+            assert!(!m.contains("did you mean 'v2") && !m.contains("command"), "{m}");
+        }
         assert_eq!(hint("run", Some("my file.v2")).unwrap(), "there is no 'run' command: to run my file.v2, type: v2 \"my file.v2\"");
         assert_eq!(hint("help", None).unwrap(), "for help, type: v2 --help");
         assert_eq!(hint("version", None).unwrap(), "for the version, type: v2 --version");
