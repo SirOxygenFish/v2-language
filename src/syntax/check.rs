@@ -4,7 +4,8 @@
 //! A file that parses gets every check, and all violations are reported in source order.
 //! (Checks that the grammar decides locally are parse errors, raised by the parser.)
 
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::ast::*;
@@ -14,7 +15,7 @@ use super::token::Kw;
 use super::Diag;
 
 pub fn check(program: &[Stmt]) -> Vec<Diag> {
-    let mut c = Checker { program, diags: Vec::new(), labels: HashMap::new(), scopes: Vec::new(), tail: None };
+    let mut c = Checker { program, names: OnceCell::new(), diags: Vec::new(), labels: HashMap::new(), scopes: Vec::new(), tail: None };
     c.body(program, Ctx { in_loop: false, in_func: false }, &[], Kind::Plain);
     c.diags.sort_by_key(|d| (d.span.file.0, d.span.lo));
     c.diags
@@ -36,6 +37,8 @@ enum Kind {
 
 struct Checker<'a> {
     program: &'a [Stmt],
+    /// Every name that the program declares, from the first `other_word` on.
+    names: OnceCell<HashSet<Rc<str>>>,
     diags: Vec<Diag>,
     /// Block labels seen so far in the file, with where.
     labels: HashMap<Rc<str>, Span>,
@@ -152,7 +155,7 @@ impl Checker<'_> {
             _ if alone => near_keyword(word, [Kw::Break, Kw::Continue, Kw::Return])?.1,
             _ => near_keyword(word, [Kw::Return])?.1,
         };
-        (!declared(self.program, word)).then_some(hint)
+        (!self.names.get_or_init(|| declared(self.program)).contains(word)).then_some(hint)
     }
 
     fn stmt(&mut self, s: &Stmt, ctx: Ctx) {
@@ -262,22 +265,29 @@ fn before_value(e: &Expr) -> Option<&Rc<str>> {
     }
 }
 
-/// Whether anything in the program declares `name`: a statement, a parameter, a loop or a catch.
-fn declared(program: &[Stmt], name: &str) -> bool {
-    let is = |n: &Name| &*n.text == name;
-    let param = |f: &FuncDecl| f.params.iter().any(|(p, _)| is(p)) || f.rest.as_ref().is_some_and(is);
-    let (mut by_stmt, mut by_func) = (false, false);
-    let mut stmt = |s: &Stmt| {
-        by_stmt |= declarations(s).iter().any(|(n, _)| &**n == name)
-            || match &s.kind {
-                StmtKind::For { first, second, .. } => is(first) || second.as_ref().is_some_and(is),
-                StmtKind::Try { catch: Some((Some(n), _)), .. } => is(n),
-                StmtKind::Func(f) => param(f),
-                _ => false,
-            }
+/// The names that anything in the program declares: a statement, a parameter, a loop or a catch.
+fn declared(program: &[Stmt]) -> HashSet<Rc<str>> {
+    let names = RefCell::new(HashSet::new());
+    let add = |n: &Name| {
+        names.borrow_mut().insert(n.text.clone());
     };
-    walk_stmts(program, &mut stmt, &mut |e| by_func |= matches!(&e.kind, ExprKind::Func(f) if param(f)));
-    by_stmt || by_func
+    let params = |f: &FuncDecl| f.params.iter().map(|(p, _)| p).chain(&f.rest).for_each(add);
+    let mut stmt = |s: &Stmt| {
+        names.borrow_mut().extend(declarations(s).into_iter().map(|(n, _)| n));
+        match &s.kind {
+            StmtKind::For { first, second, .. } => std::iter::once(first).chain(second).for_each(add),
+            StmtKind::Try { catch: Some((Some(n), _)), .. } => add(n),
+            StmtKind::Func(f) => params(f),
+            _ => {}
+        }
+    };
+    let mut expr = |e: &Expr| {
+        if let ExprKind::Func(f) = &e.kind {
+            params(f)
+        }
+    };
+    walk_stmts(program, &mut stmt, &mut expr);
+    names.into_inner()
 }
 
 /// The names a statement declares directly in its body (4.5).
@@ -303,6 +313,16 @@ mod tests {
     fn diags(src: &str) -> Vec<String> {
         let prog = parse_str(src).unwrap();
         check(&prog).into_iter().map(|d| d.message).collect()
+    }
+
+    #[test]
+    fn many_misspelled_words_are_checked_in_one_walk() {
+        // 4.5: with a walk for each word, the time grew with the square of the file.
+        let prog = parse_str(&"while f(i) {\n    brek\n}\n".repeat(20_000)).unwrap();
+        let start = std::time::Instant::now();
+        let found = check(&prog);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+        assert_eq!((found.len(), found[19_999].hint.as_deref()), (20_000, Some("did you mean 'break'?")));
     }
 
     #[test]

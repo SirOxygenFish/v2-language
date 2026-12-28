@@ -122,6 +122,8 @@ const ARROW_TYPES_HINT: &str = "V2 has no type annotations: the parameters are n
 
 const ELSIF_HINT: &str = "V2 writes elif: } elif x > 0 { ... }";
 
+const EXPORT_HINT: &str = "modules export every top-level name not starting with _";
+
 /// V2's own error types (DOCS 3.9 and 10), which are no names for a `catch` (4.1).
 const ERROR_TYPES: [&str; 21] = [
     "Error", "TypeError", "ValueError", "KeyError", "IndexError", "NameError", "ArityError", "IOError", "RecursionError", "ImportError", "AssertionError",
@@ -262,6 +264,8 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         (_, Some("and" | "or"), _) => "V2 writes and, or and not as &&, || and !".into(),
         (_, Some("is"), _) => "V2 compares with == and !=, as in x == null".into(),
         (Some("lambda"), Some(_), _) => "V2 writes an anonymous function as x => x * 2".into(),
+        // JavaScript's `export { mean }`, `export func f() {`.
+        (Some("export"), _, _) if starts(1) => EXPORT_HINT.into(),
         (Some("class"), Some(_), _) => "V2 has no classes: keep the data in a dict and write functions for the rest, or write the class in a @py or @js block".into(),
         // `switch x {`, Python's `match x:`; `switch (x) {` parses as a call, then stops at `{`.
         (Some("switch" | "match"), Some(_), _) => "V2 has no switch or match: write if x == 1 { ... } elif x == 2 { ... } else { ... }".into(),
@@ -391,24 +395,55 @@ fn misspelled(toks: &[Token], at: Span, sm: &SourceMap) -> Option<Diag> {
     };
     let starts = |j: usize| j.checked_sub(1).is_none_or(|j| matches!(toks[j].tok, Tok::Newline | Tok::Semi | Tok::RBrace | Tok::LBrace(BraceKind::Body)));
     let source = sm.file(at.file);
+    // The name `w` at `toks[k]`: inside a statement, called on a line of its own, or in a text's `${…}`.
+    let uses = |k: usize, w: &str| match &toks[k].tok {
+        Tok::Ident(n) if &**n == w => {
+            let called = matches!(toks[k + 1].tok, Tok::Op(Op::LParen));
+            !starts(k) || called && matches!(after_parens(toks, k + 1), Some(Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof))
+        }
+        Tok::FStr(_) => {
+            let text = &source.text[toks[k].span.lo as usize..toks[k].span.hi as usize];
+            let mut code = text.split("${").skip(1).filter_map(|part| part.split('}').next());
+            code.any(|c| c.split(|c: char| c != '_' && !c.is_alphanumeric()).any(|n| n == w))
+        }
+        _ => false,
+    };
     [found, around(toks, i).1].into_iter().find_map(|j| {
         let (Tok::Ident(w), word) = (&toks[j].tok, toks[j].span) else { return None };
-        // (`fun` and `elsif` have hints of their own.)
-        if matches!(&**w, "fun" | "elsif" | "elseif") || toks.iter().enumerate().any(|(k, t)| matches!(&t.tok, Tok::Ident(n) if n == w) && !starts(k)) {
+        // (One letter is a name. The other words have hints of their own.)
+        if w.chars().nth(1).is_none() || matches!(&**w, "export" | "match" | "fun" | "elsif" | "elseif") || (0..toks.len()).any(|k| uses(k, w)) {
             return None;
         }
+        let next = |n: usize| toks.get(j + n).map(|t| &t.tok);
+        // `it "adds" {`, `it("adds") {`: a text alone is no condition.
+        let k = 1 + matches!(next(1), Some(Tok::Op(Op::LParen))) as usize;
+        let text_alone = matches!(next(k), Some(Tok::Str(_) | Tok::FStr(_))) && matches!(next(2 * k), Some(Tok::LBrace(_)));
+        let fits = |kw: &Kw| match kw {
+            // `ret s` and `len xs` declare nothing, but `lte x` has the letters of let.
+            Kw::Let | Kw::Const => matches!(next(2), Some(Tok::Op(Op::Eq | Op::Colon))) || crate::runtime::error::reordered(w, [kw.as_str()]).is_some(),
+            Kw::If | Kw::While => !text_alone,
+            _ => true,
+        };
         let reads_on = |kw: &Kw| {
             let text = format!("{}{}{}", &source.text[..word.lo as usize], kw.as_str(), &source.text[word.hi as usize..]);
             let mut other = SourceMap::new();
             let id = other.add(source.path.clone(), source.display.clone(), &text);
-            let error = lex(&other, id).and_then(|toks| Parser { sm: &other, toks, pos: 0, depth: 0, links: 0, peak: 0 }.program()).err();
-            // (Python's `:` for a body is a mistake of its own.)
-            error.is_none_or(|d| {
+            let Ok(toks) = lex(&other, id) else { return false };
+            let mut p = Parser { sm: &other, toks, pos: 0, depth: 0, links: 0, peak: 0 };
+            p.program().err().is_none_or(|d| {
+                // An error in the word's own list isn't past the word: `report {`, `a,`, `}`.
+                let statement = around(&p.toks, p.toks.partition_point(|t| t.span.lo < d.span.lo)).1;
+                let in_list = matches!(next(1), Some(Tok::LBrace(_))) && p.toks[statement].span.lo == word.lo;
+                // (Python's `:` for a body is a mistake of its own.)
                 let left = &text[d.span.lo as usize..];
-                d.span.line > at.line.max(word.line) || left.starts_with(':') && left.len() < source.text.len() - at.lo as usize
+                !in_list && (d.span.line > at.line.max(word.line) || left.starts_with(':') && left.len() < source.text.len() - at.lo as usize)
             })
         };
-        let (_, hint) = near_keyword(w, STARTS.into_iter().filter(|kw| near_keyword(w, [*kw]).is_some() && reads_on(kw)))?;
+        let (kw, mut hint) = near_keyword(w, STARTS.into_iter().filter(|kw| near_keyword(w, [*kw]).is_some() && fits(kw) && reads_on(kw)))?;
+        // `white(x) {` may be a function without its func.
+        if matches!(kw, Kw::If | Kw::While) && hint.starts_with("did") && parameters(toks, j + 1).is_some() && matches!(after_parens(toks, j + 1), Some(Tok::LBrace(_))) {
+            hint += &format!(" (a function is written with func: func {w}(…) {{ ... }})");
+        }
         Some(Diag::new(format!("expected a keyword, found name `{w}`"), word).hint(hint))
     })
 }
@@ -1201,7 +1236,7 @@ impl<'a> Parser<'a> {
             Tok::DirImport => return Err(Diag { hint: self.rewritten_import(), ..Diag::new("in V2 code, @import is written import now", self.span()) }),
             Tok::DirExport => {
                 return Err(Diag::new("@export is only valid inside an embedded block", self.span())
-                    .hint("modules export every top-level name not starting with _"))
+                    .hint(EXPORT_HINT))
             }
             Tok::Kw(Kw::Extern) => StmtKind::Extern(Rc::new(self.extern_stmt()?)),
             Tok::BlockHead { .. } => {
@@ -2810,7 +2845,7 @@ if x and x {
             assert_eq!((d.span.line, d.span.col), at, "{src}");
         }
         assert_eq!(diag("Func f(x) {\n}").hint.as_deref(), Some("V2's own words are written in small letters: func"));
-        assert_eq!(diag("whlie (done) {\n}").hint.as_deref(), Some("did you mean 'while'?"));
+        assert_eq!(diag("whlie (done) {\n}").hint.as_deref(), Some("did you mean 'while'? (a function is written with func: func whlie(…) { ... })"));
         // Where the word may be a variable, or the line isn't one that the keyword starts.
         for (src, hint) in [
             ("whale x", None),
@@ -2834,6 +2869,52 @@ if x and x {
         // Not where a try's catch goes, and not for a mistake further in.
         assert_eq!(err("try {\n}\nwhlie true {\n}"), "try needs a catch or a finally");
         assert_eq!(err("tyrr(() => {\n    let = 5\n})"), "expected a name after `let`, found `=`");
+    }
+
+    #[test]
+    fn a_name_is_not_taken_for_a_misspelled_keyword() {
+        // 2.4: one letter is a name, and so is a word the file uses as one: in a statement, called on
+        // a line of its own, in a text's `${…}`.
+        let hint = |src: &str| diag(src).hint;
+        let func = |name: &str| Some(format!("a function is written with func: func {name}(…) {{ ... }}"));
+        for src in ["f(name) {\n    print(\"hello ${name}\")\n}\nf(\"Ada\")", "f(x) { return x * 2 }", "f(n) {\n    if n > 0 {\n        f(n - 1)\n    }\n}"] {
+            assert_eq!(hint(src), func("f"), "{src}");
+        }
+        assert_eq!(hint("id(x) {\n}\nid(3)"), func("id"));
+        assert_eq!(hint("id(x) {\n}; id(3); print(1)"), func("id"));
+        assert_eq!(hint("white(x) {\n}\nprint(\"is ${white(3)} black\")"), func("white"));
+        assert_eq!(hint("df(x) {\n}\nlet y = df(3)"), func("df"));
+        // With one name in its brackets it may be both; a word in a text is no use of a name.
+        for (src, name, keyword) in [("is(x) {\n}", "is", "if"), ("white (x) {\n}\nprint(\"white ${1} white\")", "white", "while"), ("white(x) {\n}\nwhite(3).run()", "white", "while")] {
+            assert_eq!(hint(src), Some(format!("did you mean '{keyword}'? ({})", func(name).unwrap())), "{src}");
+        }
+        assert_eq!(hint("If (x) {\n}").as_deref(), Some("V2's own words are written in small letters: if"));
+        assert_eq!(hint("is (x > 1) {\n}").as_deref(), Some("did you mean 'if'?"));
+        // A text alone is no condition, but a comparison with one is.
+        for src in ["it(\"adds\") {\n}", "it \"adds\" {\n}", "it \"adds ${n}\" {\n}"] {
+            assert_eq!(hint(src), None, "{src}");
+        }
+        assert_eq!(hint("fi \"a\" == x {\n}").as_deref(), Some("did you mean 'if'?"));
+        assert_eq!(hint("fi (\"a\" in xs) {\n}").as_deref(), Some("did you mean 'if'?"));
+        // `ret s`, a function without its brackets: a let has a value or a type after the name.
+        for src in ["func g() {\n    let s = 1\n    ret s\n}", "let xs = [1]\nlen xs", "get x", "lst x", "cost X"] {
+            assert_eq!(hint(src), None, "{src}");
+        }
+        for (src, keyword) in [("set x = 1", "let"), ("lett x: number = 1", "let"), ("cost X = 1", "const"), ("tel x", "let")] {
+            assert_eq!(hint(src), Some(format!("did you mean '{keyword}'?")), "{src}");
+        }
+        // Other languages' words, and a list of a word's own over several lines, which import has too.
+        assert_eq!(err("try {\n}\nmatch x {\n    1 => 2\n}"), "try needs a catch or a finally");
+        for src in ["report {\n    a,\n    b,\n}\nprint(1)", "imports {\n    a: 1,\n    b: 2,\n}", "imports { a: 1 }"] {
+            assert_eq!(hint(src), None, "{src}");
+        }
+        assert_eq!(hint("improt {\n    a,\n    b,\n} from py.math\nlet = 5").as_deref(), Some("did you mean 'import'?"));
+        assert_eq!(hint("fi x {\n} else if y {\n}").as_deref(), Some("did you mean 'if'?"));
+        let export = "modules export every top-level name not starting with _";
+        for src in ["export {\n    mean,\n    total,\n}", "export { mean }", "export func f() {\n}", "export default f", "if x {\n}\nexport const X = 1"] {
+            assert_eq!(hint(src).as_deref(), Some(export), "{src}");
+        }
+        assert!(parse_str("let export = 1\nexport = 2\nprint(export)").is_ok());
     }
 
     #[test]
