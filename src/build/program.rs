@@ -676,6 +676,9 @@ struct FinCtx {
     depth: usize,
     pending: usize,
     stubs: Vec<String>,
+    /// A `return` crosses it: its value waits in t[pending] while the finally runs, as another
+    /// `return` in there, which a `break` or a caught error can cancel, takes `rv`.
+    returns: bool,
 }
 
 /// A scope open in the C function being written: a frame (its C expression), or a scope whose
@@ -1534,15 +1537,11 @@ impl<'a> Gen<'a> {
         if cfg!(debug_assertions) {
             let _ = writeln!(out, "    v2_ended(F, NF, t, NT, L + {0}, NL - {0});", own.len());
         }
-        if f.pks > 0 {
-            let _ = writeln!(out, "    v2_rel(&rv);");
-        }
         for (k, end) in Self::holding(own) {
             let _ = writeln!(out, "    v2_dec{end}(L[{k}]);");
         }
         end(out, 0);
         let _ = writeln!(out, "L_err:;");
-        let _ = writeln!(out, "    v2_rel(&rv);");
         let _ = writeln!(out, "    for (int k = NF - 1; k >= 0; k--) if (F[k]) v2_leave(F[k]);");
         let _ = writeln!(out, "    for (int k = 0; k < NT; k++) v2_rel(&t[k]);");
         if f.max_l > 0 {
@@ -1932,10 +1931,10 @@ impl<'a> Gen<'a> {
                     Some(e) if plain => self.put(e, "*ret"),
                     None if plain => self.line("*ret = V2_NULLV;"),
                     value => {
-                        // A return a finally abandoned left its value in rv: released first.
+                        self.f.fins.iter_mut().for_each(|f| f.returns = true);
                         let null = value.is_none().then(|| "V2_NULLV".into());
                         let v = null.unwrap_or_else(|| format!("t[{}]", self.expr(value.as_ref().expect("a value"))));
-                        self.line(format!("v2_rel(&rv); rv = {v};"));
+                        self.line(format!("rv = {v};"));
                         if value.is_some() {
                             self.line(format!("{v}.t = T_NULL;"));
                         }
@@ -2066,7 +2065,7 @@ impl<'a> Gen<'a> {
             let p = self.alloc();
             pk = self.f.pks;
             self.f.pks += 1;
-            self.f.fins.push(FinCtx { label: fin.clone(), pk, depth: fb, pending: p, stubs: Vec::new() });
+            self.f.fins.push(FinCtx { label: fin.clone(), pk, depth: fb, pending: p, stubs: Vec::new(), returns: false });
         }
         // An error leaving the catch, when no finally takes it: past the stop too.
         let cerr = (self.carried && catch.is_some() && finally.is_none()).then(|| self.label());
@@ -2131,9 +2130,15 @@ impl<'a> Gen<'a> {
         self.put_label(&fin);
         self.stop_point();
         self.f.sp = fc.pending + 1;
+        if fc.returns {
+            self.line(format!("if (pk[{pk}] > 1) {{ t[{p}] = rv; rv.t = T_NULL; }}", p = fc.pending));
+        }
         self.body(fbody);
         self.line(format!("if (pk[{pk}] == 0) goto {end};"));
         self.line(format!("if (pk[{pk}] == 1) {{ v2_err = (Err *)t[{p}].o; t[{p}].t = T_NULL; goto {outer}; }}", p = fc.pending));
+        if fc.returns {
+            self.line(format!("rv = t[{p}]; t[{p}].t = T_NULL;", p = fc.pending));
+        }
         let stub_labels: Vec<String> = (0..fc.stubs.len()).map(|_| self.label()).collect();
         for (k, l) in stub_labels.iter().enumerate() {
             self.line(format!("if (pk[{pk}] == {}) goto {l};", k + 2));

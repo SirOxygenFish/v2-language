@@ -91,3 +91,46 @@ for k in range(12) {
         print(k, e.message)
     }
 }
+
+// A return inside a finally that a break, a continue or a caught error cancels: the value the finally
+// was reached with goes on (5.8). A built program had one place for both.
+func by_break() {
+    try { return "outer" } finally {
+        for i in 0..2 { try { return "inner" } finally { break } }
+    }
+}
+func by_continue() {
+    try { return "outer" } finally {
+        for i in 0..2 { try { return "inner" } finally { continue } }
+    }
+}
+func by_error() {
+    try { return "outer" } finally {
+        try { try { return "inner" } finally { throw "x" } } catch { }
+    }
+}
+func two_deep() {
+    try { return "outer" } finally {
+        try {
+            try { return ["middle"] } finally {
+                for i in 0..2 { try { return "inner" } finally { break } }
+            }
+        } finally {
+            for i in 0..2 { try { return "last" } finally { break } }
+        }
+    }
+}
+func of_nothing() {
+    try { return } finally {
+        for i in 0..2 { try { return "inner" } finally { break } }
+    }
+}
+func after_a_loop() {
+    for i in 0..3 {
+        try { continue } finally {
+            try { try { return i } finally { throw "x" } } catch { }
+        }
+    }
+    return "after"
+}
+print(by_break(), by_continue(), by_error(), two_deep(), of_nothing(), after_a_loop())
