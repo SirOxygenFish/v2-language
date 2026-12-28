@@ -52,7 +52,7 @@ ValueError: invalid int: 'text' (279:110) | the text has no digits: a number is 
 TypeError: float() can't convert list (279:131)
 TypeError: round() argument 'x' must be an int or float, got str (280:21)
 TypeError: div() argument 'a' must be an int, got str (280:44)
-ValueError: invalid JSON at line 1 column 2: expected ident (280:68)
+ValueError: invalid JSON at line 1 column 2: expected true, false, null or a string in double quotes (280:68)
 ValueError: max() of an empty list (280:95)
 ArityError: list.get() missing required argument 'i' (286:24)
 ArityError: list.get() takes 2 positional arguments but 3 were given (286:47)

@@ -12,4 +12,4 @@ TypeError
 {"a":[1,2.5,"x\n"],"b":null,"c":true}
 cannot convert the float nan to JSON at [1]
 cannot convert a cyclic list to JSON
-invalid JSON at line 1 column 5: EOF while parsing a list
+invalid JSON at line 1 column 5: the text ends inside a list

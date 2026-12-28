@@ -9753,7 +9753,7 @@ fn a_built_program_has_what_it_can_reach_and_the_cache_only_objects() {
         let (code, out, err) = build_in(&home.0, &home.0, &[&format!("{name}.v2")]);
         assert_eq!(code, Some(0), "{out}{err}");
     }
-    let message = "EOF while parsing a string";
+    let message = "the text ends inside a string";
     assert!(file_holds(&home.0.join("json"), message) && !file_holds(&home.0.join("hi"), message));
     let kept = files_under(&home.0.join(".v2/cache/build"));
     assert!(kept.len() > 10 && kept.iter().all(|(p, ..)| p.extension().is_some_and(|x| x == "o")), "{kept:?}");

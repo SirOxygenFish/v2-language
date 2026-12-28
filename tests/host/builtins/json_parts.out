@@ -1,28 +1,28 @@
 JSON at line 1 column 7 holds an integer beyond V2's 64-bit range
 JSON at line 1 column 14 holds an integer beyond V2's 64-bit range
-invalid JSON at line 1 column 5: expected ident
+invalid JSON at line 1 column 5: expected true, false, null or a string in double quotes
 invalid JSON at line 1 column 1006: nested deeper than 1000 levels
-invalid JSON at line 1 column 1002: EOF while parsing a string true
-invalid JSON at line 1 column 1001: expected value invalid JSON at line 1 column 1999: EOF while parsing a list
+invalid JSON at line 1 column 1002: the text ends inside a string true
+invalid JSON at line 1 column 1001: expected a value (a string in double quotes, a number, true, false, null, a list or a dict) invalid JSON at line 1 column 1999: the text ends inside a list
 JSON at line 1 column 7 holds an integer beyond V2's 64-bit range JSON at line 1 column 1 holds an integer beyond V2's 64-bit range JSON at line 1 column 2 holds an integer beyond V2's 64-bit range
-invalid JSON at line 1 column 20: trailing characters invalid JSON at line 1 column 21: expected `,` or `]` invalid JSON at line 1 column 25: expected `,` or `]`
+invalid JSON at line 1 column 20: more text after the value invalid JSON at line 1 column 21: expected `,` or `]` invalid JSON at line 1 column 25: expected `,` or `]`
 2101 [{}, [{}], 1]
 [9223372036854775807, -9223372036854775808, 999999999999999999, 1000000000000000000]
 [1e30, 9.223372036854776e18, -1e19, 1e18, 1.2345678901234568e20]
 [0, -0.0, 0.0, -0.0, -1, 10, 100.0, 100.0, 0.002, 1.0]
-- invalid JSON at line 1 column 1: EOF while parsing a value
+- invalid JSON at line 1 column 1: the text ends before a value is complete
 01 invalid JSON at line 1 column 2: invalid number
 -01 invalid JSON at line 1 column 3: invalid number
-1. invalid JSON at line 1 column 2: EOF while parsing a value
-.5 invalid JSON at line 1 column 1: expected value
+1. invalid JSON at line 1 column 2: the text ends before a value is complete
+.5 invalid JSON at line 1 column 1: expected a value (a string in double quotes, a number, true, false, null, a list or a dict)
 1.e3 invalid JSON at line 1 column 3: invalid number
-1e invalid JSON at line 1 column 2: EOF while parsing a value
-1e+ invalid JSON at line 1 column 3: EOF while parsing a value
-+1 invalid JSON at line 1 column 1: expected value
-1.5.5 invalid JSON at line 1 column 4: trailing characters
-0x1 invalid JSON at line 1 column 2: trailing characters
+1e invalid JSON at line 1 column 2: the text ends before a value is complete
+1e+ invalid JSON at line 1 column 3: the text ends before a value is complete
++1 invalid JSON at line 1 column 1: expected a value (a string in double quotes, a number, true, false, null, a list or a dict)
+1.5.5 invalid JSON at line 1 column 4: more text after the value
+0x1 invalid JSON at line 1 column 2: more text after the value
 1e400 invalid JSON at line 1 column 5: number out of range
-1_000 invalid JSON at line 1 column 2: trailing characters
+1_000 invalid JSON at line 1 column 2: more text after the value
 true 1088
 [{"id": 1, "né": 2, "": 3}, {"id": 6, "né": 5}, {"id": 7}] 6 7 3 2
 fresh! {"fresh": 2, "fresh!": 3}
@@ -33,4 +33,20 @@ fresh! {"fresh": 2, "fresh!": 3}
 true [3, 3, 0, 1, 9, 10, 9, 15, 16, 17, 2, 40, 40, 3] [3, 3, 0, 1, 9, 10, 9, 15, 16, 17, 2, 40, 40, 3]
 [["more"], {"more": ["more"]}] 16 [0, 1, 2, 3, 4, 5, 6, 7, 8, "more"]
 true
-invalid JSON at line 2 column 0: control character (\u0000-\u001F) found while parsing a string invalid JSON at line 2 column 0: control character (\u0000-\u001F) found while parsing a string invalid JSON at line 1 column 4: EOF while parsing a string invalid JSON at line 1 column 3: invalid escape invalid JSON at line 1 column 12: a \u escape of half a surrogate pair (\ud800 to \udfff) without its other half, which isn't text
+invalid JSON at line 1 column 3: the string isn't closed on this line (a line break in a string is written as the two characters \n) invalid JSON at line 1 column 10: the string isn't closed on this line (a line break in a string is written as the two characters \n) invalid JSON at line 1 column 4: the text ends inside a string invalid JSON at line 1 column 3: invalid escape (a \ in a string is written as the two characters \\) invalid JSON at line 1 column 12: a \u escape of half a surrogate pair (\ud800 to \udfff) without its other half, which isn't text
+line 2 column 16: the string isn't closed on this line (a line break in a string is written as the two characters \n)
+line 2 column 16: the string isn't closed on this line (a line break in a string is written as the two characters \n)
+line 1 column 4: the character U+000D in a string is written as \u000d
+line 1 column 4: a tab in a string is written as the two characters \t
+line 2 column 6: expected true, false, null or a string in double quotes
+line 2 column 5: invalid number
+line 2 column 4: invalid number
+line 2 column 5: the text ends before a value is complete
+line 1 column 7: invalid escape (a \ in a string is written as the two characters \\)
+line 1 column 7: invalid escape (a \ in a string is written as the two characters \\)
+line 1 column 6: the text ends inside a string
+line 1 column 6: invalid escape (a \ in a string is written as the two characters \\)
+line 1 column 2: expected a key in double quotes
+line 1 column 2: expected a value (a string in double quotes, a number, true, false, null, a list or a dict)
+line 1 column 17: the text ends inside a dict
+line 1 column 4: a comma before the closing `]`

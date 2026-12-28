@@ -282,6 +282,8 @@ impl Visitor<'_> for Key<'_> {
     }
 }
 
+const MORE: &str = "more text after the value";
+
 /// Exactly one JSON value.
 fn one(text: &str) -> Exec<Parsed> {
     let mut de = serde_json::Deserializer::from_str(text);
@@ -296,31 +298,63 @@ fn one(text: &str) -> Exec<Parsed> {
     // Exactly one value: anything but JSON whitespace after it is an error.
     let end = values.byte_offset();
     let json_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
-    if let Some((k, _)) = text[end..].char_indices().find(|(_, c)| !json_space(*c)) {
-        let before = &text[..end + k];
-        let line = before.matches('\n').count() + 1;
-        let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
-        return invalid(line, col, "trailing characters");
+    if let Some((k, c)) = text[end..].char_indices().find(|(_, c)| !json_space(*c)) {
+        return invalid_at(&text[..end + k + c.len_utf8()], MORE);
     }
     Ok(parsed)
 }
 
-/// serde_json counts columns in bytes; V2 counts chars (2.2).
+/// What is wrong at the last character of `read`: its line and column from 1, in chars (2.2). A line break is the last
+/// character of its line.
+fn invalid_at<T>(read: &str, what: &str) -> Exec<T> {
+    let before = &read[..read.len() - read.chars().next_back().map_or(0, char::len_utf8)];
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    invalid(before.matches('\n').count() + 1, col, what)
+}
+
+/// serde_json's error in plain words, at the last character it read (it counts columns in bytes). v2rt/json.c has the same
+/// words.
 fn serde_error<T>(text: &str, e: &serde_json::Error) -> Exec<T> {
     let full = e.to_string();
-    let what = full.rsplit_once(" at line ").map_or(full.as_str(), |(w, _)| w);
+    let mut what = full.rsplit_once(" at line ").map_or(full.as_str(), |(w, _)| w);
     let start = text.split_inclusive('\n').take(e.line().saturating_sub(1)).map(str::len).sum::<usize>();
     let mut end = (start + e.column()).min(text.len());
+    // It takes four bytes for the digits of a `\u`, or all that are left. If they aren't all digits the escape is wrong, and
+    // on its own line.
+    let b = &text.as_bytes()[..end];
+    let escape = |at: &usize| b[..*at].ends_with(b"\\u") && b[..at - 1].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1;
+    if let ("invalid escape" | "EOF while parsing a string", Some(at)) = (what, (0..=4).rev().filter_map(|k| end.checked_sub(k)).find(escape)) {
+        if b[at..].iter().any(|c| !c.is_ascii_hexdigit()) {
+            what = "invalid escape";
+        }
+        end = b[at..].iter().position(|&c| c == b'\n').map_or(end, |k| at + k + 1);
+    }
     while !text.is_char_boundary(end) {
         end += 1;
     }
-    let col = text.get(start..end).map_or(e.column(), |s| s.chars().count());
-    // `"\ud800"`: half of a surrogate pair, which serde_json words as a hex escape problem.
+    let last = text[..end].chars().next_back().unwrap_or_default();
+    let code = format!("the character U+{0:04X} in a string is written as \\u{0:04x}", last as u32);
     let what = match what {
+        "EOF while parsing a list" => "the text ends inside a list",
+        "EOF while parsing an object" => "the text ends inside a dict",
+        "EOF while parsing a string" => "the text ends inside a string",
+        "EOF while parsing a value" => "the text ends before a value is complete",
+        "expected value" => "expected a value (a string in double quotes, a number, true, false, null, a list or a dict)",
+        "expected ident" => "expected true, false, null or a string in double quotes",
+        "key must be a string" => "expected a key in double quotes",
+        "trailing characters" => MORE,
+        "trailing comma" if last == ']' => "a comma before the closing `]`",
+        "trailing comma" => "a comma before the closing `}`",
+        "invalid escape" => "invalid escape (a \\ in a string is written as the two characters \\\\)",
         "unexpected end of hex escape" | "lone leading surrogate in hex escape" => "a \\u escape of half a surrogate pair (\\ud800 to \\udfff) without its other half, which isn't text",
+        w if w.starts_with("control character") => match last {
+            '\t' => "a tab in a string is written as the two characters \\t",
+            _ if last == '\n' || text[end - 1..].starts_with("\r\n") => "the string isn't closed on this line (a line break in a string is written as the two characters \\n)",
+            _ => &code,
+        },
         w => w,
     };
-    invalid(e.line(), col, what)
+    invalid_at(&text[..end], what)
 }
 
 /// `to_json(value, indent = null)` (5.10): compact, or pretty with `indent` spaces.
@@ -574,17 +608,17 @@ mod tests {
         assert_eq!(parsed(r#""\uD800""#).split(':').next().unwrap(), "invalid JSON at line 1 column 8");
         let d = parse(r#"{"b": 1, "a": 2, "b": 3, "$v2": "plain"}"#).ok().unwrap();
         assert_eq!(json(&d), r#"{"b":3,"a":2,"$v2":"plain"}"#);
-        assert_eq!(parsed("[1, 2"), "invalid JSON at line 1 column 5: EOF while parsing a list");
-        assert_eq!(parsed("1 2"), "invalid JSON at line 1 column 3: trailing characters");
+        assert_eq!(parsed("[1, 2"), "invalid JSON at line 1 column 5: the text ends inside a list");
+        assert_eq!(parsed("1 2"), "invalid JSON at line 1 column 3: more text after the value");
         assert_eq!(parsed(""), "invalid JSON: the text is empty");
         assert_eq!(parsed("\n\n   "), "invalid JSON: the text is empty");
         assert!(parsed(r#""\uD800""#).ends_with("without its other half, which isn't text"), "{}", parsed(r#""\uD800""#));
         // Columns count chars, also in serde_json's own errors.
-        assert_eq!(parsed("{\"ключ\": tru}"), "invalid JSON at line 1 column 13: expected ident");
-        assert_eq!(parsed("[\"é\""), "invalid JSON at line 1 column 4: EOF while parsing a list");
+        assert_eq!(parsed("{\"ключ\": tru}"), "invalid JSON at line 1 column 13: expected true, false, null or a string in double quotes");
+        assert_eq!(parsed("[\"é\""), "invalid JSON at line 1 column 4: the text ends inside a list");
         // Only JSON whitespace may follow the value.
         for t in ["[1]\u{3000}", "[1]\u{b}", "\"s\"\u{a0}", "{}\u{85}"] {
-            assert!(parsed(t).ends_with("trailing characters"), "{t:?}");
+            assert!(parsed(t).ends_with("more text after the value"), "{t:?}");
         }
         assert_eq!(parsed("[1]\n\t\r "), "<list of 1>");
         let huge = stringify(&Value::list(vec![Value::Int(1)]), Some(usize::MAX / 2));
@@ -634,9 +668,9 @@ mod tests {
     fn one_leading_byte_order_mark_is_skipped() {
         // RFC 8259 lets a parser ignore it, and read_file drops it (5.10); columns count after it.
         assert_eq!(parsed("\u{feff}[1]"), "<list of 1>");
-        assert_eq!(parsed("\u{feff}[1, x]"), "invalid JSON at line 1 column 5: expected value");
-        assert_eq!(parsed("\u{feff}\u{feff}[1]"), "invalid JSON at line 1 column 1: expected value");
-        assert_eq!(parsed(" \u{feff}[1]"), "invalid JSON at line 1 column 2: expected value");
+        for (text, col) in [("\u{feff}[1, x]", 5), ("\u{feff}\u{feff}[1]", 1), (" \u{feff}[1]", 2)] {
+            assert!(parsed(text).starts_with(&format!("invalid JSON at line 1 column {col}: expected a value (")), "{text:?}");
+        }
         assert_eq!(parsed("\u{feff}"), "invalid JSON: the text is empty");
     }
 }

@@ -14,9 +14,9 @@ int float plain
 }
 "é😀" null 1e+21
 [1, 2] s -0.0
-ValueError: invalid JSON at line 1 column 9: trailing comma
-ValueError: invalid JSON at line 1 column 5: EOF while parsing a list
-ValueError: invalid JSON at line 1 column 3: trailing characters
+ValueError: invalid JSON at line 1 column 9: a comma before the closing `}`
+ValueError: invalid JSON at line 1 column 5: the text ends inside a list
+ValueError: invalid JSON at line 1 column 3: more text after the value
 ValueError: JSON at line 2 column 3 holds an integer beyond V2's 64-bit range (the JSON itself is fine): parse it in a @py block, as in @py(text) { import json; json.loads(text) }, or have the number written as a string
 ValueError: invalid JSON at line 1 column 1001: nested deeper than 1000 levels
 TypeError: cannot convert bytes to JSON at [1]
@@ -29,7 +29,7 @@ ValueError: cannot convert a cyclic list to JSON
 ValueError: to_json() argument 'indent' must be >= 0, got -1
 TypeError: from_json() argument 'text' must be a str, got int
 {"lr": 0.01}
-ValueError: invalid JSON at line 1 column 1: expected value
+ValueError: invalid JSON at line 1 column 1: expected a value (a string in double quotes, a number, true, false, null, a list or a dict)
 TypeError: cannot convert the float inf to JSON at [0]
   hint: JSON has no NaN or infinity: store null instead (x != x is true for NaN), or write it with Python's json in a block, as in @py(v) { __import__("json").dumps(v) }
 TypeError: cannot convert the float -inf to JSON at ["a b"]

@@ -22,37 +22,43 @@ typedef struct JP {
 
 /* -- positions ------------------------------------------------------------------------------- */
 
-/* serde_json's position of byte index `at` (its line, and the column V2 reports: characters,
- * not bytes, from the line's start up to `at`, a character cut at `at` counted whole). */
+/* The line and the column, from 1 and in characters, of the last character that was read, up to byte `at` or cut there: a
+ * line break is the last character of its line. */
 static void position(const unsigned char *s, size_t at, size_t *line, size_t *col) {
-    size_t sol = 0, l = 1;
+    size_t sol = 0;
+    if (at) at--;
+    while (at && (s[at] & 0xC0) == 0x80) at--;
+    *line = *col = 1;
     for (size_t k = 0; k < at; k++)
         if (s[k] == '\n') {
             sol = k + 1;
-            l++;
+            ++*line;
         }
-    size_t c = 0;
-    for (size_t k = sol; k < at; k++)
-        if ((s[k] & 0xC0) != 0x80) c++;
-    *line = l;
-    *col = c;
+    for (size_t k = sol; k < at; k++) *col += (s[k] & 0xC0) != 0x80;
 }
 
 static int invalid(size_t line, size_t col, const char *what) {
     return v2_fail("ValueError", "invalid JSON at line %zu column %zu: %s", line, col, what);
 }
 
-/* An error at serde_json's index `at`. */
+/* An error where serde_json has read up to index `at`. */
 static int fail_at(JP *p, size_t at, const char *what) {
     size_t line, col;
     position(p->s, at, &line, &col);
     return invalid(line, col, what);
 }
 
-/* serde_json's `error` (caused by a byte already read) and `peek_error` (by the next one). */
+/* serde_json's `error` (caused by a byte already read) and `peek_error` (by the next one), in the words that
+ * src/codec/json.rs `serde_error` has for them. */
 static int err(JP *p, const char *what) { return fail_at(p, p->i, what); }
 static int peek_err(JP *p, const char *what) { return fail_at(p, p->i + 1 < p->n ? p->i + 1 : p->n, what); }
 
+#define END_VALUE "the text ends before a value is complete"
+#define END_LIST "the text ends inside a list"
+#define END_DICT "the text ends inside a dict"
+#define END_STRING "the text ends inside a string"
+#define KEY "expected a key in double quotes"
+#define ESCAPE "invalid escape (a \\ in a string is written as the two characters \\\\)"
 #define SURROGATE "a \\u escape of half a surrogate pair (\\ud800 to \\udfff) without its other half, which isn't text"
 
 /* -- the byte scan (src/codec/json.rs `scan`) --------------------------------------------------- */
@@ -141,8 +147,8 @@ static int value(JP *p, V *out);
 /* The rest of `null`, `true` or `false`, which is v. */
 static int ident(JP *p, const char *rest, V v, V *out) {
     for (p->i++; *rest; rest++) {
-        if (p->i >= p->n) return err(p, "EOF while parsing a value");
-        if (p->s[p->i++] != (unsigned char)*rest) return err(p, "expected ident");
+        if (p->i >= p->n) return err(p, END_VALUE);
+        if (p->s[p->i++] != (unsigned char)*rest) return err(p, "expected true, false, null or a string in double quotes");
     }
     v2_put(out, v);
     return 0;
@@ -175,7 +181,7 @@ static int number(JP *p, size_t start, int positive, V *out) {
         p->i = (size_t)(q - p->s);
         return 0;
     }
-    if (p->i >= p->n) return err(p, "EOF while parsing a value");
+    if (p->i >= p->n) return err(p, END_VALUE);
     unsigned char c = p->s[p->i++];
     int nonzero = 0, is_float = 0;
     if (c == '0') {
@@ -190,14 +196,14 @@ static int number(JP *p, size_t start, int positive, V *out) {
         p->i++;
         size_t first = p->i;
         while (digit_at(p)) nonzero |= p->s[p->i++] != '0';
-        if (p->i == first) return peek_err(p, p->i < p->n ? "invalid number" : "EOF while parsing a value");
+        if (p->i == first) return peek_err(p, p->i < p->n ? "invalid number" : END_VALUE);
     }
     if (p->i < p->n && (p->s[p->i] == 'e' || p->s[p->i] == 'E')) {
         is_float = 1;
         p->i++;
         int positive_exp = 1;
         if (p->i < p->n && (p->s[p->i] == '+' || p->s[p->i] == '-')) positive_exp = p->s[p->i++] == '+';
-        if (p->i >= p->n) return err(p, "EOF while parsing a value");
+        if (p->i >= p->n) return err(p, END_VALUE);
         unsigned char d = p->s[p->i++];
         if (d < '0' || d > '9') return err(p, "invalid number");
         int32_t exp = d - '0';
@@ -245,13 +251,10 @@ static int number(JP *p, size_t start, int positive, V *out) {
 }
 
 static int hex4(JP *p, unsigned *out) {
-    if (p->n - p->i < 4) {
-        p->i = p->n;
-        return err(p, "EOF while parsing a string");
-    }
+    size_t n = p->n - p->i < 4 ? p->n - p->i : 4;
     unsigned v = 0;
     int ok = 1;
-    for (int k = 0; k < 4; k++) {
+    for (size_t k = 0; k < n; k++) {
         unsigned char c = p->s[p->i + k];
         unsigned d;
         if (c >= '0' && c <= '9') d = c - '0';
@@ -260,17 +263,19 @@ static int hex4(JP *p, unsigned *out) {
         else {
             ok = 0;
             d = 0;
+            if (c == '\n') n = k + 1; /* (The mistake is on this line.) */
         }
         v = v * 16 + d;
     }
-    p->i += 4;
-    if (!ok) return err(p, "invalid escape");
+    p->i += n;
+    if (!ok) return err(p, ESCAPE);
+    if (n < 4) return err(p, END_STRING);
     *out = v;
     return 0;
 }
 
 static int escape(JP *p, Buf *b) {
-    if (p->i >= p->n) return err(p, "EOF while parsing a string");
+    if (p->i >= p->n) return err(p, END_STRING);
     unsigned char c = p->s[p->i++];
     switch (c) {
     case '"': v2_buf_add(b, "\"", 1); return 0;
@@ -282,7 +287,7 @@ static int escape(JP *p, Buf *b) {
     case 'r': v2_buf_add(b, "\r", 1); return 0;
     case 't': v2_buf_add(b, "\t", 1); return 0;
     case 'u': break;
-    default: return err(p, "invalid escape");
+    default: return err(p, ESCAPE);
     }
     unsigned n;
     if (hex4(p, &n)) return 1;
@@ -292,9 +297,9 @@ static int escape(JP *p, Buf *b) {
         return 0;
     }
     /* A leading surrogate: `\u` and a trailing one must follow. */
-    if (p->i >= p->n) return err(p, "EOF while parsing a string");
+    if (p->i >= p->n) return err(p, END_STRING);
     if (p->s[p->i++] != '\\') return err(p, SURROGATE);
-    if (p->i >= p->n) return err(p, "EOF while parsing a string");
+    if (p->i >= p->n) return err(p, END_STRING);
     if (p->s[p->i++] != 'u') return err(p, SURROGATE);
     unsigned n2;
     if (hex4(p, &n2)) return 1;
@@ -337,7 +342,7 @@ static __attribute__((noinline)) int escaped(JP *p, Str **out) {
         p->i += n;
         if (p->i == p->n) {
             free(b.p);
-            return err(p, "EOF while parsing a string");
+            return err(p, END_STRING);
         }
         unsigned char c = p->s[p->i++];
         if (c == '"') {
@@ -347,7 +352,12 @@ static __attribute__((noinline)) int escaped(JP *p, Str **out) {
         }
         if (c != '\\') {
             free(b.p);
-            return err(p, "control character (\\u0000-\\u001F) found while parsing a string");
+            if (c == '\n' || (c == '\r' && p->i < p->n && p->s[p->i] == '\n'))
+                return err(p, "the string isn't closed on this line (a line break in a string is written as the two characters \\n)");
+            if (c == '\t') return err(p, "a tab in a string is written as the two characters \\t");
+            char what[64];
+            snprintf(what, sizeof what, "the character U+%04X in a string is written as \\u%04x", c, c);
+            return err(p, what);
         }
         v2_buf_add(&b, from, n);
         if (escape(p, &b)) {
@@ -382,14 +392,14 @@ static int list(JP *p, V *out) {
     for (int first = 1;; first = 0) {
         int c = ws(p);
         const char *bad = NULL;
-        if (c < 0) bad = "EOF while parsing a list";
+        if (c < 0) bad = END_LIST;
         else if (c == ']') break;
         else if (!first && c != ',') bad = "expected `,` or `]`";
         else if (!first) {
             p->i++;
             c = ws(p);
-            if (c < 0) bad = "EOF while parsing a value";
-            else if (c == ']') bad = "trailing comma";
+            if (c < 0) bad = END_VALUE;
+            else if (c == ']') bad = "a comma before the closing `]`";
         }
         V item;
         if (bad ? peek_err(p, bad) : value(p, &item)) {
@@ -414,17 +424,17 @@ static int dict(JP *p, V *out) {
     for (;;) {
         int c = ws(p);
         const char *bad = NULL;
-        if (c < 0) bad = "EOF while parsing an object";
+        if (c < 0) bad = END_DICT;
         else if (c == '}') break;
         else if (first) {
             first = 0;
-            if (c != '"') bad = "key must be a string";
+            if (c != '"') bad = KEY;
         } else if (c == ',') {
             p->i++;
             c = ws(p);
-            if (c < 0) bad = "EOF while parsing a value";
-            else if (c == '}') bad = "trailing comma";
-            else if (c != '"') bad = "key must be a string";
+            if (c < 0) bad = END_VALUE;
+            else if (c == '}') bad = "a comma before the closing `}`";
+            else if (c != '"') bad = KEY;
         } else
             bad = "expected `,` or `}`";
         if (bad) {
@@ -441,7 +451,7 @@ static int dict(JP *p, V *out) {
         if (c != ':') {
             v2_decref_obj(&k->h);
             v2_rel(&dv);
-            return peek_err(p, c < 0 ? "EOF while parsing an object" : "expected `:`");
+            return peek_err(p, c < 0 ? END_DICT : "expected `:`");
         }
         p->i++;
         V x;
@@ -462,7 +472,7 @@ static int dict(JP *p, V *out) {
 
 static int value(JP *p, V *out) {
     int c = ws(p);
-    if (c < 0) return peek_err(p, "EOF while parsing a value");
+    if (c < 0) return peek_err(p, END_VALUE);
     switch (c) {
     case 'n': return ident(p, "ull", V2_NULLV, out);
     case 't': return ident(p, "rue", v2_bool(1), out);
@@ -482,7 +492,7 @@ static int value(JP *p, V *out) {
     case '{': p->i++; return dict(p, out);
     default:
         if (c >= '0' && c <= '9') return number(p, p->i, 1, out);
-        return peek_err(p, "expected value");
+        return peek_err(p, "expected a value (a string in double quotes, a number, true, false, null, a list or a dict)");
     }
 }
 
@@ -506,7 +516,7 @@ int v2b_from_json(V *a, int site, V *out) {
      * StreamDeserializer, and V2's check after it, both place it at that character). */
     if (!bad && ws(&p) >= 0) {
         v2_rel(&v);
-        bad = peek_err(&p, "trailing characters");
+        bad = peek_err(&p, "more text after the value");
     }
     if (bad) {
         scan(p.s, p.n); /* (Its error comes first.) */

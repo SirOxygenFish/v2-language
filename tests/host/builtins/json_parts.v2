@@ -101,3 +101,11 @@ for n in 0..20 {
 }
 print(count == 3360)
 print(told("\"a\nb\""), told("\"12345678\nb\""), told("\"abc"), told("\"\\q\""), told("{\"abc\\ud800\": 1}"))
+
+// -- the place and the words: a line break is the last character of its line, so what it cuts off is on that line
+for t in [
+    "{\n  \"name\": \"Ada,\n  \"age\": 36\n}", "{\r\n  \"name\": \"Ada,\r\n  \"age\": 36\r\n}", "[\"a\rb\"]", "[\"a\tb\"]",
+    "[\n  tru\n]", "[\n  1.\n]", "[\n  -\n]", "[\n  1,\n",
+    "[\"\\u12\n3\"]", "[\"\\u12\n", "[\"\\u12", "[\"\\u1\"",
+    "{'name': 'Ada'}", "['a']", "{\"a\": [1, {\"b\": 2", "[1,]",
+] { print(told(t).split("invalid JSON at ")[1]) }
