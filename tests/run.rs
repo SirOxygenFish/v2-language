@@ -813,7 +813,7 @@ fn cross_language_mistakes_say_what_to_do() {
         (
             "nomod.v2",
             "import { thing } from py.no_such_module_xyz\nprint(thing())\n",
-            "  hint: if 'no_such_module_xyz' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is a file of your own, put no_such_module_xyz.py next to nomod.v2\n",
+            "  hint: if 'no_such_module_xyz' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is your own, put no_such_module_xyz.py (or the folder no_such_module_xyz) next to nomod.v2\n",
         ),
         ("nonpm.v2", "import { chunk } from js.no_such_package_xyz\nprint(chunk([1], 1))\n", "  hint: if 'no_such_package_xyz' isn't misspelled, install it with npm install no_such_package_xyz in "),
         ("noexport.v2", "@py tools {\n    def a():\n        return 1\n}\nimport { a } from tools\nprint(a())\n", "ImportError: block 'tools' exports nothing: add @export { a } inside it\n"),
@@ -848,7 +848,7 @@ fn a_blocks_own_import_of_a_missing_package_is_hinted_as_v2s_import() {
     for name in ["imports.v2", "block.v2", "expression.v2"] {
         let (code, _, stderr) = run_in_home(&home.0, &[name], &[]);
         let hint = format!(
-            "\n  hint: there is a virtual environment in {venv}, which V2 isn't using: name it in a v2.toml next to it, [python] venv = \".venv\"; or if 'no_such_module_xyz' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is a file of your own, put no_such_module_xyz.py next to {name}\n"
+            "\n  hint: there is a virtual environment in {venv}, which V2 isn't using: name it in a v2.toml next to it, [python] venv = \".venv\"; or if 'no_such_module_xyz' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is your own, put no_such_module_xyz.py (or the folder no_such_module_xyz) next to {name}\n"
         );
         assert!(code == Some(1) && stderr.contains("No module named 'no_such_module_xyz'\n") && stderr.contains(&hint), "{name}: {stderr}");
     }
@@ -9521,7 +9521,7 @@ fn a_built_program_says_where_a_missing_file_of_your_own_goes() {
     let other = TempHome::new();
     std::fs::rename(home.0.join("app"), other.0.join("app")).unwrap();
     let out = ok(run_built(&other, "app", &[])).0;
-    let own = format!("; or, if it is a file of your own, put zz_prices.py in {}", real_path(&other.0));
+    let own = format!("; or, if it is your own, put zz_prices.py (or the folder zz_prices) in {}", real_path(&other.0));
     assert_eq!(out.lines().count(), 2, "{out}");
     for hint in out.lines() {
         assert!(hint.starts_with("if 'zz_prices' isn't misspelled, install it ") && hint.ends_with(&own) && !hint.contains("v2 doctor") && !hint.contains("README"), "{hint}");

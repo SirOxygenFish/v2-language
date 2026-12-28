@@ -4,4 +4,7 @@ null
 2
 TypeError Cannot read properties of undefined (reading 'forEach')
 JavaScript reads this line as part of the one above, as in a(…) or a[…]: end the line above with ;
+42 null
+47 null
+52 null
 null

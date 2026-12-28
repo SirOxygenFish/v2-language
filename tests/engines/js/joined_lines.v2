@@ -34,6 +34,23 @@ try {
     print(e.foreign_type, e.message)
     print(e.hint)
 }
+// A bracket that is never closed isn't mended by a ;, and a ` can be the end of a text.
+func hint(f) { try { f() } catch e { print(e.line, e.hint) } }
+hint(() => @js {
+    const rows = [
+        [1, 2]
+        [3, 4]
+})
+hint(() => @js {
+    const all = String(
+        [1, 2]
+        [3, 4]
+})
+hint(() => @js {
+    const o = {};
+    const text = `first
+    ` + o.x.y
+})
 // A failing line that doesn't start so gets no such hint.
 try {
     let other = @js {

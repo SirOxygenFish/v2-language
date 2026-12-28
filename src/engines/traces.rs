@@ -33,19 +33,20 @@ impl Interp {
         }
     }
 
-    /// The block of engine `key` whose body covers `line` of a file that has run; the first when
-    /// one-line blocks share the line (2.3).
-    fn block_at(&self, file: FileId, line: u32, key: &str) -> Option<&Rc<EngineBlock>> {
-        let scope = self.files.get(&file)?;
-        scope.bodies.iter().find(|b| {
+    /// The block of engine `key` whose body covers `line` of a file that has run; when one-line
+    /// blocks share the line, the one that runs, whose tag is at `at`, else the first (2.3).
+    fn block_at(&self, file: FileId, line: u32, key: &str, at: Option<Span>) -> Option<&Rc<EngineBlock>> {
+        let covers = |b: &&Rc<EngineBlock>| {
             let first = b.loc.body_first_line;
             (first..first.saturating_add(b.loc.line_count.max(1))).contains(&line) && self.engine_key(&b.tag.text).as_deref() == Some(key)
-        })
+        };
+        let bodies = &self.files.get(&file)?.bodies;
+        bodies.iter().find(|b| at == Some(b.tag.span) && covers(b)).or_else(|| bodies.iter().find(covers))
     }
 
     /// The frames of `e` (an `err.error`, 9.6) from session `s`: each `trace` entry printed as
-    /// 2.5 says, or with no `trace` the lines of `text`.
-    pub(crate) fn foreign_frames(&self, s: SessionId, e: &Map<String, Json>) -> Frames {
+    /// 2.5 says, or with no `trace` the lines of `text`. `at`: the V2 call site.
+    pub(crate) fn foreign_frames(&self, s: SessionId, e: &Map<String, Json>, at: Option<Span>) -> Frames {
         let tag = self.sessions[s].key.clone();
         let mut out = Frames { frames: Vec::new(), at: None };
         let trace = e.get("trace").and_then(Json::as_array).filter(|t| !t.is_empty());
@@ -61,7 +62,7 @@ impl Interp {
             let func = f.get("func").and_then(Json::as_str);
             let fcol = f.get("col").and_then(Json::as_u64).and_then(|c| u32::try_from(c).ok()).filter(|&c| c > 0);
             let id = self.sm.id_of(Path::new(file));
-            let (loc, mapped) = match id.and_then(|id| self.block_at(id, line, &tag).map(|b| (id, b))) {
+            let (loc, mapped) = match id.and_then(|id| self.block_at(id, line, &tag, at).map(|b| (id, b))) {
                 Some((id, b)) => {
                     let display = &self.sm.file(id).display;
                     (format!("{display}:{line}, in {}", self.block_desc(b)), Some((id, b)))

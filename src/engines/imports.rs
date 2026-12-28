@@ -687,8 +687,8 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
         let own = match (python, site.built) {
             (Some(PipFor::Passed(..)), _) => String::new(),
             _ if package != name => String::new(),
-            (_, Some(_)) => format!("; or, if it is a file of your own, put {name}.py in {}", dir.display()),
-            (_, None) => format!("; or, if it is a file of your own, put {name}.py next to {}", site.file),
+            (_, Some(_)) => format!("; or, if it is your own, put {name}.py (or the folder {name}) in {}", dir.display()),
+            (_, None) => format!("; or, if it is your own, put {name}.py (or the folder {name}) next to {}", site.file),
         };
         // A virtual environment made in the project (the file's folder or up to three above it),
         // but not named in a v2.toml; not another project's, whose v2.toml this run doesn't read.
@@ -1972,7 +1972,7 @@ mod tests {
     /// The hint for a module Python hasn't, without its end, which says where a file of your own goes.
     fn to_install(name: &str, dir: &Path, python: Option<&PipFor>) -> String {
         let hint = missing_package_hint(&format!("No module named '{name}'"), &site(dir), python).unwrap();
-        hint.strip_suffix(&format!("; or, if it is a file of your own, put {name}.py next to m.v2")).unwrap_or_else(|| panic!("{hint}")).to_string()
+        hint.strip_suffix(&format!("; or, if it is your own, put {name}.py (or the folder {name}) next to m.v2")).unwrap_or_else(|| panic!("{hint}")).to_string()
     }
 
     #[test]
@@ -1982,7 +1982,7 @@ mod tests {
         let hint = |m: &str, dir: &Path| missing_package_hint(m, &site(dir), None).unwrap();
         assert_eq!(hint("No module named 'os.pathh'; 'os' is not a package", &d), "'os' is a module, not a package, so it has no 'pathh': check the name after 'os.'");
         assert_eq!(hint("No module named 'xml.etreee'", &d), "'xml' is there, but has no 'etreee': check the name after 'xml.'");
-        let pip = "if 'numpy' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is a file of your own, put numpy.py next to m.v2";
+        let pip = "if 'numpy' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is your own, put numpy.py (or the folder numpy) next to m.v2";
         assert_eq!(hint("No module named 'numpy'", &d), pip);
         // A virtual environment V2 isn't told about, in the file's folder or above it.
         let proj = temp("venv");
@@ -2001,7 +2001,7 @@ mod tests {
         let venv_python = proj.join(".venv").join("bin").join("python");
         assert_eq!(
             missing_package_hint("No module named 'numpy'", &site(&proj), Some(&PipFor::Told(vec![venv_python.clone().into_os_string()]))),
-            Some(format!("if 'numpy' isn't misspelled, install it for the Python V2 uses: {} -m pip install numpy; or, if it is a file of your own, put numpy.py next to m.v2", venv_python.display()))
+            Some(format!("if 'numpy' isn't misspelled, install it for the Python V2 uses: {} -m pip install numpy; or, if it is your own, put numpy.py (or the folder numpy) next to m.v2", venv_python.display()))
         );
         // A helper of the project's own in a folder below.
         std::fs::create_dir_all(proj.join("stages").join("deep")).unwrap();
@@ -2101,7 +2101,7 @@ mod tests {
         );
         assert_eq!(
             hint("numpy", &sub, &sub, false),
-            "if 'numpy' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is a file of your own, put numpy.py next to m.v2"
+            "if 'numpy' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is your own, put numpy.py (or the folder numpy) next to m.v2"
         );
     }
 
@@ -2114,7 +2114,7 @@ mod tests {
         };
         assert_eq!(
             hint("prices"),
-            format!("if 'prices' isn't misspelled, install it with pip for the Python this program uses, /usr/bin/python3; or, if it is a file of your own, put prices.py in {}", d.display())
+            format!("if 'prices' isn't misspelled, install it with pip for the Python this program uses, /usr/bin/python3; or, if it is your own, put prices.py (or the folder prices) in {}", d.display())
         );
         assert_eq!(hint("bs4"), "if 'bs4' isn't misspelled, install its package, beautifulsoup4, with pip for the Python this program uses, /usr/bin/python3");
     }

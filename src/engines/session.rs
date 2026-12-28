@@ -1015,11 +1015,12 @@ impl Interp {
         Ok((out, names))
     }
 
-    /// Whether the line at `span` starts with ( [ or ` and the code line above it ends as an
-    /// expression can, so JavaScript, without a ; there, read the two as one (DOCS 4).
-    fn joined_line(&self, span: Span) -> bool {
-        let line = self.sm.line_text(span.file, span.line).trim_start();
-        if !line.starts_with(['(', '[', '`']) {
+    /// Whether the line at `span` starts with ( or [ and the code line above it ends as an
+    /// expression can, so JavaScript, without a ; there, read the two as one (DOCS 4). Not for a
+    /// bracket that is never closed, which a ; doesn't mend.
+    fn joined_line(&self, span: Span, message: &str) -> bool {
+        let unclosed = ["end of input", "<eof>", "Unexpected eof", "missing ) after"].iter().any(|m| message.contains(m));
+        if unclosed || !self.sm.line_text(span.file, span.line).trim_start().starts_with(['(', '[']) {
             return false;
         }
         let above = (1..span.line).rev().map(|n| self.sm.line_text(span.file, n).trim_end()).find(|l| !l.trim().is_empty());
@@ -1048,7 +1049,7 @@ impl Interp {
             }
             // A V2 error that crossed foreign code keeps its own frames, with the foreign ones
             // between the callback's and those below the request (9.6).
-            let foreign = self.foreign_frames(s, e).frames;
+            let foreign = self.foreign_frames(s, e, at).frames;
             if let (Some(x), false) = (Rc::get_mut(&mut err), foreign.is_empty()) {
                 let mut old: Vec<Rc<str>> = x.trace.take().map(|t| t.to_vec()).unwrap_or_default();
                 if old.is_empty() {
@@ -1089,7 +1090,7 @@ impl Interp {
             let hint = crate::build::packed::hint(&self.sessions[s].key, &err, "", Some(hint.into()));
             let _ = err.hint.set(hint.unwrap_or_default().into());
         }
-        let frames = self.foreign_frames(s, e);
+        let frames = self.foreign_frames(s, e, at);
         if &*err.kind == "ForeignError" {
             // A foreign exception's own simple fields (Node's `code: "ENOENT"`, the n of
             // `sys.exit(n)` as `exit_code`) are its data (9.6).
@@ -1113,7 +1114,7 @@ impl Interp {
         if let Some((span, b, innermost)) = frames.at {
             let lang = crate::syntax::scan::canonical_tag(&b.tag.text);
             // `const a = [1, 2]` then `[3, 4].forEach(…)`: JavaScript joined the two lines.
-            if &*err.kind == "ForeignError" && matches!(lang, "js" | "ts") && err.hint.get().is_none() && !message.contains("as part of the one above") && self.joined_line(span) {
+            if &*err.kind == "ForeignError" && matches!(lang, "js" | "ts") && err.hint.get().is_none() && !message.contains("as part of the one above") && self.joined_line(span, message) {
                 let _ = err.hint.set("JavaScript reads this line as part of the one above, as in a(…) or a[…]: end the line above with ;".into());
             }
             let _ = err.span.set(span);

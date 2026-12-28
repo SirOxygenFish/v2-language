@@ -132,19 +132,17 @@ if __name__ == "__main__":
     # ----------------------------------------------------------------------------------------
     # Errors
 
+    def v2error(type=None, message=None, data=None, lang=None, foreign_type=None):
+        return "Error" if type is None else type, "" if message is None else message, data, lang, foreign_type
+
     class V2Error(Exception):
         """Raised when a call into V2 fails or is refused (9.6, 9.8, 14.2)."""
 
-        def __init__(self, type=None, message=None, data=None, lang=None, foreign_type=None):
-            if message is None:  # one argument alone is the message, as for any other exception
-                type, message = None, "" if type is None else type
-            type = "Error" if type is None else type
-            Exception.__init__(self, message)
-            self.type = type
-            self.message = message
-            self.data = data
-            self.lang = lang
-            self.foreign_type = foreign_type
+        def __init__(self, *args, **named):
+            if len(args) == 1 and "message" not in named:  # it is the message, as for any other exception
+                args = (None, *args)
+            self.type, self.message, self.data, self.lang, self.foreign_type = v2error(*args, **named)
+            Exception.__init__(self, self.message)
             self._v2 = None  # the `error` tag it came as, sent back unchanged (9.6)
 
         def __reduce__(self):
@@ -1253,10 +1251,11 @@ if __name__ == "__main__":
             return None
 
     def exit_code(e):
-        """The code a SystemExit ends Python with: 1 for all but a whole number."""
-        if isinstance(e.code, int) and I64_MIN <= e.code <= I64_MAX:
-            return int(e.code)
-        return 0 if e.code is None else 1
+        """The code a SystemExit ends Python with, within V2's exit(): 1 for all but a whole number,
+        whose low 32 bits count."""
+        if not isinstance(e.code, int):
+            return 0 if e.code is None else 1
+        return (e.code + 2**31) % 2**32 - 2**31 if I64_MIN <= e.code <= I64_MAX else -1
 
     def own_data(e):
         """An exception's own simple fields, as e.data in V2 (9.6): sys.exit(n)'s n as exit_code,
@@ -1559,24 +1558,29 @@ if __name__ == "__main__":
                     d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
         return d[-1][-1]
 
-    def near_module(name):
+    def near_module(name, known={}):
         """An importable top-level module one edit from `name`, when `name` has six or more
-        characters (13.5): the standard library's, the built-in ones, and what sys.path holds."""
-        try:
-            found = {m.name for m in stdlib("pkgutil").iter_modules()}
-        except Exception:  # a packed program's Python may have no pkgutil (23.7)
-            found = set()
-        names = set(getattr(sys, "stdlib_module_names", ())) | set(sys.builtin_module_names) | found
+        characters (13.5): the standard library's, the built-in ones, and what sys.path holds.
+        `known`: the answers so far, for a program that tries a missing module many times."""
+        if name in known:
+            return known[name]
+        known[name] = None
         target = name.lower()
         # Stricter than V2's own rule: most such names are packages not installed yet, and short
         # package names sit one edit from a standard module (lxml, xml; httpx, http; PIL, pip).
         if len(target) < 6:
             return None
+        try:
+            found = {m.name for m in stdlib("pkgutil").iter_modules()}
+        except Exception:  # a packed program's Python may have no pkgutil (23.7)
+            found = set()
+        names = set(getattr(sys, "stdlib_module_names", ())) | set(sys.builtin_module_names) | found
         for c in sorted(names):
             # Not my-helper.py, which no module name reaches (package_hint says so).
             if c == name or not c.isidentifier() or (c.startswith("_") and not name.startswith("_")) or abs(len(c) - len(target)) > 1:
                 continue
             if osa(target, c.lower()) <= 1:
+                known[name] = c
                 return c
 
     # Modules only Windows' Python has (13.5): sys.stdlib_module_names lists every platform's, so

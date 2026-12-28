@@ -3,6 +3,9 @@ ValueError | bad age | null
 Error | only a message | null
 Error |  | null
 Error | no such user | null
+ValueError | bad age | null
+ValueError |  | null
+Error | no such user | null
 Error | no such user | null
 ValueError | bad age | null
 Error |  | null

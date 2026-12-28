@@ -51,6 +51,6 @@ for f in [() => @py { import zz_statistcs, statistcs }, () => @py { import stati
     }
 }
 print(hints[1] == hints[2])
-print("if 'statistcs' isn't misspelled, install it " in hints[1], "; or, if it is a file of your own, put statistcs.py " in hints[1])
+print("if 'statistcs' isn't misspelled, install it " in hints[1], "; or, if it is your own, put statistcs.py (or the folder statistcs) " in hints[1])
 // An error that Python didn't raise for a module has none.
 show(() => @py { raise ModuleNotFoundError("my own words", name="winreg") })

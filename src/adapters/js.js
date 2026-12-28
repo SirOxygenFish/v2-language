@@ -611,10 +611,10 @@ Module.syncBuiltinESMExports();
 // 3. A block can't end the worker; the original exit is kept for `bye` (9.10).
 process.exit = function (code) {
   const arg = code === undefined ? '' : String(code);
-  // V2's exit takes a whole number, which Node takes as a text too; it refuses anything else.
+  // V2's exit takes a whole number of 32 bits, as Node uses of one, a text too; it refuses anything else.
   const asked = (arguments.length ? code : process.exitCode) ?? 0;
   const n = typeof asked === 'string' && asked ? Number(asked) : asked;
-  const status = Number.isSafeInteger(n) ? n : 1;
+  const status = Number.isSafeInteger(n) ? n | 0 : 1;
   const err = new Error(`process.exit(${arg}) can't end V2's JavaScript worker; throw an error instead, or end the program with V2's exit(${arg || status ? status : ''})`);
   // As e.data.exit_code in V2 (9.6), so `catch (e) { exit(e.data.exit_code) }` ends as asked.
   err.exit_code = status;
@@ -1359,10 +1359,10 @@ const EXPLAIN = [
 
 // Where a body's code ends: the last line that isn't blank or a // comment, from 1, and the column
 // after its text. V8 and the stripper put an error at the end of the input on a blank line below it,
-// which can be the next block's, or give it no column (12.6).
+// which can be the next block's, or give it no column (12.6). (A line with a ` may start in a text.)
 function codeEnd(src) {
   const lines = src.split('\n');
-  const last = Math.max(0, lines.findLastIndex((l) => !/^\s*(?:\/\/.*)?$/.test(l)));
+  const last = Math.max(0, lines.findLastIndex((l) => !/^\s*(?:\/\/[^`]*)?$/.test(l)));
   return [last + 1, textEnd(lines[last])];
 }
 const textEnd = (text) => [...text.trimEnd()].length + 1;
@@ -1464,8 +1464,7 @@ function stripTypes(src, m) {
     if (snippet) [line, col] = [snippet[0], codePointAtWidth(bodyLine(snippet[0]), snippet[1], 4)];
     else if (marker) [line, col] = [Number(marker[1]), Number(marker[2])];
     else if (header) [line, col] = [Number(header[1]), codePointAtWidth(bodyLine(Number(header[1])), header[2]?.length)];
-    if (line !== null && !bodyLine(line).trim()) [line, col] = codeEnd(src);
-    else if (line >= codeEnd(src)[0]) col ??= textEnd(bodyLine(line));
+    if (line >= codeEnd(src)[0]) [line, col] = line === codeEnd(src)[0] && col ? [line, col] : codeEnd(src);
     if (line !== null) err.v2Frame = { file: m.file, line: m.line + line - 1, col, func: null };
     err.stack = stack || 'SyntaxError: ' + err.message;
     const hint = stripHint(e && e.code, message, null);

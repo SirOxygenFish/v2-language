@@ -13,4 +13,9 @@ SyntaxError 67 13 block_ends.v2:67, in @lua lua_after
 SyntaxError 78 25 block_ends.v2:78, in @py block at block_ends.v2:76
 SyntaxError 82 true block_ends.v2:82, in @ts block at block_ends.v2:80
 SyntaxError 87 true block_ends.v2:87, in @ts block at block_ends.v2:85
+SyntaxError 92 33 block_ends.v2:92, in @py block at block_ends.v2:92
+SyntaxError 93 33 block_ends.v2:93, in @js block at block_ends.v2:93
+SyntaxError 94 true block_ends.v2:94, in @ts block at block_ends.v2:94
+SyntaxError 95 32 block_ends.v2:95, in @lua block at block_ends.v2:95
+SyntaxError 99 true block_ends.v2:99, in @ts block at block_ends.v2:98
 1

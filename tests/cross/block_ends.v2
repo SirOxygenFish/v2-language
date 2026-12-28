@@ -1,9 +1,9 @@
 // requires: py js ts lua
 // exit: 1
-// stderr: block_ends.v2:102:5: ForeignError: SyntaxError: 
+// stderr: block_ends.v2:115:5: ForeignError: SyntaxError: 
 // stderr:     end
 // stderr:     ^
-// stderr: at block_ends.v2:102, in @lua last
+// stderr: at block_ends.v2:115, in @lua last
 // A syntax error that a language finds only at the end of its input is on the block's last line of
 // code, where that ends, in a frame that names the block: not on a later line, which can be the
 // next block's, nor at the call that loads the block (INTERNALS 12.6). Lua has no columns.
@@ -88,6 +88,19 @@ show_ts(() => @ts {
         Red,
     }
 }, 5, 16)
+// The correct block first.
+show(() => [@py { 1 }, @py { 1 + }])
+show(() => [@js { 1 }, @js { 1 + }])
+show_ts(() => [@js { 1 }, @ts { 1 + }], 33, 36)
+show(() => [@lua { 1 }, @lua { 1 + }])
+// A comment on the very last line.
+func comment_last() {
+@ts ```
+    const n: number = Math.max(1,
+    // the rest
+```
+}
+show_ts(comment_last, 5, 34)
 // Uncaught: from the call that loads the block, with a correct one before it.
 @lua fine {
     function f() return 1 end
