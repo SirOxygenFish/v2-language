@@ -1,2 +1,3 @@
 ZeroDivisionError py 44 shared_line.v2:6, in @py block at shared_line.v2:6
 error lua 45 shared_line.v2:11, in @lua block at shared_line.v2:11
+true true

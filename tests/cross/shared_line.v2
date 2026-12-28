@@ -12,3 +12,12 @@ try {
 } catch e {
     print(e.foreign_type, e.lang, e.col, e.trace[0])
 }
+// Lua up to 5.4.4 gives a division by zero no line of its own: the block's first, then.
+try {
+    @lua(x: 0) {
+        local y = 10 // x
+        return y
+    }
+} catch e {
+    print(e.line in [17, 18], e.trace[0].ends_with(", in @lua block at shared_line.v2:17"))
+}

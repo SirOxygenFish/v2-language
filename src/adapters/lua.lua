@@ -112,7 +112,7 @@ local OPEN = setmetatable({}, {__mode = "k"})   -- coroutine -> its calls into V
 local UNITS = {}        -- wire unit id -> {env, kinds} (definitions) or {mod, name, kinds} (modules)
 local PENDING = {}      -- unit -> weak env -> {alias -> {stub, name}}: same-session stubs to replace
 local KNOWN_SRC = {}    -- short_src of a block chunk -> .v2 path
-local EXPRESSIONS = setmetatable({}, {__mode = "k"})   -- chunk of a block that is one expression -> its {line, code}
+local CHUNKS = setmetatable({}, {__mode = "k"})   -- chunk of a block -> its {line}, and code if it is one expression
 local RELQ = {}         -- callable ids whose stubs died
 local OUT_SEGS, OUT_N, OUT_SIZE = {}, 0, 0
 local OUT_ID = 0
@@ -948,9 +948,12 @@ local function collect_frames(level)
     end
     local file = info.source ~= ADAPTER_SOURCE and info.source:match("^[@=](.*)")
     if file and info.what ~= "C" and info.currentline and info.currentline > 0 then
-      local line, expr = info.currentline, EXPRESSIONS[info.func]
-      if expr then   -- Lua gives its last step the line of the `)` below it (compile)
-        line = math.min(line, code_end(expr.code, expr.line))
+      local line, chunk = info.currentline, CHUNKS[info.func]
+      if chunk then
+        -- Lua up to 5.4.4 gives a division by zero the line of an earlier step: the chunk's first
+        -- is on line 1. Every Lua gives an expression's last step that of the `)` below it (compile).
+        line = math.max(line, chunk.line)
+        if chunk.code then line = math.min(line, code_end(chunk.code, chunk.line)) end
       end
       frames[#frames + 1] = {file = file, line = line,
                              func = info.what ~= "main" and (info.name or "?") or nil}
@@ -1271,9 +1274,7 @@ local function compile(source, file, line, env, value)
   local prefix = string.rep("\n", math.max(0, line - 1))
   local chunkname = "@" .. file
   local fn, in_parens = load(prefix .. "return (" .. source .. "\n)", chunkname, "t", env)
-  if fn then
-    EXPRESSIONS[fn] = {line = line, code = source}
-  else
+  if not fn then
     local err
     fn, err = load(prefix .. source, chunkname, "t", env)
     if not fn then
@@ -1308,6 +1309,7 @@ local function compile(source, file, line, env, value)
     end
   end
   KNOWN_SRC[debug.getinfo(fn, "S").short_src] = file
+  CHUNKS[fn] = {line = line, code = not in_parens and source}
   return fn
 end
 
