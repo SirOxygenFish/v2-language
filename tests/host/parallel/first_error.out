@@ -14,3 +14,5 @@ ValueError: parallel() argument 'workers' must be at least 1, got 0
 TypeError: parallel() argument 'workers' must be an int or null, got float
 Error: parallel(): the copy of the program running items[1] ended without its result (killed by signal 9 (SIGKILL))
 parallel(): f(items[0]) returned a func at [1].data[1]["f"]: only data comes back from a copy of the program (null, bool, int, float, str, bytes, list, dict, error)
+true
+true

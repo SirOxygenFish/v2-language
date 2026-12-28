@@ -3095,6 +3095,29 @@ termios.tcsetattr(0, termios.TCSANOW, saved)
     assert!(find(&seen, b"\x1b[?25h").is_none(), "v2 wrote to the pager's terminal: {shown}");
 }
 
+/// 5.15: a copy that `parallel` stops as it starts, its stdout still the program's, doesn't put the terminal back.
+#[test]
+fn a_stopped_copy_leaves_the_terminal_alone() {
+    needs!("c");
+    const APP: &str = "for i in 0..40 {\n    try { parallel(range(8), x => { if x == 0 { throw \"one\" } }) } catch { }\n}\nprint(\"done\")\n";
+    let home = home_with(&[("app.v2", APP)]);
+    ok(run_in_home(&home.0, &["build", "app.v2"], &[]));
+    for built in [false, true] {
+        let mut cmd = if built { program_command(&home.0.join("app"), &home.0) } else { v2_command(&home.0) };
+        if !built {
+            cmd.arg("app.v2").current_dir(&home.0);
+        }
+        let mut pty = Pty::open(80, 24);
+        pty.attach(&mut cmd);
+        let mut child = cmd.spawn().expect("start the program");
+        drop(cmd);
+        let mut seen = Vec::new();
+        let status = pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(30));
+        pty.drain(&mut seen);
+        assert_eq!((status.and_then(|s| s.code()), String::from_utf8_lossy(&seen).as_ref()), (Some(0), "done\r\n"), "built: {built}");
+    }
+}
+
 #[test]
 fn ends_other_than_the_normal_one_show_the_cursor_again() {
     // DOCS 4.6, INTERNALS 6.5 (round 22, the second review, issue 3): a block that hid the cursor,

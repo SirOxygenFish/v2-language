@@ -551,10 +551,11 @@ static void stop(int sig) {
     }
     /* What is held goes out under the output lock, so no other writer has it half written; all
      * of it within half a second, as v2's interrupt path waits at most that long for a reader
-     * that stopped reading (this thread may be the one stopped inside a write, holding it). */
+     * that stopped reading (this thread may be the one stopped inside a write, holding it). A
+     * copy's is dropped with it, and the terminal is the program's. */
     double t0 = v2_now();
     int locked = 0;
-    while (!(locked = pthread_mutex_trylock(&out_mu) == 0) && v2_now() - t0 < 0.5) {
+    while (!v2_in_copy && !(locked = pthread_mutex_trylock(&out_mu) == 0) && v2_now() - t0 < 0.5) {
         struct timespec ts = {0, 10 * 1000 * 1000};
         nanosleep(&ts, NULL);
     }
@@ -572,7 +573,7 @@ static void stop(int sig) {
         }
         out_len = 0;
     }
-    restore_terminal();
+    if (!v2_in_copy) restore_terminal();
     /* Ended by the signal itself, which a shell shows as 128 + its number; SIGQUIT without a
      * core file. */
     if (sig == SIGQUIT) {

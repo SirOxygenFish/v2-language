@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
+void v2_stop_signals(int how, sigset_t *old); /* builtins.c */
 void v2_stdin_take(Buf *b);
 int v2_same_stream(void);
 
@@ -276,9 +277,10 @@ static void path_text(Buf *b, int n) {
     }
 }
 
-_Noreturn static void copy_main(List *items, V f, int site, int k, int pipe_w, uint64_t *board, int same, pid_t parent) {
+_Noreturn static void copy_main(List *items, V f, int site, int k, int pipe_w, uint64_t *board, int same, pid_t parent, const sigset_t *mask) {
     v2_out_in_copy();
     v2_in_copy = 1;
+    pthread_sigmask(SIG_SETMASK, mask, NULL);
     v2_copy_count = 0;
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (getppid() != parent) _exit(1);
@@ -556,6 +558,10 @@ int v2b_parallel(V *a, int site, V *out) {
     int nc = 0, why = 0;
     pid_t parent = getpid();
     v2_out_fork_lock(1);
+    /* The stop signals wait while this thread has the lock: `stop` waits half a second for it, so a
+     * copy stopped before it let go of it (an item failed at once) took that long to end. */
+    sigset_t mask;
+    v2_stop_signals(SIG_BLOCK, &mask);
     for (int k = 0; k < w; k++) {
         int p[2];
         if (pipe2(p, O_CLOEXEC) != 0) {
@@ -567,7 +573,7 @@ int v2b_parallel(V *a, int site, V *out) {
             v2_look_later();
             for (int j = 0; j < nc; j++) close(cs[j].fd);
             close(p[0]);
-            copy_main(items, a[1], site, k, p[1], board, same, parent);
+            copy_main(items, a[1], site, k, p[1], board, same, parent, &mask);
         }
         if (pid < 0) {
             why = errno;
@@ -579,6 +585,7 @@ int v2b_parallel(V *a, int site, V *out) {
         cs[nc++] = (Copy){pid, p[0], {0}, 0, 0};
     }
     v2_out_fork_lock(0);
+    pthread_sigmask(SIG_SETMASK, &mask, NULL);
     /* (A smaller table isn't freed: Ctrl+Z may be reading it on another thread.) */
     static int room;
     if (nc > room) v2_copy_pids = v2_alloc(sizeof(pid_t) * (size_t)(room = nc));

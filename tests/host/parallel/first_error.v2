@@ -40,3 +40,21 @@ func in_data(x) {
     return [1, error("E", "m", [0, {f: len}])]
 }
 try { parallel([0], in_data) } catch e { print(e.message) }
+// A failure ends the call at once, also when another copy is only just starting: a built program
+// waited half a second for such a copy, so these took it ten.
+let began = time()
+for i in 0..20 {
+    try { parallel([1, 2, 3, 4], x => { if x == 1 { throw "one" } }) } catch { }
+}
+print(time() - began < 5)
+// Nor does one that is printing hold it up: it was stopped while it held the lock of its own output.
+began = time()
+for i in 0..20 {
+    try {
+        parallel(range(8), x => {
+            if x == 0 { throw "one" }
+            for k in 0..2000 { print("item", x, "line", k) }
+        })
+    } catch { }
+}
+print(time() - began < 2)

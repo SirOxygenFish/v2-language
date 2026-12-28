@@ -698,7 +698,6 @@ mod copies {
                 libc::close(null);
             }
         }
-        watch.in_copy();
         // What the run had read ahead of input() isn't the copy's.
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         // SAFETY: new memfds, put in place of stdout and stderr.
@@ -712,6 +711,8 @@ mod copies {
             libc::dup2(err, 2);
             (out, err)
         };
+        // (Not sooner: a stop puts back the settings of the terminal it finds.)
+        watch.in_copy();
         let n = items.len() as u64;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loop {
             if board.stop().load(Ordering::SeqCst) != 0 {
