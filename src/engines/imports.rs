@@ -1233,13 +1233,9 @@ impl Interp {
         if matches!(canonical_tag(l), "py" | "js" | "ts") {
             return format!("{what} — did you mean @{l}? (from @{l} takes the names this file's @{l} blocks export)");
         }
-        // `from lib` for `import "./lib.v2" as lib`: the hint says what lib is (`alias_hint`).
-        if self.files[&file].modules.contains_key(l) {
+        // `from lib` for `import "./lib.v2" as lib`, or for that file alone: the hint says what lib is (`alias_hint`).
+        if self.files[&file].modules.contains_key(l) || self.beside(file, l) {
             return what;
-        }
-        // A V2 file beside this one.
-        if self.sm.folder(file).join(format!("{l}.v2")).is_file() {
-            return format!("{what}: a V2 file is imported with import \"./{l}.v2\" as {l}, then {l}.{}", name.unwrap_or("name"));
         }
         // A package written without its language: npm's when node_modules has it.
         if npm_has(&self.sm.folder(file), l) {
@@ -1295,9 +1291,16 @@ impl Interp {
         self.engine_key(&tag.text).map_or_else(|| fail("UnknownLangError", self.registry.unknown_message(&tag.text)), Ok)
     }
 
+    /// Whether `file`'s folder has another V2 file `name`.v2. (A first try of numpy is often called numpy.v2.)
+    fn beside(&self, file: FileId, name: &str) -> bool {
+        let path = self.sm.folder(file).join(format!("{name}.v2"));
+        path != self.sm.file(file).path && path.is_file()
+    }
+
     /// `import { total } from lib.wrap` (or `from lib`) where the file has `import "./lib.v2" as
     /// lib`: its first word reads as an engine's tag or a block's label, so the error's hint says
     /// what `lib` is (13.1). `block`: the `@import` is a block's, whose code can't name `lib`.
+    /// `from lib` beside a lib.v2 that isn't imported gets the import too.
     fn alias_hint(&self, imp: &EngineImport, f: Flow, block: bool) -> Flow {
         let Flow::Error(e) = &f else { return f };
         let first = match &imp.selector {
@@ -1311,14 +1314,17 @@ impl Interp {
             "ImportError" => e.message.starts_with(&format!("no block in this file is labeled '{a}'")),
             _ => false,
         };
-        if let Some(path) = self.files.get(&imp.span.file).and_then(|s| s.modules.get(a)).filter(|_| about) {
+        let known = self.files.get(&imp.span.file).and_then(|s| s.modules.get(a));
+        let there = || (&*e.kind == "ImportError" && self.beside(imp.span.file, a)).then(|| format!("./{a}.v2"));
+        if let Some(path) = about.then(|| known.map(|p| p.to_string()).or_else(there)).flatten() {
             // The first name asked for; the whole module for `import lib.x as y`.
             let first = match &imp.items {
                 ImportItems::Names(list) => list.first().map(|i| i.name.clone()),
                 ImportItems::Module(_) => None,
             };
             // The path as a literal again: `"..\\lib.v2"` for a backslash.
-            let module = format!("{a} is a V2 module (import {} as {a})", crate::runtime::value::quoted_text(path));
+            let import = format!("import {} as {a}", crate::runtime::value::quoted_text(&path));
+            let module = if known.is_some() { format!("{a} is a V2 module ({import})") } else { format!("{a}.v2 is a V2 file (write {import})") };
             let hint = if block {
                 // A block's code reaches V2's names only through `from v2` (13.7).
                 let name = first.as_deref().unwrap_or("name");

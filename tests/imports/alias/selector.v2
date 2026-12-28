@@ -37,6 +37,12 @@ show(() => {
         @import { total } from lib
     }
 })
+// A V2 file beside this one that isn't imported.
+show(() => {
+    @py {
+        @import { a } from not_a_tag
+    }
+})
 // An alias only a function's body imports isn't this one's.
 func elsewhere() {
     import "./fixtures/lib.v2" as inner

@@ -259,12 +259,12 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
 
 /// `import "lodash" as x`, a package's name where a file's path goes, or its selector in quotes
 /// (`"js.lodash"`): how a package is imported (DOCS 3.10). `None` for what may name a file: another
-/// path with a `.`, and one with a `/`, unless that is how npm names it (`@scope/pkg`) or
+/// path with a `.` (`js.v2` too), and one with a `/`, unless that is how npm names it (`@scope/pkg`) or
 /// node_modules has the package (`lodash/fp`).
 fn package_hint(folder: &Path, spec: &str) -> Option<String> {
     use crate::engines::imports::{npm_has, py_dotted};
     use crate::syntax::parser::{alias_for, package_selector};
-    if let Some((lang @ ("py" | "js"), name)) = spec.split_once('.') {
+    if let Some((lang @ ("py" | "js"), name)) = spec.split_once('.').filter(|(_, name)| !name.is_empty() && !spec.ends_with(".v2")) {
         let what = if lang == "py" { "a Python module" } else { "an npm package" };
         return Some(format!("{what} is imported with import {} as {}", package_selector(&format!("\"{spec}\""))?, alias_for(name)));
     }
