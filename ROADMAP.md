@@ -316,8 +316,8 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
   - less memory, disk and time: lists of numbers with 8 bytes an item in built programs (a sieve of
     20 million takes 22 MB, not 308), their texts read eight bytes at a time, files and what `exec`
     gives in memory once instead of twice, loops over a text's lines without a list of them, a first
-    run with much data or many functions in 28 to 41% less memory and less than half of the time (a
-    million functions 390 MB, 660 before), big values made again and again without new memory from
+    run with much data or many functions in 15 to 40% less memory and about half of the time (a
+    million functions 380 MB, 640 before), big values made again and again without new memory from
     the system each time (1.5 to 10 times as fast), memory that values of one size had free for
     those of another, calls between languages on a single CPU in 13 to 16 µs (26 to 94 before); `v2`
     itself 7.8 MB (8.9), a built `print("hi")` 160 KB (430), and a cache that drops what 60 days
