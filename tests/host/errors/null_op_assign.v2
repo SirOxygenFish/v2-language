@@ -1,0 +1,65 @@
+// `x op= y` with a null on either side says where it came from, as `x = x op y` does, whatever x is; and so does `-x`,
+// as `0 - x` (INTERNALS 5.3).
+func nothing() { }
+func hint(f) {
+    try {
+        f()
+    } catch e {
+        return e.hint
+    }
+    return null
+}
+func same(what, f, g) {
+    let h = hint(f)
+    print(what, h != null && h == hint(g))
+}
+
+let total = 1
+let lost = nothing()
+let d = {n: 1, none: null}
+let xs = [1, null]
+const LIMIT = nothing()
+same("name", () => { total += nothing() }, () => { total = total + nothing() })
+same("name's own", () => { lost += total }, () => { lost = lost + total })
+same("name and name", () => { total -= lost }, () => { total = total - lost })
+same("member", () => { d.n *= nothing() }, () => { d.n = d.n * nothing() })
+same("member's own", () => { d.none /= 2 }, () => { d.none = d.none / 2 })
+same("item", () => { xs[0] %= lost }, () => { xs[0] = xs[0] % lost })
+same("item's own", () => { xs[1] += "x" }, () => { xs[1] = xs[1] + "x" })
+same("constant", () => { LIMIT += 1 }, () => { LIMIT = LIMIT + 1 })
+same("builtin", () => { print += lost }, () => { print = print + lost })
+same("minus name", () => -lost, () => 0 - lost)
+same("minus call", () => -nothing(), () => 0 - nothing())
+
+// A function's own names (the loop is for machine code).
+func own(k) {
+    let n = 1
+    let none = nothing()
+    for i in 0..5000 {
+        n += i
+    }
+    if k == 0 { n += nothing() }
+    if k == 1 { n = n + nothing() }
+    if k == 2 { none += 1 }
+    if k == 3 { none = none + 1 }
+    if k == 4 { none -= n }
+    if k == 5 { none = none - n }
+    if k == 6 { n = -none }
+    if k == 7 { n = 0 - none }
+}
+for k in [0, 2, 4, 6] {
+    same("own ${k}", () => own(k), () => own(k + 1))
+}
+
+// Outside a function.
+try { total += nothing() } catch e { print("top name", e.hint == hint(() => total + nothing())) }
+try { lost += 1 } catch e { print("top name's own", e.hint == hint(() => lost + 1)) }
+try { d.n += nothing() } catch e { print("top member", e.hint == hint(() => d.n + nothing())) }
+try { xs[1] += 1 } catch e { print("top item's own", e.hint == hint(() => xs[1] + 1)) }
+try { print(-lost) } catch e { print("top minus", e.hint == hint(() => 0 - lost)) }
+
+// What is null in an item or a member has no source to name: the message says it alone.
+print(hint(() => -d.none), hint(() => -xs[1]))
+// No null, no such hint; and nothing was assigned.
+print(hint(() => { total += "x" }), hint(() => { xs[0] -= [] }), hint(() => -"5"))
+print(total, lost, d, xs)

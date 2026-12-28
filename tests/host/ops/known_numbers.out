@@ -97,6 +97,7 @@ read first: [6, true, 600]
 [8, 14.5]
 a number: 2
 an op= that fails: 454:7 TypeError: unsupported operand types for +: 'int' and 'null'
+  hint: one side is null: a function without return gives null, and so does input() when the input has ended
 a name like a number's: 463:12 NameError: 'totol' is not declared — did you mean 'total'?
 one before it is there: 467:15 NameError: 'rtaio' is not declared
 ["let go", [199], {"k": true}]

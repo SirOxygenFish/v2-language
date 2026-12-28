@@ -399,7 +399,8 @@ int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out) {
     if (binop(op, *a, *b, &r)) {
         /* `doppelt(4) + 1` with a doppelt that has no return: where the null came from (5.3) */
         if (a->t == T_NULL || b->t == T_NULL) {
-            int h = a->t == T_NULL ? ha : hb;
+            int left = a->t == T_NULL, h = left ? ha : hb;
+            if (h < 0 && site >= 0) h = (left ? v2_prog->sites[site].ha : v2_prog->sites[site].hb) - 1; /* (of an op=) */
             if (h >= 0) v2_set_hint(v2_prog->hints[h]);
         }
         v2_rel(a);
@@ -444,6 +445,8 @@ int v2_neg(V *a, int site, V *out) {
     }
     if (V2_HANDLE(*a)) v2_handle_fail(*a, "-h", "-h", "-h", "bad operand type for unary -: '%s'", v2_type_name(*a));
     else v2_fail("TypeError", "bad operand type for unary -: '%s'", v2_type_name(*a));
+    int h = a->t == T_NULL ? v2_prog->sites[site].hb : 0;
+    if (h) v2_set_hint(v2_prog->hints[h - 1]);
     v2_rel(a);
     return v2_raise(site);
 }

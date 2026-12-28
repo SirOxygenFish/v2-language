@@ -589,7 +589,7 @@ impl Compiler {
                 }
                 match op {
                     UnOp::Neg => {
-                        let site = self.site(*span, Node::None);
+                        let site = self.site(*span, Node::Expr(e));
                         self.emit(Op::Neg { dst, a, site });
                     }
                     UnOp::Not => {
@@ -1163,7 +1163,7 @@ impl Compiler {
             }
             StmtKind::Assign { target: Target::Name(_, loc), op: Some((op, op_span)), value } => match self.place(*loc) {
                 Place::Reg(r) if !self.is_const(r) && Self::imm(value).is_some() => {
-                    let site = self.site(*op_span, Node::None);
+                    let site = self.site(*op_span, Node::Stmt(s));
                     self.emit(Op::CompoundI { op: *op, r, imm: Self::imm(value).expect("checked"), site });
                 }
                 Place::Reg(r) if !self.is_const(r) => {
@@ -1171,7 +1171,7 @@ impl Compiler {
                     if rt {
                         self.pop_live();
                     }
-                    let site = self.site(*op_span, Node::None);
+                    let site = self.site(*op_span, Node::Stmt(s));
                     self.emit(Op::Compound { op: *op, r, rhs, site });
                     if rt {
                         self.next_temp = rhs;

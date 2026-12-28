@@ -252,6 +252,22 @@ fn getenv_advice(var: Option<&str>) -> String {
     }
 }
 
+/// `null_hint` for what the target of an `op=` holds.
+pub(crate) fn target_null_hint(sm: &SourceMap, target: &Target) -> String {
+    let (kind, span) = match target {
+        Target::Name(n, loc) => (ExprKind::Name(n.text.clone(), *loc), n.span),
+        // (Nothing says where an item's or a member's came from.)
+        Target::Member(_, name) => (ExprKind::Null, name.span),
+        Target::Index(_, _, bracket) => (ExprKind::Null, *bracket),
+    };
+    null_hint(sm, &Expr { kind, span })
+}
+
+/// `null_hint` for `-x`, where the code says something: `x` is the only operand, and the error already says that it is null.
+pub(crate) fn neg_null_hint(sm: &SourceMap, x: &Expr) -> Option<String> {
+    matches!(x.kind, ExprKind::Call { .. } | ExprKind::Block(_) | ExprKind::Name(..)).then(|| null_hint(sm, x))
+}
+
 /// `x.items()`, `x.iteritems()`, `x.iterrows()`, `x.entries()`: a loop over pairs, which Python and
 /// JavaScript unpack (5.8). The method's name and the span of `x`.
 fn pairs_call(e: &Expr) -> Option<(&'static str, Span)> {
@@ -759,7 +775,7 @@ impl Interp {
                 env::write(env, *hops, *index, v).or_else(|e| self.write_failed(n, e, env))
             }
             // `i += 1`: ints added in place of the general path (overflow goes on to it).
-            StmtKind::Assign { target: target @ Target::Name(n, loc @ Loc::Slot { hops, index }), op: Some((op, op_span)), value } => {
+            StmtKind::Assign { target: target @ Target::Name(n, Loc::Slot { hops, index }), op: Some((op, op_span)), value } => {
                 // A right side that can't change anything (an int, a variable holding one): the
                 // order of the two reads doesn't matter, so the slot is updated under one borrow.
                 if let Some(q) = self.peek_int(value, env) {
@@ -767,7 +783,7 @@ impl Interp {
                         return Ok(());
                     }
                 }
-                self.compound_slot(target, n, *loc, *hops, *index, *op, *op_span, value, env)
+                self.compound_slot(target, n, *hops, *index, *op, *op_span, value, env)
             }
             StmtKind::Assign { target, op, value } => self.assign(target, *op, value, env),
             StmtKind::If { arms, else_ } => {
@@ -789,7 +805,7 @@ impl Interp {
     /// `x op= value` on a slot, the general way (5.3): ints added unless they overflow, else the
     /// compound path.
     #[allow(clippy::too_many_arguments)]
-    fn compound_slot(&mut self, target: &Target, n: &Name, loc: Loc, hops: u32, index: u32, op: BinOp, op_span: Span, value: &Expr, env: &Env) -> Exec<()> {
+    fn compound_slot(&mut self, target: &Target, n: &Name, hops: u32, index: u32, op: BinOp, op_span: Span, value: &Expr, env: &Env) -> Exec<()> {
         // Peeked, not read: a copy of a string held through `assign` would stop `s += t` from
         // growing it in place (5.3), making each append a copy of the whole.
         match env::read_int(env, hops, index) {
@@ -800,7 +816,7 @@ impl Interp {
                         return env::write(env, hops, index, Value::Int(r)).or_else(|e| self.write_failed(n, e, env));
                     }
                 }
-                self.compound(n, loc, op, op_span, Value::Int(p), rhs, env)
+                self.compound(target, (op, op_span), value, Value::Int(p), rhs, env)
             }
             _ => self.assign(target, Some((op, op_span)), value, env),
         }
@@ -943,19 +959,32 @@ impl Interp {
         }
     }
 
-/// `n op= rhs` once both sides are known (5.3): a string grows in place when it can
-    /// (`in_place`), else `old op rhs` is stored.
-    #[allow(clippy::too_many_arguments)]
-    fn compound(&mut self, n: &Name, loc: Loc, op: BinOp, op_span: Span, old: Value, rhs: Value, env: &Env) -> Exec<()> {
-        let old = match in_place(op, old, &rhs, |s, piece| match loc {
+    /// `target op= value`, a name's, once both sides are known (5.3): a string grows in place when it
+    /// can (`in_place`), else `old op rhs` is stored.
+    fn compound(&mut self, target: &Target, (op, op_span): (BinOp, Span), value: &Expr, old: Value, rhs: Value, env: &Env) -> Exec<()> {
+        let Target::Name(n, loc) = target else { unreachable!("a name's assignment") };
+        let old = match in_place(op, old, &rhs, |s, piece| match *loc {
             Loc::Slot { hops, index } => env::append_at(env, hops, index, s, piece),
             _ => Err(s),
         }) {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = self.at(ops::binop(op, &old, &rhs), op_span)?;
-        self.store(n, loc, new, env)
+        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed(f, target, value, (&old, &rhs), op_span))?;
+        self.store(n, *loc, new, env)
+    }
+
+    /// The error `f` of `old op rhs` in `target op= value`, at the operator, with where a null came from, as
+    /// `binary_values` has it.
+    #[cold]
+    #[inline(never)]
+    fn compound_failed(&self, f: Flow, target: &Target, value: &Expr, (old, rhs): (&Value, &Value), at: Span) -> Flow {
+        let hint = match (old, rhs) {
+            (Value::Null, _) => Some(target_null_hint(&self.sm, target)),
+            (_, Value::Null) => Some(self.null_hint(value)),
+            _ => None,
+        };
+        self.raise(f.hint(hint), at)
     }
 
     /// Store `new` in the variable `n` (5.6).
@@ -975,10 +1004,10 @@ impl Interp {
                     let new = self.eval(value, env)?;
                     self.store(n, *loc, new, env)
                 }
-                Some((op, op_span)) => {
+                Some(op) => {
                     let Some(old) = self.read(&n.text, *loc, env) else { return self.not_declared(&n.text, n.span, env, true) };
                     let rhs = self.eval(value, env)?;
-                    self.compound(n, *loc, op, op_span, old, rhs, env)
+                    self.compound(target, op, value, old, rhs, env)
                 }
             },
             Target::Member(obj, name) => {
@@ -988,11 +1017,11 @@ impl Interp {
                         let new = self.eval(value, env)?;
                         self.set_member_step(o, name, new)
                     }
-                    Some((op, op_span)) => {
+                    Some(op) => {
                         let old = self.member(&o, name);
                         let old = self.at(old, name.span)?;
                         let rhs = self.eval(value, env)?;
-                        self.member_compound_step(o, name, op, op_span, old, rhs)
+                        self.member_compound_step(o, target, &op, value, old, rhs)
                     }
                 }
             }
@@ -1004,11 +1033,11 @@ impl Interp {
                         let new = self.eval(value, env)?;
                         self.set_index_step(o, k, new, *bracket)
                     }
-                    Some((op, op_span)) => {
+                    Some(op) => {
                         let old = self.index(&o, &k, *bracket);
                         let old = self.at(old, *bracket)?;
                         let rhs = self.eval(value, env)?;
-                        self.index_compound_step(o, k, *bracket, op, op_span, old, rhs)
+                        self.index_compound_step(o, k, target, &op, value, old, rhs)
                     }
                 }
             }
@@ -1022,11 +1051,11 @@ impl Interp {
         self.at(r, name.span)
     }
 
-    /// `o.name op= rhs`, the old value read before `rhs` was evaluated: a string grows in place
-    /// where it can, else `old op rhs` is stored; `old` and `rhs` go before the store, `o`
-    /// after it.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn member_compound_step(&mut self, o: Value, name: &Name, op: BinOp, op_span: Span, old: Value, rhs: Value) -> Exec<()> {
+    /// `target op= value`, `o`'s member, the old value read before `value` gave `rhs`: a string
+    /// grows in place where it can, else `old op rhs` is stored; `old` and `rhs` go before the
+    /// store, `o` after it.
+    pub(super) fn member_compound_step(&mut self, o: Value, target: &Target, &(op, op_span): &(BinOp, Span), value: &Expr, old: Value, rhs: Value) -> Exec<()> {
+        let Target::Member(_, name) = target else { unreachable!("a member's assignment") };
         let old = match in_place(op, old, &rhs, |s, piece| match &o {
             Value::Dict(d) => grow_entry(d, &name.text, s, piece),
             _ => Err(s),
@@ -1034,7 +1063,7 @@ impl Interp {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = self.at(ops::binop(op, &old, &rhs), op_span)?;
+        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed(f, target, value, (&old, &rhs), op_span))?;
         drop(old);
         drop(rhs);
         self.set_member_step(o, name, new)
@@ -1046,9 +1075,10 @@ impl Interp {
         self.at(r, bracket)
     }
 
-    /// `o[k] op= rhs`, as `member_compound_step`.
+    /// `target op= value`, `o[k]`, as `member_compound_step`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn index_compound_step(&mut self, o: Value, k: Value, bracket: Span, op: BinOp, op_span: Span, old: Value, rhs: Value) -> Exec<()> {
+    pub(super) fn index_compound_step(&mut self, o: Value, k: Value, target: &Target, &(op, op_span): &(BinOp, Span), value: &Expr, old: Value, rhs: Value) -> Exec<()> {
+        let Target::Index(_, _, bracket) = target else { unreachable!("an item's assignment") };
         let old = match in_place(op, old, &rhs, |s, piece| match (&o, &k) {
             (Value::List(l), Value::Int(i)) => {
                 let mut items = l.borrow_mut();
@@ -1063,10 +1093,10 @@ impl Interp {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = self.at(ops::binop(op, &old, &rhs), op_span)?;
+        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed(f, target, value, (&old, &rhs), op_span))?;
         drop(old);
         drop(rhs);
-        self.set_index_step(o, k, new, bracket)
+        self.set_index_step(o, k, new, *bracket)
     }
 
     /// `while`: its body in a frame of its own each time, or in `shared` (`Body.reusable`), made
@@ -1441,6 +1471,15 @@ impl Interp {
         null_hint(&self.sm, e)
     }
 
+    /// The error `f` of `e`, a unary minus, with where a null came from (5.3). Its operand, `v`, goes after.
+    #[cold]
+    #[inline(never)]
+    fn neg_failed(&self, f: Flow, e: &Expr, v: Value) -> Flow {
+        let ExprKind::Unary(_, span, x) = &e.kind else { unreachable!("a unary minus") };
+        let hint = if matches!(v, Value::Null) { neg_null_hint(&self.sm, x) } else { None };
+        self.raise(f.hint(hint), *span)
+    }
+
     #[inline(never)]
     fn eval_other(&mut self, e: &Expr, env: &Env) -> Exec<Value> {
         self.guard(e.span)?;
@@ -1478,11 +1517,11 @@ impl Interp {
                 }
                 Value::dict(map)
             }
-            ExprKind::Unary(op, span, x) => {
+            ExprKind::Unary(op, _, x) => {
                 let v = self.eval(x, env)?;
                 match op {
                     UnOp::Not => Value::Bool(!v.truthy()),
-                    UnOp::Neg => self.at(ops::neg(&v), *span)?,
+                    UnOp::Neg => ops::neg(&v).map_err(|f| self.neg_failed(f, e, v))?,
                 }
             }
             ExprKind::Binary(op, span, a, b) => self.binary(*op, *span, a, b, env)?,

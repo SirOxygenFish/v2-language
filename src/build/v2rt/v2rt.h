@@ -273,8 +273,9 @@ typedef struct MTable {
 /* The program's tables, written by the compiler. */
 typedef struct Site {
     int file, line, col;
-    const char *text; /* the source line, as an uncaught error shows it above its caret (2.4) */
     int pad;          /* the caret's columns */
+    const char *text; /* the source line, as an uncaught error shows it above its caret (2.4) */
+    int ha, hb;       /* an op='s or a unary minus's: the hints for a null on its left and right, from 1 (0: none) */
 } Site;
 
 typedef struct Top {

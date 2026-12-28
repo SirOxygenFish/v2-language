@@ -541,7 +541,8 @@ impl<'a> Gen<'a> {
         let x = self.alloc();
         self.line(boxed(&format!("t[{x}]"), k, &old));
         let r = self.expr(value);
-        let site = self.site(span);
+        let hint = null_hint(self.sm, value);
+        let site = self.null_site(span, None, Some(hint));
         self.check(format!("v2_bin({}, &t[{x}], &t[{r}], {site}, -1, -1, &t[{x}])", op_name(op)));
         self.sure_kinds(k, infer::ALL, span, &format!("t[{x}]"));
         self.load(k, format!("t[{x}].{}", parts(k).1))

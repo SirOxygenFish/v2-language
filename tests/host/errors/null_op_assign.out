@@ -1,0 +1,23 @@
+name true
+name's own true
+name and name true
+member true
+member's own true
+item true
+item's own true
+constant true
+builtin true
+minus name true
+minus call true
+own 0 true
+own 2 true
+own 4 true
+own 6 true
+top name true
+top name's own true
+top member true
+top item's own true
+top minus true
+null null
+null null null
+1 null {"n": 1, "none": null} [1, null]

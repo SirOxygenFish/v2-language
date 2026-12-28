@@ -608,10 +608,8 @@ macro_rules! op_arms {
             }
             Op::Neg { dst, a, site } => {
                 let x = $s.get($code, $base, a);
-                let r = ops::neg(&x);
-                // The operand goes now, before an error leaves any scope (the walker's `?`).
-                drop(x);
-                let v = check!(site, $s.at(r, $code.sites[site as usize].span));
+                // Where it fails, the operand goes in `neg_failed`, before the error leaves any scope (the walker's `?`).
+                let v = check!(site, ops::neg(&x).map_err(|f| $s.neg_failed(f, $code.sites[site as usize].node.expr(), x)));
                 $s.put($base + dst as usize, v);
             }
             Op::Not { dst, a } => {
@@ -990,11 +988,11 @@ macro_rules! op_arms {
                 $s.put($base + o as usize + 1, old);
             }
             Op::CompoundMember { o, site } => {
-                let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), op: Some((op, op_span)), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                let StmtKind::Assign { target, op: Some(op), value } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
                 let rhs = $s.take_reg($base + o as usize + 2).expect("a value");
                 let old = $s.take_reg($base + o as usize + 1).expect("a value");
                 let ov = $s.take_reg($base + o as usize).expect("an object");
-                check!(site, $s.member_compound_step(ov, name, *op, *op_span, old, rhs));
+                check!(site, $s.member_compound_step(ov, target, op, value, old, rhs));
             }
             Op::IndexOld { o, site } => {
                 let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
@@ -1007,12 +1005,12 @@ macro_rules! op_arms {
                 $s.put($base + o as usize + 2, old);
             }
             Op::CompoundIndex { o, site } => {
-                let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), op: Some((op, op_span)), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                let StmtKind::Assign { target, op: Some(op), value } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
                 let rhs = $s.take_reg($base + o as usize + 3).expect("a value");
                 let old = $s.take_reg($base + o as usize + 2).expect("a value");
                 let k = $s.take_reg($base + o as usize + 1).expect("a key");
                 let ov = $s.take_reg($base + o as usize).expect("an object");
-                check!(site, $s.index_compound_step(ov, k, *bracket, *op, *op_span, old, rhs));
+                check!(site, $s.index_compound_step(ov, k, target, op, value, old, rhs));
             }
             Op::ConstSet { src, site } => {
                 let n = $code.sites[site as usize].node.name();
@@ -3297,25 +3295,25 @@ impl Interp {
     #[inline]
     #[allow(clippy::too_many_arguments)]
     fn compound_store(&mut self, code: &Code, base: usize, site: u32, captured: &Env, (hops, index): (u16, u16), old: Value, rhs: Value) -> Exec<()> {
-        let StmtKind::Assign { target: crate::syntax::ast::Target::Name(n, _), op: Some((op, op_span)), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+        let StmtKind::Assign { target: crate::syntax::ast::Target::Name(n, _), op: Some((op, _)), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
         if let (Value::Int(p), Value::Int(q)) = (&old, &rhs) {
             if let Some(r) = int_fast(*op, *p, *q) {
                 return env::write_int(captured, hops as u32, index as u32, r).or_else(|e| self.write_named(code, base, site, captured, n, e));
             }
         }
-        self.compound_env(code, base, site, captured, (hops, index), n, (*op, *op_span), old, rhs)
+        self.compound_env(code, base, site, captured, (hops, index), n, *op, old, rhs)
     }
 
     /// `n op= rhs` on an outer name past the int fast path, as `compound` and `store` do it: a
     /// string grows in place where it can, else `old op rhs` is written (a constant's error; an
     /// empty slot by name); `old` and `rhs` go after the store.
     #[allow(clippy::too_many_arguments)]
-    fn compound_env(&mut self, code: &Code, base: usize, site: u32, captured: &Env, (hops, index): (u16, u16), n: &Name, (op, op_span): (BinOp, Span), old: Value, rhs: Value) -> Exec<()> {
+    fn compound_env(&mut self, code: &Code, base: usize, site: u32, captured: &Env, (hops, index): (u16, u16), n: &Name, op: BinOp, old: Value, rhs: Value) -> Exec<()> {
         let old = match super::in_place(op, old, &rhs, |s, piece| env::append_at(captured, hops as u32, index as u32, s, piece)) {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = self.at(ops::binop(op, &old, &rhs), op_span)?;
+        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed_at(code, site, f, &old, &rhs))?;
         env::write(captured, hops as u32, index as u32, new).or_else(|e| self.write_named(code, base, site, captured, n, e))
     }
 
@@ -3333,16 +3331,22 @@ impl Interp {
     /// `r op= rhs` past the int fast path (5.3): as `compound_slot` and `compound` do it.
     #[inline(never)]
     fn compound_reg(&mut self, code: &Code, base: usize, site: u32, op: BinOp, r: u16, rhs: Value) -> Exec<()> {
-        let s = &code.sites[site as usize];
-        let op_span = s.span;
         let old = self.reg(base + r as usize).as_ref().expect("a declared local").clone();
         let old = match super::in_place(op, old, &rhs, |st, piece| env::grow(self.reg(base + r as usize).as_mut().expect("a declared local"), st, piece)) {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = self.at(ops::binop(op, &old, &rhs), op_span)?;
+        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed_at(code, site, f, &old, &rhs))?;
         let prev = self.reg(base + r as usize).replace(new);
         drop(prev);
         Ok(())
+    }
+
+    /// `compound_failed` for the statement of `site`.
+    #[cold]
+    #[inline(never)]
+    fn compound_failed_at(&self, code: &Code, site: u32, f: Flow, old: &Value, rhs: &Value) -> Flow {
+        let StmtKind::Assign { target, op: Some((_, op_span)), value } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+        self.compound_failed(f, target, value, (old, rhs), *op_span)
     }
 }

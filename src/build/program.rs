@@ -24,7 +24,7 @@ use super::packed::Ask;
 use super::typed::{infer, int_lit, sign, Held};
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
-use crate::runtime::interp::{lines_of, pairs_texts};
+use crate::runtime::interp::{lines_of, neg_null_hint, null_hint, pairs_texts, target_null_hint};
 use crate::runtime::methods::{MethodDef, BYTES_METHODS, DICT_METHODS, LIST_METHODS, STR_METHODS};
 use crate::runtime::value::Value;
 use crate::syntax::ast::*;
@@ -966,6 +966,8 @@ struct Gen<'a> {
     /// The literals that are data, by their C.
     likes: IndexSet<String>,
     sites: IndexMap<(usize, u32), String>,
+    /// By site, its hints for a null (`null_site`), from 1.
+    nulls: HashMap<usize, (usize, usize)>,
     names: IndexMap<(usize, u32, Rc<str>), String>,
     hints: IndexSet<String>,
     layouts: IndexSet<usize>,
@@ -1012,6 +1014,7 @@ impl<'a> Gen<'a> {
             nbytes: 0,
             likes: IndexSet::new(),
             sites: IndexMap::new(),
+            nulls: HashMap::new(),
             names: IndexMap::new(),
             hints: IndexSet::new(),
             layouts: IndexSet::new(),
@@ -1061,7 +1064,21 @@ impl<'a> Gen<'a> {
         if new {
             let _ = writeln!(self.decls, "const char X{x}[] = {};", c_string(self.excerpts[x].as_bytes()));
         }
-        self.sites.insert_full((file, span.lo), format!("{{{file}, {}, {}, X{x}, {pad}}}", span.line, span.col)).0
+        self.sites.insert_full((file, span.lo), format!("{file}, {}, {}, {pad}, X{x}", span.line, span.col)).0
+    }
+
+    /// The site of an operator with the hints for a null on its left and on its right, which the runtime looks up where it
+    /// fails (`Site.ha`).
+    fn null_site(&mut self, at: Span, left: Option<String>, right: Option<String>) -> usize {
+        let [ha, hb] = [left, right].map(|text| text.map_or(0, |t| self.hint(t) + 1));
+        let site = self.site(at);
+        self.nulls.insert(site, (ha, hb));
+        site
+    }
+
+    /// The site of `target op= value`.
+    fn op_site(&mut self, target: &Target, at: Span, value: &Expr) -> usize {
+        self.null_site(at, Some(target_null_hint(self.sm, target)), Some(null_hint(self.sm, value)))
     }
 
     fn hint(&mut self, text: String) -> usize {
@@ -1069,7 +1086,7 @@ impl<'a> Gen<'a> {
     }
 
     fn null_hint(&mut self, e: &Expr) -> usize {
-        let text = crate::runtime::interp::null_hint(self.sm, e);
+        let text = null_hint(self.sm, e);
         self.hint(text)
     }
 
@@ -1774,7 +1791,11 @@ impl<'a> Gen<'a> {
         // The functions' bodies need the tables above them.
         let _ = writeln!(out, "static const FileInfo FILES[] = {{{}}};", finfos.join(", "));
         let rows = |rows: Vec<&String>, none: &str| if rows.is_empty() { none.to_string() } else { rows.into_iter().map(|r| &r[..]).collect::<Vec<_>>().join(",\n    ") };
-        let _ = writeln!(out, "static const Site SITES[] = {{{}}};", rows(self.sites.values().collect(), "{0}"));
+        let sites: Vec<String> = self.sites.values().enumerate().map(|(i, s)| match self.nulls.get(&i) {
+            Some((ha, hb)) => format!("{{{s}, {ha}, {hb}}}"),
+            None => format!("{{{s}}}"),
+        }).collect();
+        let _ = writeln!(out, "static const Site SITES[] = {{{}}};", rows(sites.iter().collect(), "{0}"));
         let _ = writeln!(out, "static const NameSite NAMES[] = {{{}}};", rows(self.names.values().collect(), "{0}"));
         let hints: Vec<String> = self.hints.iter().map(|t| c_string(t.as_bytes())).collect();
         let _ = writeln!(out, "static const char *const HINTS[] = {{{}}};", rows(hints.iter().collect(), "NULL"));
@@ -2417,7 +2438,7 @@ impl<'a> Gen<'a> {
                             None => self.line(format!("v2_copy(&{lv}, &t[{old}]);")),
                         }
                         let r = self.expr(value);
-                        let opsite = self.site(op_span);
+                        let opsite = self.op_site(target, op_span, value);
                         let op = op_name(op);
                         // (What was read by name stays.)
                         let (read, general_op) = match ctx {
@@ -2436,7 +2457,7 @@ impl<'a> Gen<'a> {
                         let ctx = self.by_name();
                         self.check(format!("v2_get_old_r({ctx}, {ns}, &t[{old}])"));
                         let r = self.expr(value);
-                        let opsite = self.site(op_span);
+                        let opsite = self.op_site(target, op_span, value);
                         self.check(format!("v2_compound_store_r({ctx}, {}, {opsite}, {ns}, &t[{old}], &t[{r}])", op_name(op)));
                     }
                 }
@@ -2475,7 +2496,7 @@ impl<'a> Gen<'a> {
                             g.check(format!("v2_member_old(&t[{o}], {s}, {site}, &t[{old}])"));
                         });
                         let r = self.expr(value);
-                        let opsite = self.site(op_span);
+                        let opsite = self.op_site(target, op_span, value);
                         let general = |o, old| format!("v2_compound_member(&t[{o}], {s}, {}, {site}, {opsite}, &t[{old}], &t[{r}])", op_name(op));
                         self.in_place(at, &op_name(op), r, general(o, old), |g| {
                             let o = g.expr(obj);
@@ -2524,7 +2545,7 @@ impl<'a> Gen<'a> {
                             g.check(format!("v2_index_old(&t[{o}], &t[{k}], {site}, &t[{old}])"));
                         });
                         let r = self.expr(value);
-                        let opsite = self.site(op_span);
+                        let opsite = self.op_site(target, op_span, value);
                         let general = |o, k, old| format!("v2_compound_index(&t[{o}], &t[{k}], {}, {site}, {opsite}, &t[{old}], &t[{r}])", op_name(op));
                         self.in_place(at, &op_name(op), r, general(o, k, old), |g| {
                             let (o, k) = (g.expr(obj), g.expr(index));
@@ -3387,7 +3408,7 @@ impl<'a> Gen<'a> {
                 match op {
                     UnOp::Not => self.line(format!("{{ int b = !v2_truth(&t[{r}]); V2_SET(t[{r}], T_BOOL, i, b); }}")),
                     UnOp::Neg => {
-                        let site = self.site(*span);
+                        let site = self.null_site(*span, None, neg_null_hint(self.sm, x));
                         self.check(format!("v2_neg(&t[{r}], {site}, &t[{r}])"));
                     }
                 }
