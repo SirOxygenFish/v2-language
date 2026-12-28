@@ -37,6 +37,12 @@ const KWARGS_PARAM_HINT: &str = "V2 has no **kwargs parameter: take the options 
 /// or two (2.4).
 const FOR_NAMES_HINT: &str = "a for loop takes one name, or two (index or key, then item): for e in walk(d) { let root = e[0] … }, or loop in a @py block";
 
+/// V2's own error types (DOCS 3.9 and 10), which are no names for a `catch` (4.1).
+const ERROR_TYPES: [&str; 21] = [
+    "Error", "TypeError", "ValueError", "KeyError", "IndexError", "NameError", "ArityError", "IOError", "RecursionError", "ImportError", "AssertionError",
+    "UnknownLangError", "LangNotFoundError", "LangCrashError", "TimeoutError", "ExitError", "ConvertError", "BuildError", "ForeignError", "ProtocolError", "LibraryError",
+];
+
 /// What V2 writes for Python or JavaScript written out of habit, from the tokens where a syntax
 /// error stopped (4.3): `def f(`, `var x`, `and`, `x is None`, `i++`, `i--`, `===`, `if x:`,
 /// `function(x) {`, `class P {`, `switch x {`.
@@ -116,10 +122,16 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         }
         // `elif` or `else` with no `if` before it, or a second `else`.
         _ if matches!(tok(0), Some(Tok::Kw(Kw::Elif))) && starts(0) => "elif goes right after an if's }: if x { ... } elif y { ... }".into(),
-        _ if matches!(tok(0), Some(Tok::Kw(Kw::Else))) && matches!(tok(1), Some(Tok::RBrace)) => {
-            "an if has one else, at its end: for more cases, put elif x { ... } before it".into()
+        _ if matches!(tok(0), Some(Tok::Kw(Kw::Else))) && starts(0) => match closed_by(toks, i) {
+            Some(Kw::Else) => "an if has one else, at its end: for more cases, put elif x { ... } before it",
+            // Python's `try … except … else`.
+            Some(Kw::Try | Kw::Catch | Kw::Finally) => "V2's try has no else: put that code at the end of the try's body",
+            _ => "else goes right after an if's }: if x { ... } else { ... }",
         }
-        _ if matches!(tok(0), Some(Tok::Kw(Kw::Else))) && starts(0) => "else goes right after an if's }: if x { ... } else { ... }".into(),
+        .into(),
+        _ if matches!(tok(0), Some(Tok::Kw(Kw::Catch))) && closed_by(toks, i) == Some(Kw::Catch) => {
+            "a try has one catch, for every error: catch e { … }, then test e.type".into()
+        }
         // `quadrat(x) {`: a function written without func.
         _ if matches!(tok(0), Some(Tok::LBrace(_))) && matches!(tok(1), Some(Tok::Op(Op::RParen))) && {
             let j = line_start(toks, i);
@@ -140,12 +152,21 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         // `switch x {`, Python's `match x:`; `switch (x) {` parses as a call, then stops at `{`.
         (Some("switch" | "match"), Some(_), _) => "V2 has no switch or match: write if x == 1 { ... } elif x == 2 { ... } else { ... }".into(),
         _ if matches!(tok(0), Some(Tok::LBrace(_))) && first_word_of_line(toks, i) == Some("switch") => "V2 has no switch or match: write if x == 1 { ... } elif x == 2 { ... } else { ... }".into(),
-        // `raise ValueError("bad")`, `throw new Error("bad")`, `new Foo()`.
-        (Some("raise"), Some(kind), _) => format!("V2 throws an error with throw error(\"{kind}\", {})", message_after(toks, i)),
-        (Some("new"), Some(kind), _) if matches!(tok(2), Some(Tok::Kw(Kw::Throw))) => {
-            let message = message_after(toks, i);
-            format!("V2 has no new: throw error(\"{kind}\", {message}), or throw {message} for a plain Error")
-        }
+        // `raise ValueError("bad")`, `throw new Error("bad")`; `raise e` and `raise error("T", "m")`
+        // keep their value.
+        (Some("raise"), _, _) if matches!(tok(0), Some(Tok::Ident(_) | Tok::Str(_) | Tok::FStr(_))) => match error_type(toks, i) {
+            Some((kind, at)) => format!("V2 throws an error with throw error(\"{kind}\", {})", message_after(toks, at)),
+            None => format!("V2 throws an error with throw {}", written(toks, i, sm)),
+        },
+        (Some("new"), Some(_), _) if matches!(tok(2), Some(Tok::Kw(Kw::Throw))) => match error_type(toks, i) {
+            Some((kind, at)) => {
+                let message = message_after(toks, at);
+                format!("V2 has no new: throw error(\"{kind}\", {message}), or throw {message} for a plain Error")
+            }
+            None => format!("V2 has no new: throw {}", written(toks, i, sm)),
+        },
+        // `new Error("bad")` as a value, `new Foo()`.
+        (Some("new"), Some(kind), _) if ERROR_TYPES.contains(&kind) => format!("V2 has no new: make an error with error(\"{kind}\", {})", message_after(toks, i)),
         (Some("new"), Some(kind), _) => format!("V2 has no new: call it, as in {kind}(…)"),
         // Python's `"big" if x > 2 else "small"`.
         // `if x = 2 {`, `while x = 1 {`: a comparison written with one `=`.
@@ -419,6 +440,36 @@ fn from_import_hint(toks: &[Token]) -> Option<String> {
         return None;
     }
     Some(format!("V2 imports names with import {{ {} }} from py.{module}", names.join(", ")))
+}
+
+/// The error type that `raise ValueError(…)` or `throw new errors.NotFound(…)` names at `toks[i]`,
+/// and where its last word is: a name with a capital that this file doesn't declare.
+fn error_type(toks: &[Token], i: usize) -> Option<(&str, usize)> {
+    let mut at = i;
+    while let (Some(Tok::Op(Op::Dot)), Some(Tok::Ident(_))) = (toks.get(at + 1).map(|t| &t.tok), toks.get(at + 2).map(|t| &t.tok)) {
+        at += 2;
+    }
+    let Tok::Ident(w) = &toks[at].tok else { return None };
+    let declares = |t: &[Token]| matches!((&t[0].tok, &t[1].tok), (Tok::Kw(Kw::Let | Kw::Const | Kw::Func), Tok::Ident(n)) if n == w);
+    let own = at == i && toks.windows(2).any(declares);
+    (w.starts_with(char::is_uppercase) && !own).then_some((&**w, at))
+}
+
+/// The value that starts at `toks[i]` as written: `e`, `"bad"`, `error("ValueError", "bad")`, with
+/// `(…)` for arguments over several lines.
+fn written(toks: &[Token], i: usize, sm: &SourceMap) -> String {
+    let text = |j: usize| sm.file(toks[i].span.file).text.get(toks[i].span.lo as usize..toks[j].span.hi as usize).unwrap_or_default().to_string();
+    let mut at = i;
+    loop {
+        match (toks.get(at + 1).map(|t| &t.tok), toks.get(at + 2).map(|t| &t.tok)) {
+            (Some(Tok::Op(Op::Dot)), Some(Tok::Ident(_))) => at += 2,
+            (Some(Tok::Op(Op::LParen)), _) => match closing(toks, at + 1) {
+                Some(end) if toks[end].span.line == toks[i].span.line => at = end,
+                _ => return text(at) + "(…)",
+            },
+            _ => return if text(at).contains('\n') { "\"text\"".into() } else { text(at) },
+        }
+    }
 }
 
 /// The message of `raise ValueError("bad")` as written (the string after `(`), else `"text"`.
@@ -945,9 +996,14 @@ impl<'a> Parser<'a> {
                             self.bump();
                         }
                         let n = self.expect_name("a name for the error")?;
+                        // Python's `except ValueError:`: that name would hold any error.
+                        if ERROR_TYPES.contains(&&*n.text) {
+                            let d = Diag::new(format!("expected a name for the error, found the error type `{}`", n.text), n.span);
+                            return Err(d.hint(format!("V2 catches every error: catch e {{ … }}, then test e.type == \"{}\"", n.text)));
+                        }
                         // TypeScript's `catch (e: Error)`, Java's `catch (Exception e)`, Python's
-                        // `Exception as e`.
-                        if matches!(self.peek(), Tok::Op(Op::Colon) | Tok::Ident(_) | Tok::Kw(Kw::As)) {
+                        // `Exception as e` and `(A, B)`; `e if …`.
+                        if matches!(self.peek(), Tok::Op(Op::Colon | Op::Comma) | Tok::Ident(_) | Tok::Kw(Kw::As | Kw::If)) {
                             let d = Diag::new(format!("expected {}, found {}", if paren { "`)`" } else { "`{`" }, self.peek()), self.span());
                             return Err(d.hint("V2 catches every error: catch e { … }, then test e.type"));
                         }
@@ -2524,6 +2580,65 @@ if x and x {
         // Not where a try's catch goes, and not for a mistake further in.
         assert_eq!(err("try {\n}\nwhlie true {\n}"), "try needs a catch or a finally");
         assert_eq!(err("tyrr(() => {\n    let = 5\n})"), "expected a name after `let`, found `=`");
+    }
+
+    #[test]
+    fn raise_and_throw_new_keep_the_error() {
+        // 2.4: only a name with a capital that the file doesn't declare is an error's type.
+        for (src, hint) in [
+            ("try {\n} catch e {\n    raise e\n}", "V2 throws an error with throw e"),
+            ("raise err.cause", "V2 throws an error with throw err.cause"),
+            ("raise \"bad\"", "V2 throws an error with throw \"bad\""),
+            ("raise error(\"ValueError\", \"bad port\")", "V2 throws an error with throw error(\"ValueError\", \"bad port\")"),
+            ("raise error(\"ValueError\",\n    \"bad port\")", "V2 throws an error with throw error(…)"),
+            ("let Bad = error(\"Bad\", \"x\")\nraise Bad", "V2 throws an error with throw Bad"),
+            ("raise ValueError", "V2 throws an error with throw error(\"ValueError\", \"text\")"),
+            ("raise errors.NotFound(\"gone\")", "V2 throws an error with throw error(\"NotFound\", \"gone\")"),
+            ("throw new error(\"ValueError\", \"x\")", "V2 has no new: throw error(\"ValueError\", \"x\")"),
+            ("throw new TypeError(\"x\")", "V2 has no new: throw error(\"TypeError\", \"x\"), or throw \"x\" for a plain Error"),
+            ("let e = new Error(\"x\")", "V2 has no new: make an error with error(\"Error\", \"x\")"),
+        ] {
+            assert_eq!(diag(src).hint.as_deref(), Some(hint), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_try_has_one_catch_and_no_else() {
+        // 4.1: a built-in error type isn't the error's name, which would catch every error.
+        let docs = include_str!("../../DOCS.md");
+        let part = |from: &str, to: &str| docs.split_once(from).unwrap().1.split_once(to).unwrap().0;
+        let types: Vec<&str> = (part("Built-in error types:", "plus the language").to_string() + part("### Language errors", "\n###"))
+            .leak()
+            .split('`')
+            .filter(|w| w.ends_with("Error") && w.chars().all(char::is_alphabetic))
+            .collect();
+        assert!(types.len() > 15 && types.contains(&"ValueError") && types.contains(&"ForeignError"), "{types:?}");
+        for t in types {
+            for src in [format!("try {{\n}} catch {t} {{\n}}"), format!("try {{\n}} catch ({t} e) {{\n}}")] {
+                let d = diag(&src);
+                assert_eq!(d.message, format!("expected a name for the error, found the error type `{t}`"), "{src}");
+                assert_eq!(d.hint, Some(format!("V2 catches every error: catch e {{ … }}, then test e.type == \"{t}\"")), "{src}");
+                assert_eq!(&src[d.span.lo as usize..d.span.hi as usize], t, "{src}");
+            }
+        }
+        for src in ["try { } catch err { }", "try { } catch MyError { }", "let ValueError = 1", "try { } catch { }"] {
+            assert!(parse_str(src).is_ok(), "{src}");
+        }
+        let one = "a try has one catch, for every error: catch e { … }, then test e.type";
+        let no_else = "V2's try has no else: put that code at the end of the try's body";
+        for (src, message, hint) in [
+            ("try {\n} catch a {\n} catch b {\n}", "expected end of line, found keyword `catch`", Some(one)),
+            ("try {\n}\ncatch a {\n}\ncatch b {\n}", "expected an expression, found keyword `catch`", Some(one)),
+            ("try {\n} catch (a, b) {\n}", "expected `)`, found `,`", Some("V2 catches every error: catch e { … }, then test e.type")),
+            ("try {\n} catch e if e.lang == null {\n}", "expected `{`, found keyword `if`", Some("V2 catches every error: catch e { … }, then test e.type")),
+            ("if x {\n} catch e {\n}", "expected end of line, found keyword `catch`", None),
+            ("try {\n} catch e {\n} else {\n}", "expected end of line, found keyword `else`", Some(no_else)),
+            ("try {\n} catch e {\n}\nelse {\n}", "expected an expression, found keyword `else`", Some(no_else)),
+            ("try {\n} finally {\n} else {\n}", "expected end of line, found keyword `else`", Some(no_else)),
+        ] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), (message, hint), "{src}");
+        }
     }
 
     #[test]

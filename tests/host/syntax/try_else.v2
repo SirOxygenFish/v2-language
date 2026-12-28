@@ -1,0 +1,11 @@
+// exit: 1
+// stderr: try_else.v2:9:3: SyntaxError: expected end of line, found keyword `else`
+// stderr: hint: V2's try has no else: put that code at the end of the try's body
+// Python's try … else has no if to go after (INTERNALS 2.4).
+try {
+    let n = int("5")
+} catch e {
+    print("bad")
+} else {
+    print("good")
+}

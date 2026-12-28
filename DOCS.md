@@ -231,7 +231,7 @@ v2 main.v2      # V2 finds the v2.toml in the script's folder or a parent folder
 | `f(**opts)`, `f(...opts)` with a dict     | call it in a block: `@py(f, opts) { f(**opts) }` (`...xs` spreads a list only) |
 | `{**a, **b}`, `{...a, ...b}`              | `let c = a.copy()`, then `for k, v in b { c[k] = v }` |
 | `for k, v in d.items():`                  | `for k, v in d`, for a dict or a handle with `items()` such as a pandas Series (over a list, two variables are the index and the item) |
-| `try: … except E as e:`, `catch (e) { }`  | `try { ... } catch e { ... }`                   |
+| `try: … except E as e:`, `catch (e) { }`  | `try { ... } catch e { ... }` (it catches every error: test `e.type`) |
 | `raise ValueError("bad")`, `throw new Error("bad")` | `throw error("ValueError", "bad")`, or `throw "bad"` |
 | `print(x, end="")`, `process.stdout.write(x)` | `print(x, end: "")`                         |
 | `print(x, file=sys.stderr)`, `console.error(x)` | `print(x, stderr: true)`                  |
@@ -627,7 +627,9 @@ try {
 
 - `error(type, message, data = null)` makes an error value; `throw` raises it. `throw "text"` is
   shorthand for `throw error("Error", "text")`.
-- `catch e` binds the error; `catch { }` without a name is allowed. Rethrow with `throw e`.
+- `catch e` catches every error and binds it; `catch { }` without a name is allowed. Rethrow with
+  `throw e`. To handle one type, test `e.type`: a built-in error type can't be the name, so
+  `catch ValueError { }` is a `SyntaxError`.
 - Every error carries its location and a stack, so you always know **where** it happened.
 
 | Field          | Meaning                                                           |
@@ -2974,7 +2976,7 @@ params      = [ param { "," param } [ "," ] ]      param = NAME [ "=" expr ] | "
 return      = "return" [ expr ]
 throw       = "throw" expr
 try         = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]
-              (with a catch, a finally or both)
+              (with a catch, a finally or both; the NAME isn't a built-in error type, 3.9)
 import      = "import" ( STRING "as" NAME | "{" items "}" "from" selector | package "as" NAME )
               (inside a block, its own line "@import" "{" items "}" "from" selector imports;
               "@import" in V2 code is a SyntaxError)

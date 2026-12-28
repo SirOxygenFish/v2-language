@@ -1,0 +1,10 @@
+// exit: 1
+// stderr: raise_again.v2:9:11: SyntaxError: expected end of line, found name `problem`
+// stderr: hint: V2 throws an error with throw problem
+// Python's raise throws the error that was caught, which the hint keeps (DOCS 3.9).
+func load() { throw error("IOError", "disk full") }
+try {
+    load()
+} catch problem {
+    raise problem
+}
