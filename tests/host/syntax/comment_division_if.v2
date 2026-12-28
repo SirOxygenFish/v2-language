@@ -1,0 +1,11 @@
+// exit: 1
+// stderr: comment_division_if.v2:9:6: SyntaxError: `// 2` starts a comment in V2, so this line doesn't divide
+// stderr: if x // 2 == 3 {
+// stderr: ^
+// stderr: hint: V2 divides rounding down with div(a, b), as in div(x, 2)
+// Python's floor division in a condition takes the body's { into its comment: the error is there,
+// not at the } that then closes nothing (INTERNALS 3.2).
+let x = 7
+if x // 2 == 3 {
+    print("odd")
+}

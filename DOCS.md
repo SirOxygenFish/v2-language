@@ -404,10 +404,11 @@ From lowest to highest precedence:
 
 Rules worth knowing:
 
-- `/` always produces a `float`: `7 / 2` is `3.5`; `div(7, 2)` rounds down to `3` (`7 // 2` would be
-  `7` and a comment, so V2 reports a line like that). `%` follows the sign of the divisor: `-7 % 3`
-  is `2`. Dividing by zero (with `/`, `%` or `div`) is a `ValueError`, and so is an `int` result
-  that doesn't fit in 64 bits.
+- `/` always produces a `float`: `7 / 2` is `3.5`; `div(7, 2)` rounds down to `3`. `//` starts a
+  comment, so `a // b` is just `a`: V2 reports it where a number follows, as in `7 // 2`, and in
+  `n //= 2`, but not where a name does. `%` follows the sign of the divisor: `-7 % 3` is `2`. Dividing
+  by zero (with `/`, `%` or `div`) is a `ValueError`, and so is an `int` result that doesn't fit in
+  64 bits.
 - `+` joins two strings, two lists or two bytes values. `"a" + 1` is a `TypeError` — use
   `"a${1}"` or `"a" + str(1)`.
 - `"ab" * 3` is `"ababab"`; `[0] * 3` is `[0, 0, 0]`.

@@ -165,6 +165,26 @@ fn never_closed(open: Open, span: Span) -> Diag {
     Diag::new(format!("`{}` is never closed", open.opener()), span)
 }
 
+/// Whether `text`, after the number of a `// 2`, is the rest of its line of code and no remark:
+/// numbers, signs and closing brackets, a comparison or a `%` only before a number (`// 100%`,
+/// `// 5 -> 6`), a body's `{` at the end. After a `}` it is a string's text or another statement.
+fn goes_on_as_code(text: &str) -> bool {
+    let mut rest = text.split('}').next().unwrap_or("").trim_end();
+    rest = rest.strip_suffix('{').unwrap_or(rest);
+    while let Some(c) = rest.chars().next() {
+        let sign = ["==", "!=", "<=", ">=", "<", ">", "%", "&&", "||"].into_iter().find(|s| rest.starts_with(s));
+        rest = rest[sign.map_or(c.len_utf8(), str::len)..].trim_start();
+        let fits = match sign {
+            Some(_) => rest.strip_prefix('-').unwrap_or(rest).starts_with(|c: char| c.is_ascii_digit()),
+            None => (c.is_ascii_digit() || " _.)],;+-*".contains(c)) && !(c == '-' && rest.starts_with('>')),
+        };
+        if !fits {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether `text`, with what stands in its `"…"` or without, has a `close` that no `open` before it
 /// goes with.
 fn closes_more(text: &str, open: char, close: char) -> bool {
@@ -1662,27 +1682,32 @@ impl<'a> Lexer<'a> {
 
     /// Python's floor division, `n // 2`: in V2 the rest of the line is a comment, so it would
     /// silently mean `n` (3.2). A comment that starts with a number and holds no words (`2`,
-    /// `2)`, `2, 3)`, `2 - 1`), right after an operand (a name, a number, a call, an index, a
-    /// member, parentheses) with at most one space on each side, is that habit; a result written
-    /// after code (`print(x)    // 3`) or a remark (`// 3 retries`) is not.
+    /// `2)`, `2, 3)`, `2 - 1`, `2 == 3 {`), right after an operand (a name, a number, a call, an
+    /// index, a member, parentheses) with at most one space on each side, is that habit; a result
+    /// written after code (`print(x)    // 3`) or a remark (`// 3 retries`) is not. Its `n //= 2`
+    /// is one too: in V2 that line holds only `n`, which is an error in any case (4.5).
     fn floor_division(&self, m: Mark) -> Option<Diag> {
         let prev = self.toks.last().filter(|t| t.span.line == m.line)?;
         let start = self.operand_start()?;
+        let after = self.rest()[2..].split('\n').next().unwrap_or("");
+        let left = &self.src[self.toks[start].span.lo as usize..prev.span.hi as usize];
         // An operand that starts its statement (`print(x) // 2`) has its value unused: the `//`
         // after it is a remark, not a division (in Python too it would compute nothing).
-        if start == 0 || matches!(self.toks[start - 1].tok, Tok::Newline | Tok::Semi | Tok::LBrace(_) | Tok::RBrace) {
-            return None;
+        // (In a `${…}` it starts no statement.)
+        if (start == 0 && self.interp_depth == 0) || (start > 0 && matches!(self.toks[start - 1].tok, Tok::Newline | Tok::Semi | Tok::LBrace(_) | Tok::RBrace)) {
+            let changed = matches!(prev.tok, Tok::Ident(_) | Tok::Op(Op::RBracket)) && after.strip_prefix('=').is_some_and(|r| !r.starts_with(['=', '>']));
+            return changed.then(|| {
+                Diag::new("`//=` starts a comment in V2, so this line doesn't divide", self.span_of_mark(m, 3))
+                    .hint(format!("V2 divides rounding down with div(a, b), as in {left} = div({left}, …)"))
+            });
         }
         let gap = &self.src[prev.span.hi as usize..m.pos];
-        let after = self.rest()[2..].split('\n').next().unwrap_or("");
         let text = after.strip_prefix(' ').unwrap_or(after).trim_end();
         let number_len = text.find(|c: char| !(c.is_ascii_digit() || c == '_' || c == '.')).unwrap_or(text.len());
         let number = &text[..number_len];
-        let code_after = text[number_len..].chars().all(|c| c.is_ascii_digit() || " _.)],;+-*".contains(c));
-        if !matches!(gap, "" | " ") || !number.starts_with(|c: char| c.is_ascii_digit()) || !code_after {
+        if !matches!(gap, "" | " ") || !number.starts_with(|c: char| c.is_ascii_digit()) || !goes_on_as_code(&text[number_len..]) {
             return None;
         }
-        let left = &self.src[self.toks[start].span.lo as usize..prev.span.hi as usize];
         Some(
             Diag::new(format!("`// {number}` starts a comment in V2, so this line doesn't divide"), self.span_of_mark(m, 2))
                 .hint(format!("V2 divides rounding down with div(a, b), as in div({left}, {number})")),
@@ -2541,8 +2566,31 @@ let n = names
         for src in ["print(x)    // 3", "let n = count    // 3", "let n = 3 // 3 retries", "let d = n // half", "let a = n\n// 2", "let p = x // 100%", "foo() // 2 things", "print(\"a\") // 2", "n // 2", "if x { f(y) // 2\n}"] {
             assert!(lex_str(src).is_ok(), "{src}");
         }
+        // Where a comparison, a sign or a body's `{` follows the number; and `n //= 2`.
+        for (src, place, code, instead) in [
+            ("if x // 2 == 3 {\n}", (1, 6), "`// 2`", "div(x, 2)"),
+            ("while n // 2 > 0 {\n}", (1, 9), "`// 2`", "div(n, 2)"),
+            ("if a {\n} elif len(xs) // 2 {\n}", (2, 16), "`// 2`", "div(len(xs), 2)"),
+            ("for i in 0..n // 2 {\n}", (1, 15), "`// 2`", "div(n, 2)"),
+            ("let odd = x // 2 != -1", (1, 13), "`// 2`", "div(x, 2)"),
+            ("let d = n // 10 % 10", (1, 11), "`// 10`", "div(n, 10)"),
+            ("print(\"half: ${x // 2}\")", (1, 18), "`// 2`", "div(x, 2)"),
+            ("n //= 2", (1, 3), "`//=`", "n = div(n, …)"),
+            ("f()\nd.n //= k", (2, 5), "`//=`", "d.n = div(d.n, …)"),
+            ("xs[0] //=2", (1, 7), "`//=`", "xs[0] = div(xs[0], …)"),
+        ] {
+            let want = (format!("{code} starts a comment in V2, so this line doesn't divide"), place, Some(format!("V2 divides rounding down with div(a, b), as in {instead}")));
+            assert_eq!(told(src), want, "{src}");
+        }
+        for remark in ["2 of them are spare", "1: fast, 5: slow", "0 = off, 5 = on", "1 <= x <= 5", "5 -> 6", "100%", "3 > two", "2 {a: 1}", "2 == half"] {
+            assert!(lex_str(&format!("let x = n // {remark}")).is_ok(), "{remark}");
+        }
+        for src in ["n //==== part 2", "n //=> 3", "f() //= 2"] {
+            assert!(lex_str(src).is_ok(), "{src}");
+        }
         // With a name after the `//`, the comment is told where it took code with it (3.3): a body's `{`, a bracket's end.
         for (src, message) in [
+            ("if x // y == 3 {\n    f()\n}", "expected {, found end of line"),
             ("print(7 // half)", "`(` is never closed"),
             ("print(xs.map(x => x // k))", "`(` is never closed"),
             ("let xs = [1, n // k]", "`[` is never closed"),

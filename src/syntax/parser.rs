@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use super::ast::*;
 use super::directives;
-use super::lexer::{decimal_comma_hint, format_hint, lex, KWARGS_HINT, LABEL_HINT, MERGE_HINT, ONLY_FIXED};
+use super::lexer::{decimal_comma_hint, format_hint, lex, DIVISION_HINT, KWARGS_HINT, LABEL_HINT, MERGE_HINT, ONLY_FIXED};
 use super::span::{SourceMap, Span};
 use super::token::{BraceKind, Delim, FPartTok, Kw, Op, Tok, Token};
 use super::Diag;
@@ -983,7 +983,13 @@ impl<'a> Parser<'a> {
                 let d = Diag::new(format!("expected {{, found {}", self.peek()), self.span());
                 return Err(d.hint(format!("the body goes in braces, even for one statement: {what} … {{ ... }}")));
             }
-            other => return Err(Diag::new(format!("expected {{, found {other}"), self.span())),
+            other => {
+                let d = Diag::new(format!("expected {{, found {other}"), self.span());
+                // `if x // y == 3 {`: the `{` is in a comment (3.2).
+                let head = self.prev_span();
+                let rest = self.sm.file(head.file).text[head.hi as usize..].split('\n').next().unwrap_or("").trim_start();
+                return Err(if rest.starts_with("//") && rest.contains('{') { d.hint(DIVISION_HINT) } else { d });
+            }
         };
         let stmts = self.stmts(true)?;
         if !matches!(self.peek(), Tok::RBrace) {
