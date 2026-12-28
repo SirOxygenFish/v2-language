@@ -271,11 +271,13 @@ fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_
     // SAFETY: async-signal-safe calls with valid arguments; the signal mask is the crash's again after the handler.
     let (theirs, left) = unsafe {
         let (mut alarm, mut theirs): (libc::sigaction, libc::sigaction) = (std::mem::zeroed(), std::mem::zeroed());
+        // (Before the handler, which a timer of the native code's may have a signal waiting for.)
+        let left = libc::alarm(1);
         alarm.sa_sigaction = give_up as *const () as usize;
         libc::sigaction(libc::SIGALRM, &alarm, &mut theirs);
         libc::sigaddset(&mut alarm.sa_mask, libc::SIGALRM);
         libc::pthread_sigmask(libc::SIG_UNBLOCK, &alarm.sa_mask, null_mut());
-        (theirs, libc::alarm(1))
+        (theirs, left)
     };
     let mut e = ErrorValue::new("ForeignError", what.to_string());
     e.foreign_type = Some(kind.into());
@@ -303,8 +305,10 @@ extern "C" fn give_up(why: libc::c_int) {
     // SAFETY: async-signal-safe calls; LINE's text is on the stack of `tell`, which doesn't return before LINE_LEN is 0.
     unsafe {
         let mut second: libc::itimerval = std::mem::zeroed();
-        // A timer of the native code's, before the second is over.
-        if why == libc::SIGALRM && libc::getitimer(libc::ITIMER_REAL, &mut second) == 0 && second.it_value.tv_sec + second.it_value.tv_usec > 0 {
+        // A timer of the native code's, once the report is out or before the second is over.
+        if why == libc::SIGALRM
+            && (LINE_LEN.load(SeqCst) == 0 || libc::getitimer(libc::ITIMER_REAL, &mut second) == 0 && second.it_value.tv_sec + second.it_value.tv_usec > 0)
+        {
             return;
         }
         let mut stderr = libc::pollfd { fd: 2, events: libc::POLLOUT, revents: 0 };

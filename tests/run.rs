@@ -4011,6 +4011,7 @@ fn a_crash_in_native_code_says_where() {
     #include <stdlib.h>
     #include <string.h>
     #include <sys/mman.h>
+    #include <sys/syscall.h>
     #include <sys/wait.h>
     #include <time.h>
     #include <ucontext.h>
@@ -4029,7 +4030,7 @@ fn a_crash_in_native_code_says_where() {
         pthread_getattr_np(pthread_self(), &a); pthread_attr_getstack(&a, &low, &n);
         ((volatile long *)low)[-1] = 1;
     }
-    void literal(void) { char *volatile s = \"text\"; s[0] = 'T'; }
+    void literal(void) { volatile char *s = \"text\"; s[0] = 'T'; }
     int mapped(void) { return *(volatile char *)mmap(0, 4096, PROT_READ, MAP_SHARED, fileno(tmpfile()), 0); }
     const char *bad_text(void) { return (const char *)1; }
     char *inside(void) { char *p = malloc(64); strcpy(p, \"some text\"); return p + 2; }
@@ -4061,17 +4062,21 @@ fn a_crash_in_native_code_says_where() {
     void hands_on(void) { before = signal(SIGSEGV, mine); reads(0); }
     static struct sigaction old; static sigjmp_buf back;
     static void jumps(int s, siginfo_t *i, void *c) { old.sa_sigaction(s, i, c); siglongjmp(back, 1); }
+    static void tick(void) {
+        timer_t t; struct itimerspec fast = {{0, 20000}, {0, 20000}};
+        struct sigevent here = { .sigev_notify = SIGEV_THREAD_ID, .sigev_signo = SIGALRM };
+        here._sigev_un._tid = syscall(SYS_gettid);
+        signal(SIGALRM, SIG_IGN); timer_create(CLOCK_MONOTONIC, &here, &t); timer_settime(t, 0, &fast, 0);
+        usleep(1000);
+    }
+    void ticks(void) { tick(); reads(0); }
     void survives(void) {
         struct sigaction a = { .sa_sigaction = jumps, .sa_flags = SA_SIGINFO };
+        tick();
         sigaction(SIGSEGV, &a, &old);
-        if (!sigsetjmp(back, 1)) reads(0);
+        for (volatile int i = 0; i < 300; i++) { sigaction(SIGSEGV, &a, 0); if (!sigsetjmp(back, 1)) reads(0); }
         sigaction(SIGSEGV, &old, 0);
         for (int i = 0; i < 15; i++) usleep(100000);
-    }
-    void ticks(void) {
-        timer_t t; struct itimerspec fast = {{0, 50000}, {0, 50000}};
-        signal(SIGALRM, SIG_IGN); timer_create(CLOCK_MONOTONIC, 0, &t); timer_settime(t, 0, &fast, 0);
-        reads(0);
     }
     static volatile int held;
     static void *holds(void *p) { flockfile(stdout); held = 1; pause(); return p; }
@@ -4083,7 +4088,7 @@ fn a_crash_in_native_code_says_where() {
     const char *spoils(int n) {
         struct page *p = malloc(sizeof *p);
         p->title = \"a title\";
-        memset(p->body, 'x', n);
+        for (volatile char *b = p->body; n--;) b[n] = 'x';
         return p->title;
     }
     int asks(const char *(*name)(int)) { return name(1)[0]; }
@@ -4165,6 +4170,7 @@ print(\"after\")
     let (top, _) = line("try { run() }");
     let hint = "  hint: a crash ends the program: `try` can't catch it\n";
     let check = |program: &str| {
+        let mut wrong = String::new();
         for (what, sig, kind, why) in [
             ("reads", libc::SIGSEGV, "SIGSEGV", "reads() crashed: it read through a null pointer"),
             ("writes", libc::SIGSEGV, "SIGSEGV", "writes() crashed: it wrote to address 0x10 (through a null pointer?)"),
@@ -4190,7 +4196,7 @@ print(\"after\")
             ("inside", libc::SIGABRT, "SIGABRT", "V2 couldn't free the text inside() returned: it isn't a new one from malloc (return a text that C keeps as const char*), or the heap is damaged (a write past the end of an array?)"),
             // A handler of C's own that gives V2's the signal's number only.
             ("hands_on", libc::SIGSEGV, "SIGSEGV", "hands_on() crashed"),
-            // A timer whose signal is the one that V2 limits the report's time with.
+            // A timer whose signal is the one that V2 limits the report's time with (on a newer Linux it waits for a handler).
             ("ticks", libc::SIGSEGV, "SIGSEGV", "ticks() crashed: it read through a null pointer"),
         ] {
             let (status, out, err) = crash(program, what, &[]);
@@ -4202,9 +4208,11 @@ print(\"after\")
                 let end = err[i..].find(|c: char| !c.is_ascii_hexdigit()).unwrap() + i;
                 err.replace_range(i..end, "…");
             }
-            assert_eq!((status.signal(), err.as_str()), (Some(sig), want.as_str()), "{program} {what}");
-            assert_eq!(out, if what == "aborts" { "before\nC's own text" } else { "before\n" }, "{program} {what}");
+            if (status.signal(), err.as_str(), out.as_str()) != (Some(sig), want.as_str(), if what == "aborts" { "before\nC's own text" } else { "before\n" }) {
+                wrong += &format!("{what}: {status:?} {out:?}\n{err}expected:\n{want}");
+            }
         }
+        assert!(wrong.is_empty(), "{program} {wrong}");
         // An `extern` function has no line of its own.
         let (status, _, err) = crash(program, "strlen", &[]);
         let (call, _) = line("c.strlen(null)");
@@ -4234,20 +4242,25 @@ print(\"after\")
             ("frees_twice", libc::SIGABRT, "SIGABRT: frees_twice() called abort()"),
             ("stuck", libc::SIGSEGV, "SIGSEGV: stuck() crashed: it read through a null pointer"),
             ("spoils", libc::SIGSEGV, "SIGSEGV: V2 crashed during the call of spoils() (a bad pointer or a text without its closing zero from it, or a write past the end of a list or an array, there or in an earlier call?)"),
-            ("past", libc::SIGABRT, "SIGABRT: V2 found the heap damaged during the call of past() (a write past the end of a list or an array, there or in an earlier call?)"),
         ] {
             let (status, _, err) = crash(program, what, &[]);
             let first = format!("app.v2:{}:5: ForeignError: {line_end}\n", line(&format!("{what}(")).0);
             assert!(status.signal() == Some(sig) && err.contains(&first) && (what != "stuck" || err == first), "{program}: {status:?} {err}");
         }
         assert!(began.elapsed() < Duration::from_secs(30), "{program}: {:?}", began.elapsed());
+        // What a write past a list's end damages, and so who comes across it, is decided by where the memory lies.
+        let (status, _, err) = crash(program, "past", &[]);
+        let found = if status.signal() == Some(libc::SIGABRT) { "SIGABRT: V2 found the heap damaged" } else { "SIGSEGV: V2 crashed" };
+        assert!(err.contains(&format!("app.v2:{}:5: ForeignError: {found} during the call of past() (", line("past(").0)), "{program}: {status:?} {err}");
         // C got NULL for what a callback raised, and used it.
         let (status, _, err) = crash(program, "asks", &[]);
         let cause = "\n  caused by: ConvertError: a callback's result: C would keep a copy that is gone when the callback returns; return a native pointer, as from C's strdup\n";
         assert!(status.signal() == Some(libc::SIGSEGV) && err.contains("asks() crashed: it read through a null pointer\n") && err.ends_with(cause), "{program}: {status:?} {err}");
-        // C's handler jumps out once V2's has reported: the program goes on, past that second too, to its next crash.
+        // C's handler jumps out once V2's has reported: the program goes on, past that second too and with such a timer, to its next
+        // crash.
         let (status, _, err) = crash(program, "survives", &[]);
-        assert!(status.signal() == Some(libc::SIGFPE) && err.contains("survives() crashed: it read through") && err.contains("divides() crashed: it divided"), "{program}: {status:?} {err}");
+        let reports = err.matches("survives() crashed: it read through").count();
+        assert!(status.signal() == Some(libc::SIGFPE) && reports == 300 && err.contains("divides() crashed: it divided"), "{program}: {status:?} {reports} {err}");
         // A thread that C started isn't in a call of V2's.
         let (status, _, err) = crash(program, "threads", &[]);
         assert_eq!((status.signal(), err.as_str()), (Some(libc::SIGSEGV), ""), "{program}");
