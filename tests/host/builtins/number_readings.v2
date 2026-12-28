@@ -1,0 +1,11 @@
+// Commas and points that may be between thousands or something else: int()'s and float()'s hints name the condition
+// (INTERNALS 5.10), and each way they name works.
+for t in ["1,234", "-12,345", "1,234,567", "640,480,320", "1.234.567", "192.168.100.200"] {
+    for f in [int, float] {
+        try { f(t) } catch e { print(e.hint) }
+    }
+}
+let x = "1,234"
+print(int(x.replace(",", "")), int(float(x.replace(",", "."))), float(x.replace(",", "")), float(x.replace(",", ".")))
+x = "640,480,320"
+print(int(x.replace(",", "")), x.split(",").map(int), x.split(",").map(float))

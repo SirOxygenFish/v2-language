@@ -1,0 +1,18 @@
+// Python's `"Hello %s" % name`: the value goes into the text (INTERNALS 5.3). % of numbers given as text is told as before.
+func say(f) {
+    try { print(f()) } catch e { print(e.message) }
+}
+let name = "Ann"
+let form = "%d items"
+for f in [() => "Hello %s" % name, () => form % 5, () => "%s: %d" % [name, 5], () => "%.2f" % 1.5, () => "%s" % null] {
+    say(f)
+}
+say(() => {
+    let text = "Hello %s"
+    text %= name
+    return text
+})
+say(() => "Hello ${name}")
+for f in [() => "12" % 5, () => 12 % "5%", () => "12" % name, () => "50%" - "%", () => "50%" * 2] {
+    say(f)
+}

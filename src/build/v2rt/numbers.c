@@ -131,6 +131,14 @@ static int grouped_hint(T t, int is_int, Buf *h) {
         v2_buf_fmt(h, "if the spaces are between thousands, %s(x.replace(\" \", \"\")%s) reads it; if they are between numbers, x%s.split().map(%s) reads each", f, swap, swap, f);
         return 1;
     }
+    if (sep == ',' && !decimal) { /* `100,200,300` */
+        v2_buf_fmt(h, "if the commas are between thousands, %s(x.replace(\",\", \"\")) reads it; if they are between numbers, x.split(\",\").map(%s) reads each", f, f);
+        return 1;
+    }
+    if (sep == '.' && !decimal) { /* `192.168.100.200` */
+        v2_buf_fmt(h, "if the points are between thousands, %s(x.replace(\".\", \"\")) reads it", f);
+        return 1;
+    }
     v2_buf_fmt(h, "the text has %s between thousands%s: %s(x.replace(\"", name, decimal == ',' ? " and a decimal comma" : "", f);
     char_text(h, sep);
     v2_buf_fmt(h, "\", \"\")%s)", swap);
@@ -298,11 +306,15 @@ static int number_hint(T t, int is_int, Buf *h) {
                     v2_buf_str(h, "\", \"\")");
                 }
             v2_buf_str(h, ")");
-        } else if (is_int && thousands(t, &mark, &whole)) {
+        } else if (thousands(t, &mark, &whole)) {
             if (mark == '.')
                 v2_buf_fmt(h, "if the point is between thousands, int(x.replace(\".\", \"\")) reads %s; if it is a decimal point, use float(x), or int(float(x)) to drop what is after the point", whole.p);
-            else
-                v2_buf_fmt(h, "if the comma is between thousands, int(x.replace(\",\", \"\")) reads %s; if it is a decimal comma, int(float(x.replace(\",\", \".\"))) drops what is after it", whole.p);
+            else {
+                v2_buf_fmt(h, "if the comma is between thousands, %s(x.replace(\",\", \"\")) reads %s; if it is a decimal comma, ", f, whole.p);
+                T point = replaced(&tmp, t, ',', ".");
+                if (is_int) v2_buf_str(h, "int(float(x.replace(\",\", \".\"))) drops what is after it");
+                else v2_buf_fmt(h, "float(x.replace(\",\", \".\")) reads %.*s", (int)point.n, point.p);
+            }
         } else if (lead.n && memchr(lead.p, ',', lead.n - 1) && number(replaced(&tmp, lead, ',', ".")))
             v2_buf_str(h, "write the decimal point as a point, as in 3.7: x.replace(\",\", \".\") changes it");
         else if (is_int && !parses_i64(lead) && number(lead)) {

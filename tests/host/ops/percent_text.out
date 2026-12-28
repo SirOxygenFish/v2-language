@@ -1,0 +1,12 @@
+unsupported operand types for %: 'str' and 'str' — to put a value into text, write "Hello ${name}"
+unsupported operand types for %: 'str' and 'int' — to put a value into text, write "Hello ${name}"
+unsupported operand types for %: 'str' and 'list' — to put a value into text, write "Hello ${name}"
+unsupported operand types for %: 'str' and 'float' — to put a value into text, write "Hello ${name}"
+unsupported operand types for %: 'str' and 'null' — to put a value into text, write "Hello ${name}"
+unsupported operand types for %: 'str' and 'str' — to put a value into text, write "Hello ${name}"
+Hello Ann
+unsupported operand types for %: 'str' and 'int' — to count with text such as input() gives, convert it: int(x) or float(x)
+unsupported operand types for %: 'int' and 'str' — to count with text such as input() gives, convert it: int(x) or float(x)
+unsupported operand types for %: 'str' and 'str' — to count with text such as input() gives, convert it: int(x) or float(x)
+unsupported operand types for -: 'str' and 'str' — to count with text such as input() gives, convert it: int(x) or float(x)
+50%50%

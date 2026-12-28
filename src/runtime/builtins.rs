@@ -1171,14 +1171,14 @@ fn number_hint(t: &str, int: bool) -> Option<String> {
         seen.dedup();
         let removes: String = seen.iter().map(|&c| format!(".replace(\"{}\", \"\")", char_text(c))).collect();
         Some(format!("{f}() reads a number without spaces in it: {g}(x{removes})"))
-    } else if let Some((mark, whole)) = thousands(t).filter(|_| int) {
+    } else if let Some((mark, whole)) = thousands(t) {
         // `1.234`, `1,234`: a decimal to some, a thousand and more to others.
-        let (what, decimal) = if mark == '.' {
-            ("point", "use float(x), or int(float(x)) to drop what is after the point")
-        } else {
-            ("comma", "int(float(x.replace(\",\", \".\"))) drops what is after it")
+        let (what, decimal) = match mark {
+            '.' => ("point", "use float(x), or int(float(x)) to drop what is after the point".to_string()),
+            _ if int => ("comma", "int(float(x.replace(\",\", \".\"))) drops what is after it".to_string()),
+            _ => ("comma", format!("float(x.replace(\",\", \".\")) reads {}", t.replace(',', "."))),
         };
-        Some(format!("if the {what} is between thousands, int(x.replace(\"{mark}\", \"\")) reads {whole}; if it is a decimal {what}, {decimal}"))
+        Some(format!("if the {what} is between thousands, {f}(x.replace(\"{mark}\", \"\")) reads {whole}; if it is a decimal {what}, {decimal}"))
     } else if lead.find(',').is_some_and(|k| k + 1 < lead.len()) && lead.replace(',', ".").parse::<f64>().is_ok() {
         Some("write the decimal point as a point, as in 3.7: x.replace(\",\", \".\") changes it".to_string())
     } else if int && lead.parse::<i64>().is_err() && lead.parse::<f64>().is_ok() {
@@ -1209,7 +1209,7 @@ fn number_hint(t: &str, int: bool) -> Option<String> {
 /// perhaps a decimal part, as a locale writes a number: what removes the separator (5.10). One
 /// point or comma before three digits and no more (`1.234`) may be a decimal one, and a first
 /// group that starts with 0 (`0.123`) is no locale's: `None`. Plain spaces may also be between
-/// two numbers (`640 480`).
+/// two numbers (`640 480`), and so may commas; points may be an address's (`192.168.100.200`).
 fn grouped_hint(t: &str, int: bool) -> Option<String> {
     let body = t.strip_prefix(['+', '-']).unwrap_or(t);
     let first = body.bytes().take_while(u8::is_ascii_digit).count();
@@ -1239,6 +1239,8 @@ fn grouped_hint(t: &str, int: bool) -> Option<String> {
     let f = if int && decimal.is_none() { "int" } else { "float" };
     let name = match sep {
         ' ' => return Some(format!("if the spaces are between thousands, {f}(x.replace(\" \", \"\"){swap}) reads it; if they are between numbers, x{swap}.split().map({f}) reads each")),
+        ',' if decimal.is_none() => return Some(format!("if the commas are between thousands, {f}(x.replace(\",\", \"\")) reads it; if they are between numbers, x.split(\",\").map({f}) reads each")),
+        '.' if decimal.is_none() => return Some(format!("if the points are between thousands, {f}(x.replace(\".\", \"\")) reads it")),
         '\u{a0}' => "no-break spaces (U+00A0)",
         '\u{202f}' => "narrow no-break spaces (U+202F)",
         '\u{2009}' => "thin spaces (U+2009)",

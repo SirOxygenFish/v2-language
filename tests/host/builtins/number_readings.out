@@ -1,0 +1,14 @@
+if the comma is between thousands, int(x.replace(",", "")) reads 1234; if it is a decimal comma, int(float(x.replace(",", "."))) drops what is after it
+if the comma is between thousands, float(x.replace(",", "")) reads 1234; if it is a decimal comma, float(x.replace(",", ".")) reads 1.234
+if the comma is between thousands, int(x.replace(",", "")) reads -12345; if it is a decimal comma, int(float(x.replace(",", "."))) drops what is after it
+if the comma is between thousands, float(x.replace(",", "")) reads -12345; if it is a decimal comma, float(x.replace(",", ".")) reads -12.345
+if the commas are between thousands, int(x.replace(",", "")) reads it; if they are between numbers, x.split(",").map(int) reads each
+if the commas are between thousands, float(x.replace(",", "")) reads it; if they are between numbers, x.split(",").map(float) reads each
+if the commas are between thousands, int(x.replace(",", "")) reads it; if they are between numbers, x.split(",").map(int) reads each
+if the commas are between thousands, float(x.replace(",", "")) reads it; if they are between numbers, x.split(",").map(float) reads each
+if the points are between thousands, int(x.replace(".", "")) reads it
+if the points are between thousands, float(x.replace(".", "")) reads it
+if the points are between thousands, int(x.replace(".", "")) reads it
+if the points are between thousands, float(x.replace(".", "")) reads it
+1234 1 1234.0 1.234
+640480320 [640, 480, 320] [640.0, 480.0, 320.0]

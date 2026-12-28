@@ -164,7 +164,10 @@ fn unsupported<T>(op: &str, a: &Value, b: &Value) -> Exec<T> {
     let mut msg = format!("unsupported operand types for {op}: '{}' and '{}'", a.type_name(), b.type_name());
     let seq = |v: &Value| matches!(v, Value::Str(_) | Value::List(_) | Value::Bytes(_));
     let numeral = |v: &Value| matches!(v, Value::Str(s) if crate::syntax::lexer::parse_float(s.trim()).is_ok());
-    if is_handle(a) || is_handle(b) {
+    if op == "%" && matches!(a, Value::Str(s) if s.contains('%')) {
+        // Python's `"Hello %s" % name`, whatever is on the right.
+        msg.push_str(" — to put a value into text, write \"Hello ${name}\"");
+    } else if is_handle(a) || is_handle(b) {
         msg.push_str(&operand_hint(a, b, &format!("h {op} 1")));
     } else if matches!(a, Value::Null) || matches!(b, Value::Null) {
         // Where the null came from is the interpreter's to say (5.3).
