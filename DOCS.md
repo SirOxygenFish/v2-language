@@ -332,7 +332,9 @@ make `#!/usr/bin/env v2` its first line, mark it once with `chmod +x hello.v2`, 
 
 `str(x)` and `print` show strings inside containers quoted, and whole-number floats keep their `.0`
 (from `1e16` on, and below `0.0001`, they print in exponent form: `1e16`, `1e-5`):
-`print({k: [1, "a", 2.0]})` shows `{"k": [1, "a", 2.0]}`, while `print("a")` shows `a`.
+`print({k: [1, "a", 2.0]})` shows `{"k": [1, "a", 2.0]}`, while `print("a")` shows `a`. A dict's keys
+are strings too: `{k: 1}` is the short way to write `{"k": 1}`. As a key may be any text
+(`"favorite number"`), all of them are shown quoted.
 
 **Truthiness.** `null`, `false`, `0`, `0.0`, `""`, `b""`, `[]` and `{}` are *falsy*. Everything
 else, including every handle, is *truthy*. A function written as the condition of an `if` or a
@@ -836,11 +838,17 @@ An **embedded block** is a piece of another language written directly in a `.v2`
   across lines; the `{` goes after its closing `)`). In a block that spans several lines, nothing
   but whitespace may follow that `{`: the code starts on the next line.
 
-Your code is handed to the other language **as written**. V2 only removes the common indentation
+Your code is handed to the other language **as written**. V2 doesn't parse it: it looks for the
+block's end ([4.2](#42-braces-inside-foreign-code)), removes the common indentation
 of the code lines (so you can indent blocks to match the surrounding V2 code; mixing tabs and spaces
 there is an error) and blanks out its own `@export`/`@import` lines, keeping line numbers intact.
 V2 never pastes V2 values into foreign code. The only code V2 ever adds is the small wrappers it
 generates around compiled blocks (chapter 11).
+
+A line is V2's when it starts with the word `@export` or `@import` and a space or a `{` comes next
+(`@import down from v2`), or nothing. All others are the language's own: Python's decorators
+(`@cache`, `@app.route("/")`), Zig's `@import("std")`. A line of the language that starts just like
+V2's, such as a decorator named `export`, is written with two `@` ([6.1](#61-export)).
 
 ### 4.2 Braces inside foreign code
 
@@ -1306,9 +1314,9 @@ Inside a block, on its own line:
 - Every exported name is checked when the block loads; a missing name is an `ImportError`.
 - A name that isn't a valid V2 name (JavaScript's `$x`) goes in quotes: `@export "$x"`. Compiled
   blocks export functions by plain name; a quoted name there is a `SyntaxError`.
-- If your foreign code has a line that really starts with `@export` or `@import` (a CSS `@import` line
-  in a template literal, say), write `@@export` / `@@import` and V2 passes it through with a single
-  `@`.
+- If your foreign code has a line that really starts with `@export` or `@import` (a decorator named
+  `export`, a CSS `@import` line in a template literal), write `@@export` / `@@import` and V2 passes it
+  through with a single `@`.
 
 ### 6.2 `import`
 
