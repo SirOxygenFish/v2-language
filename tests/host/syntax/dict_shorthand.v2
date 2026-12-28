@@ -1,0 +1,8 @@
+// exit: 1
+// stderr: dict_shorthand.v2:7:17: SyntaxError: expected `:`, found `,`
+// stderr: hint: write each key with its value, as in {name: name}; V2 has no sets: use a list, as in [name]
+// JavaScript's {name, age}: no second name of the let, and no tuple (INTERNALS 2.4).
+let name = "Ada"
+let age = 36
+let user = {name, age}
+print(user.name)

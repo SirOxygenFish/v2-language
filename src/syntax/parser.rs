@@ -37,6 +37,17 @@ const KWARGS_PARAM_HINT: &str = "V2 has no **kwargs parameter: take the options 
 /// or two (2.4).
 const FOR_NAMES_HINT: &str = "a for loop takes one name, or two (index or key, then item): for e in walk(d) { let root = e[0] … }, or loop in a @py block";
 
+/// For a type written after or before a name (2.4).
+const NO_TYPES: &str = "V2 has no type annotations";
+
+/// Words that are a type where another language declares a name: `let int x`, `f(a string)` (2.4).
+const TYPE_WORDS: [&str; 17] =
+    ["int", "integer", "float", "double", "number", "string", "str", "bool", "boolean", "char", "long", "auto", "any", "list", "dict", "array", "object"];
+
+const ARROW_TYPES_HINT: &str = "V2 has no type annotations: the parameters are names, as in (a, b) => a + b";
+
+const ELSIF_HINT: &str = "V2 writes elif: } elif x > 0 { ... }";
+
 /// V2's own error types (DOCS 3.9 and 10), which are no names for a `catch` (4.1).
 const ERROR_TYPES: [&str; 21] = [
     "Error", "TypeError", "ValueError", "KeyError", "IndexError", "NameError", "ArityError", "IOError", "RecursionError", "ImportError", "AssertionError",
@@ -57,6 +68,18 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         Some(Tok::Op(o)) => Some(*o),
         _ => None,
     };
+    let next = toks.get(i + 1).map(|t| &t.tok);
+    let next_op = match next {
+        Some(Tok::Op(o)) => Some(*o),
+        _ => None,
+    };
+    // The word before is the name that this `let` or `const` declares.
+    let declares = match tok(2) {
+        Some(Tok::Kw(kw @ (Kw::Let | Kw::Const))) => Some(*kw),
+        _ => None,
+    };
+    // No space between a token and the one after it.
+    let touching = |j: usize| toks.get(j + 1).is_some_and(|t| t.span.lo == toks[j].span.hi);
     let ends_line = matches!(tok(0), Some(Tok::Newline | Tok::Semi | Tok::Eof | Tok::RBrace));
     // `Let x = 1`, `} Else {`: a keyword written with a capital, at a statement's start.
     let starts = |back: usize| i.checked_sub(back + 1).is_none_or(|j| matches!(toks[j].tok, Tok::Newline | Tok::Semi | Tok::RBrace | Tok::LBrace(_)));
@@ -67,41 +90,40 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
     if let Some(kw) = capital(word(1)).filter(|_| starts(1)).or_else(|| capital(word(0)).filter(|_| starts(0))) {
         return Some(format!("V2's own words are written in small letters: {kw}"));
     }
-    // Python's tuples, comprehensions and unpacking.
     // The bracket still open where the parser stopped (`idxmax()` before it is closed).
-    let mut depth = 0usize;
-    let mut open_at = None;
-    for j in (0..i).rev() {
-        match toks[j].tok {
-            Tok::Op(Op::RParen | Op::RBracket) => depth += 1,
-            Tok::Op(Op::LParen | Op::LBracket) if depth > 0 => depth -= 1,
-            Tok::Op(Op::LParen | Op::LBracket) | Tok::Newline => {
-                open_at = Some(j);
-                break;
-            }
-            _ => {}
-        }
-    }
+    let (open_at, start) = around(toks, i);
     let opener = open_at.map(|j| &toks[j].tok);
-    let after_let = (0..i).rev().take_while(|&j| !matches!(toks[j].tok, Tok::Newline | Tok::Semi)).last().is_some_and(|j| matches!(toks[j].tok, Tok::Kw(Kw::Let | Kw::Const)));
-    let after_return = (0..i).rev().take_while(|&j| !matches!(toks[j].tok, Tok::Newline | Tok::Semi | Tok::LBrace(_))).last().is_some_and(|j| matches!(toks[j].tok, Tok::Kw(Kw::Return)));
+    let paren = open_at.filter(|_| matches!(opener, Some(Tok::Op(Op::LParen))));
+    // It is a call's or an index's, not one that groups or starts a list.
+    let applied = open_at.and_then(|j| j.checked_sub(1)).is_some_and(|j| matches!(toks[j].tok, Tok::Ident(_) | Tok::Op(Op::RParen | Op::RBracket) | Tok::Str(_)));
+    let after_value = match tok(1) {
+        Some(Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Bytes(_) | Tok::FStr(_) | Tok::Ident(_) | Tok::BlockBody(_) | Tok::RBrace) => true,
+        Some(Tok::Kw(kw)) => matches!(kw, Kw::True | Kw::False | Kw::Null),
+        Some(Tok::Op(op)) => matches!(op, Op::RParen | Op::RBracket),
+        _ => false,
+    };
+    let closes_typed = !applied && paren.and_then(|j| closing(toks, j)).is_some_and(|k| return_type(toks, k + 1));
+    // Python's tuples, comprehensions and unpacking.
     match tok(0) {
-        Some(Tok::Op(Op::Comma)) if matches!(opener, Some(Tok::Op(Op::LParen))) && !matches!(tok(1), Some(Tok::Op(Op::LParen))) => {
-            return Some("V2 has no tuples: write a list, as in [1, 2]".into())
-        }
+        // `[1,, 2]`, `f(, 1)`: a value is missing.
+        Some(Tok::Op(Op::Comma)) if !after_value => return None,
+        // `(a, b): number => …`: a return type.
+        Some(Tok::Op(Op::Comma)) if closes_typed => return Some(ARROW_TYPES_HINT.into()),
+        Some(Tok::Op(Op::Comma)) if paren.is_some() => return Some("V2 has no tuples: write a list, as in [1, 2]".into()),
         // `df.loc[r, "col"]`, `a[i, j]`: an index takes one key.
-        Some(Tok::Op(Op::Comma))
-            if matches!(opener, Some(Tok::Op(Op::LBracket)))
-                && open_at.and_then(|j| j.checked_sub(1)).is_some_and(|j| matches!(toks[j].tok, Tok::Ident(_) | Tok::Op(Op::RParen | Op::RBracket) | Tok::Str(_))) =>
-        {
+        Some(Tok::Op(Op::Comma)) if matches!(opener, Some(Tok::Op(Op::LBracket))) && applied => {
             return Some("an index takes one key: write x[a][b], or, for a pandas or numpy handle, do it in a block, as in @py(df) { df.loc[r, \"col\"] }".into())
         }
         // `let preis = 19,99`, `x = 2,5`, `if x > 2,5 {`: a decimal comma where one expression ends
         // (`1,500`: or thousands).
         Some(Tok::Op(Op::Comma)) if decimal_comma(toks, i, sm).is_some() => return decimal_comma(toks, i, sm),
-        Some(Tok::Op(Op::Comma)) if after_let => return Some("V2 declares one name per let: let a = 1, then let b = 2 (or one list, let ab = [1, 2])".into()),
-        Some(Tok::Op(Op::Comma)) if after_return => return Some("V2 returns one value: return a list, as in return [a, b]".into()),
-        Some(Tok::Kw(Kw::For)) if matches!(opener, Some(Tok::Op(Op::LBracket))) => {
+        Some(Tok::Op(Op::Comma)) if opener.is_none() && matches!(toks[start].tok, Tok::Kw(Kw::Let | Kw::Const)) => {
+            return Some("V2 declares one name per let: let a = 1, then let b = 2 (or one list, let ab = [1, 2])".into())
+        }
+        Some(Tok::Op(Op::Comma)) if opener.is_none() && matches!(toks[start].tok, Tok::Kw(Kw::Return)) => {
+            return Some("V2 returns one value: return a list, as in return [a, b]".into())
+        }
+        Some(Tok::Kw(Kw::For)) if opener.is_some() && after_value => {
             return Some("V2 has no comprehensions: write xs.map(x => x * 2), or xs.filter(x => x > 0)".into())
         }
         _ => {}
@@ -109,11 +131,21 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
     let hint = match (word(1), word(0), op(0)) {
         (Some("fn" | "def" | "function" | "fun" | "sub"), Some(name), _) => format!("V2 writes functions as func {name}(a, b) {{ ... }}"),
         (Some("var"), Some(_), _) => "V2 declares variables with let: let x = 1".into(),
-        // `let mein name = 1`, `let mein-name = 1`: a name is one word.
-        (Some(first), Some(_), _) if matches!(tok(2), Some(Tok::Kw(Kw::Let | Kw::Const))) => {
-            format!("a name is one word, without spaces: {first}_{}", word(0).unwrap_or("name"))
+        // Rust's `let mut n = 0`.
+        (Some("mut"), Some(name), _) if declares.is_some() => format!("V2 has no mut: a let can change, so write let {name} = …"),
+        // `let int x = 5`, `let x int = 5`; `let mein name = 1`, `let mein-name = 1`: a name is one
+        // word.
+        (Some(first), Some(second), _) if declares.is_some() => {
+            let (kw, two) = (declares.unwrap_or(Kw::Let).as_str(), format!("{first}_{second}"));
+            match [(first, second), (second, first)].into_iter().find(|(ty, _)| TYPE_WORDS.contains(ty) && next_op != Some(Op::FatArrow)) {
+                Some((_, name)) => format!("{NO_TYPES}: write {kw} {name} = … (or, for a name of two words, {kw} {two} = …)"),
+                None => format!("a name is one word, without spaces: {two}"),
+            }
         }
-        (Some(first), _, Some(Op::Minus)) if matches!(tok(2), Some(Tok::Kw(Kw::Let | Kw::Const))) && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => {
+        // C's `int x = 5` and `int f(int a) {`.
+        (Some(ty), Some(name), _) if starts(1) && TYPE_WORDS.contains(&ty) && next_op == Some(Op::Eq) => format!("{NO_TYPES}: write let {name} = …"),
+        (Some(ty), Some(name), _) if starts(1) && TYPE_WORDS.contains(&ty) && next_op == Some(Op::LParen) => format!("V2 writes functions as func {name}(a, b) {{ ... }}"),
+        (Some(first), _, Some(Op::Minus)) if declares.is_some() && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => {
             let second = match toks.get(i + 1).map(|t| &t.tok) {
                 Some(Tok::Ident(w)) => w.to_string(),
                 _ => "name".into(),
@@ -124,7 +156,8 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         _ if matches!(tok(0), Some(Tok::Kw(Kw::Elif))) && starts(0) => "elif goes right after an if's }: if x { ... } elif y { ... }".into(),
         _ if matches!(tok(0), Some(Tok::Kw(Kw::Else))) && starts(0) => match closed_by(toks, i) {
             Some(Kw::Else) => "an if has one else, at its end: for more cases, put elif x { ... } before it",
-            // Python's `try … except … else`.
+            // Python's `for … else` and `try … except … else`.
+            Some(Kw::For | Kw::While) => "V2's loops have no else: set a variable in the loop, and test it after",
             Some(Kw::Try | Kw::Catch | Kw::Finally) => "V2's try has no else: put that code at the end of the try's body",
             _ => "else goes right after an if's }: if x { ... } else { ... }",
         }
@@ -168,11 +201,25 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         // `new Error("bad")` as a value, `new Foo()`.
         (Some("new"), Some(kind), _) if ERROR_TYPES.contains(&kind) => format!("V2 has no new: make an error with error(\"{kind}\", {})", message_after(toks, i)),
         (Some("new"), Some(kind), _) => format!("V2 has no new: call it, as in {kind}(…)"),
-        // Python's `"big" if x > 2 else "small"`.
-        // `if x = 2 {`, `while x = 1 {`: a comparison written with one `=`.
-        (_, _, Some(Op::Eq)) if matches!(toks[line_start(toks, i)].tok, Tok::Kw(Kw::If | Kw::Elif | Kw::While)) => {
-            "V2 compares with ==, as in if x == 2 { ... }".into()
+        // JavaScript's `===`, `!==` and `a ??= 5`, Rust's `..=`; `x =< 2`, `x < = 2`.
+        (_, _, Some(Op::Eq)) if op(1) == Some(Op::EqEq) => "V2 compares with == (there is no ===)".into(),
+        (_, _, Some(Op::Eq)) if op(1) == Some(Op::Ne) => "V2 compares with != (there is no !==)".into(),
+        (_, _, Some(Op::Eq)) if op(1) == Some(Op::QQ) => format!("V2 has no ??=: write {0} = {0} ?? …", word(2).unwrap_or("x")),
+        (_, _, Some(Op::Eq)) if op(1) == Some(Op::DotDot) => "a..b leaves out b: for 1, 2 and 3 write 1..4".into(),
+        (_, _, Some(Op::Eq)) if next_op == Some(Op::Lt) => "V2 compares with <= (there is no =<)".into(),
+        (_, _, Some(Op::Eq)) if op(1) == Some(Op::Lt) => "<= is one sign, without a space: x <= 2".into(),
+        (_, _, Some(Op::Eq)) if op(1) == Some(Op::Gt) => ">= is one sign, without a space: x >= 2".into(),
+        // Python's `f(x, key=1)`.
+        (Some(name), _, Some(Op::Eq)) if paren.is_some() && applied && matches!(op(2), Some(Op::Comma | Op::LParen)) => format!("V2 writes a named argument as name: value, as in f(x, {name}: 2)"),
+        // `if x = 2 {`, `while x = 1 {`: a comparison written with one `=`, unless its value is
+        // compared, as in C's `while ((line = input()) != null) {`.
+        (_, _, Some(Op::Eq)) if matches!(toks[start].tok, Tok::Kw(Kw::If | Kw::Elif | Kw::While)) => match paren.and_then(|j| after_parens(toks, j)) {
+            Some(Tok::Op(Op::EqEq | Op::Ne | Op::Lt | Op::Gt | Op::Le | Op::Ge)) => "V2 has no assignment inside an expression: write it on a line of its own",
+            _ if next_op == Some(Op::Bang) && touching(i) => "V2 compares with != (there is no =!)",
+            _ => "V2 compares with ==, as in if x == 2 { ... }",
         }
+        .into(),
+        // Python's `"big" if x > 2 else "small"`.
         _ if matches!(tok(0), Some(Tok::Kw(Kw::If))) && !matches!(tok(1), None | Some(Tok::Newline | Tok::Semi | Tok::LBrace(_) | Tok::RBrace | Tok::Kw(Kw::Else | Kw::Func))) => {
             "V2 writes a conditional value as cond ? a : b, as in x > 2 ? \"big\" : \"small\"".into()
         }
@@ -196,29 +243,33 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         // JavaScript's `[0, ...a]`.
         (_, _, Some(Op::Ellipsis)) if matches!(op(1), Some(Op::Comma | Op::LBracket)) => "... spreads a list into a call's arguments only: join lists with +, as in [0] + a".into(),
         // Python's `f(x, **opts)` and `def f(a, **kwargs)`; a grouping's `(**x)` gets neither.
-        (_, _, Some(Op::StarStar)) if matches!(op(1), Some(Op::Comma | Op::LParen)) && matches!(opener, Some(Tok::Op(Op::LParen))) => {
+        (_, _, Some(Op::StarStar)) if matches!(op(1), Some(Op::Comma | Op::LParen)) && paren.is_some() => {
             let before = |back: usize| open_at.and_then(|j| j.checked_sub(back)).map(|j| &toks[j].tok);
             match (before(2), before(1)) {
                 (Some(Tok::Kw(Kw::Func)), Some(Tok::Ident(_))) => KWARGS_PARAM_HINT.into(),
                 _ if open_at.is_some_and(|j| matches!(after_parens(toks, j), Some(Tok::Op(Op::FatArrow)))) => KWARGS_PARAM_HINT.into(),
-                (_, Some(Tok::Ident(_) | Tok::Op(Op::RParen | Op::RBracket) | Tok::Str(_))) => KWARGS_HINT.into(),
+                _ if applied => KWARGS_HINT.into(),
                 _ => return None,
             }
         }
-        (_, _, Some(Op::Plus)) if op(1) == Some(Op::Plus) => "V2 has no ++: write x += 1".into(),
-        // JavaScript's `a ??= 5`, Ruby's and Perl's `elsif`, Python's and Go's `x := 1`.
-        (_, _, Some(Op::Eq)) if op(1) == Some(Op::QQ) => format!("V2 has no ??=: write {0} = {0} ?? …", word(2).unwrap_or("x")),
-        (_, Some("elsif" | "elseif"), _) if matches!(tok(1), Some(Tok::RBrace)) => "V2 writes elif: } elif x > 0 { ... }".into(),
-        (_, _, Some(Op::Colon)) if word(1).is_some() && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Op(Op::Eq))) => {
-            format!("V2 declares a name with let {0} = …, and assigns to it with {0} = …", word(1).unwrap_or("x"))
+        // `i++`, `++i`.
+        (_, _, Some(Op::Plus)) if (op(1) == Some(Op::Plus) && touching(i - 1)) || (next_op == Some(Op::Plus) && touching(i)) => "V2 has no ++: write x += 1".into(),
+        // Ruby's and Perl's `elsif`, after the `}` or on a line of its own.
+        (_, Some("elsif" | "elseif"), _) if matches!(tok(1), Some(Tok::RBrace)) => ELSIF_HINT.into(),
+        _ if matches!(&toks[start].tok, Tok::Ident(w) if matches!(&**w, "elsif" | "elseif")) => ELSIF_HINT.into(),
+        // Python's and Go's `x := 1`.
+        (Some(name), _, Some(Op::Colon)) if next_op == Some(Op::Eq) => format!("V2 declares a name with let {name} = …, and assigns to it with {name} = …"),
+        // `let x: number = 5`, `x: int = 5`, `(x: number) => …`, `(x): number => …`.
+        (Some(name), _, Some(Op::Colon)) if declares.is_some() => format!("{NO_TYPES}: write {} {name} = …", declares.unwrap_or(Kw::Let).as_str()),
+        (Some(name), _, Some(Op::Colon)) if starts(1) && typed_name(toks, i) => format!("{NO_TYPES}: write let {name} = …"),
+        (_, _, Some(Op::Colon))
+            if closes_typed
+                || (op(1) == Some(Op::RParen) && return_type(toks, i))
+                || (word(1).is_some() && !applied && matches!(paren.and_then(|j| after_parens(toks, j)), Some(Tok::Op(Op::FatArrow)))) =>
+        {
+            ARROW_TYPES_HINT.into()
         }
         _ if ends_line && op(1) == Some(Op::Minus) && op(2) == Some(Op::Minus) => "V2 has no --: write x -= 1".into(),
-        (_, _, Some(Op::Eq)) if op(1) == Some(Op::DotDot) => "a..b leaves out b: for 1, 2 and 3 write 1..4".into(),
-        (_, _, Some(Op::Eq)) if word(1).is_some() && matches!(op(2), Some(Op::Comma | Op::LParen)) => {
-            format!("V2 writes a named argument as name: value, as in f(x, {}: 2)", word(1).unwrap_or("name"))
-        }
-        (_, _, Some(Op::Eq)) if op(1) == Some(Op::EqEq) => "V2 compares with == (there is no ===)".into(),
-        (_, _, Some(Op::Eq)) if op(1) == Some(Op::Ne) => "V2 compares with != (there is no !==)".into(),
         // `:` continues its line (3.3), so the next token is on a later line.
         (_, _, Some(Op::Colon)) if toks.get(i + 1).is_none_or(|t| matches!(t.tok, Tok::Eof) || t.span.line > at.line) => {
             "V2 puts a block in { }, not after a colon: if x > 1 { ... }".into()
@@ -369,6 +420,20 @@ fn closed_by(toks: &[Token], i: usize) -> Option<Kw> {
         }
     }
     None
+}
+
+/// Whether the `:` at `toks[i]` has a type and an `=` after it on its line: `x: int = 5`.
+fn typed_name(toks: &[Token], i: usize) -> bool {
+    let line = toks[i].span.line;
+    let after = toks[i + 1..].iter().take_while(|t| t.span.line == line && !matches!(t.tok, Tok::Newline | Tok::Semi));
+    matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_) | Tok::Str(_))) && after.clone().any(|t| matches!(t.tok, Tok::Op(Op::Eq)))
+}
+
+/// Whether `toks[k]`, after a `)`, is the `:` of a short function's return type, `(x): number => …`.
+fn return_type(toks: &[Token], k: usize) -> bool {
+    let line = toks[k - 1].span.line;
+    let mut after = toks[k..].iter().take_while(|t| t.span.line == line && !matches!(t.tok, Tok::Newline | Tok::Semi | Tok::Op(Op::Comma)));
+    after.next().is_some_and(|t| matches!(t.tok, Tok::Op(Op::Colon))) && after.any(|t| matches!(t.tok, Tok::Op(Op::FatArrow)))
 }
 
 /// How many parameters the brackets that open at `toks[j]` hold, if a function's could hold what is
@@ -945,10 +1010,10 @@ impl<'a> Parser<'a> {
             Tok::Kw(Kw::Const) => {
                 self.bump();
                 let name = self.expect_name("a name after `const`")?;
-                if !self.at_op(Op::Eq) {
+                if matches!(self.peek(), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof) {
                     return Err(Diag::new("a const needs a value: const NAME = value", self.span()));
                 }
-                self.bump();
+                self.expect_op(Op::Eq)?;
                 StmtKind::Const(name, self.expr()?)
             }
             Tok::Kw(Kw::If) => {
@@ -1147,8 +1212,9 @@ impl<'a> Parser<'a> {
         // `for [a, b] in …`, `for i, (a, b) in …`: a loop variable that would unpack.
         let unpacks = |at: bool| move |d: Diag| if at { d.hint(FOR_NAMES_HINT) } else { d };
         let at = self.at_op(Op::LBracket);
-        // C's `for (let i = 0; i < n; i++)`.
-        let first = self.expect_name("a loop variable after `for`").map_err(|d| if paren && !at { d.hint("for x in xs { … }") } else { unpacks(at)(d) })?;
+        // C's `for (let i = 0; i < n; i++)`; `for in xs`.
+        let no_name = (paren && !at) || (self.at_kw(Kw::In) && !matches!(self.peek_at(1), Tok::Kw(Kw::In)));
+        let first = self.expect_name("a loop variable after `for`").map_err(|d| if no_name { d.hint("for x in xs { … }") } else { unpacks(at)(d) })?;
         let second = if self.at_op(Op::Comma) {
             self.bump();
             let at = self.at_op(Op::LParen) || self.at_op(Op::LBracket);
@@ -1161,7 +1227,13 @@ impl<'a> Parser<'a> {
             // Python's `for root, dirs, files in os.walk(d)`: a third name; `for (a, b) in pairs`:
             // no unpacking (2.4).
             let names = second.is_some() && (self.at_op(Op::Comma) || (paren && self.at_op(Op::RParen)));
-            return Err(if names { d.hint(FOR_NAMES_HINT) } else { d });
+            // Go's `for i, x := range xs`, C's `for (int i = 0; …)`, Lua's `for i = 1, 3 do`.
+            let assigns = self.at_op(Op::Eq) || matches!((self.peek(), self.peek_at(1)), (Tok::Op(Op::Colon) | Tok::Ident(_), Tok::Op(Op::Eq)));
+            return Err(match () {
+                _ if names => d.hint(FOR_NAMES_HINT),
+                _ if assigns => d.hint("V2 counts with for i in 0..10 { … }, and goes over a list with for x in xs { … }"),
+                _ => d,
+            });
         }
         self.bump();
         self.deeper()?;
@@ -1243,6 +1315,19 @@ impl<'a> Parser<'a> {
             return Err(Diag::new("expected {, found `=>`", self.span())
                 .hint(format!("a named function has a {{ }} body: func {f}({args}) {{ return … }}, or write let {f} = ({args}) => …")));
         }
+        // Python's `-> int`, TypeScript's `: number`, Go's `int`, before the body.
+        let typed = match (self.peek(), self.peek_at(1)) {
+            (Tok::Op(Op::Minus), Tok::Op(Op::Gt)) => true,
+            (Tok::Op(Op::Colon), _) => !matches!(self.peek_at(1), Tok::Eof) && self.toks[self.pos + 1].span.line == self.span().line,
+            (Tok::Ident(_), Tok::LBrace(_)) => self.prev_span().hi < self.span().lo,
+            _ => false,
+        };
+        if typed {
+            // `f(a, b = 1)` as written.
+            let head = &self.sm.file(name.span.file).text[name.span.lo as usize..self.prev_span().hi as usize];
+            let head = if head.contains('\n') { format!("{}(…)", name.text) } else { head.to_string() };
+            return Err(Diag::new(format!("expected {{, found {}", self.peek()), self.span()).hint(format!("{NO_TYPES}: write func {head} {{ … }}")));
+        }
         let body = FuncBody::Block(self.body("func")?);
         Ok(FuncDecl { name: Some(name), params, rest, body, layout: Layout::default(), span: start.to(self.prev_span()), anon_name: std::cell::OnceCell::new(), code: std::cell::OnceCell::new(), window: std::cell::Cell::new(0) })
     }
@@ -1309,9 +1394,11 @@ impl<'a> Parser<'a> {
                 };
                 params.push((n, default));
             }
-            let typed = self.at_op(Op::Colon);
+            // `x: int`, C's `int x`, Go's `x int`.
+            let type_word = |t: &Tok| matches!(t, Tok::Ident(w) if TYPE_WORDS.contains(&&**w));
+            let typed = self.at_op(Op::Colon) || (matches!(self.peek(), Tok::Ident(_)) && (type_word(self.peek()) || type_word(&self.toks[self.pos - 1].tok)));
             self.comma_or(self.at_op(Op::RParen), ')')
-                .map_err(|d| if typed { d.hint("V2 has no type annotations; a default is written with =, as in func f(x, key = 1)") } else { d })?;
+                .map_err(|d| if typed { d.hint(format!("{NO_TYPES}; a default is written with =, as in func f(x, key = 1)")) } else { d })?;
         }
     }
 
@@ -2093,8 +2180,9 @@ impl<'a> Parser<'a> {
             other => {
                 let d = Diag::new(format!("expected an expression, found {other}"), t.span);
                 // A line that starts with a binary-only operator does not continue the previous
-                // one (3.3).
-                return Err(if line_start && Self::binary_only(&other, self.peek()) {
+                // one (3.3); `++i` starts one of its own.
+                let twice = matches!(other, Tok::Op(Op::Plus)) && self.at_op(Op::Plus) && self.span().lo == t.span.hi;
+                return Err(if line_start && !twice && Self::binary_only(&other, self.peek()) {
                     d.hint("end the previous line with the operator")
                 } else {
                     d
@@ -2141,7 +2229,24 @@ impl<'a> Parser<'a> {
                 return Err(Diag::new("V2 has no bare { } blocks: a { that starts a statement is a dict", self.span())
                     .hint("write the statements without the braces, or in a function"));
             }
-            self.expect_op(Op::Colon)?;
+            self.expect_op(Op::Colon).map_err(|d| {
+                // JavaScript's `({name}) => …` isn't a dict.
+                let open = around(&self.toks, self.pos).0.and_then(|j| around(&self.toks, j).0);
+                if open.is_some_and(|j| matches!(self.toks[j].tok, Tok::Op(Op::LParen)) && matches!(after_parens(&self.toks, j), Some(Tok::Op(Op::FatArrow)))) {
+                    return d;
+                }
+                let (word, value) = match &self.toks[self.pos - 1].tok {
+                    Tok::Ident(n) => (n.to_string(), n.to_string()),
+                    Tok::Str(k) => (crate::runtime::value::quoted_text(k), "1".to_string()),
+                    _ => return d,
+                };
+                match self.peek() {
+                    // JavaScript's `{name, age}`; Python's set, `{"a", "b"}`.
+                    Tok::Op(Op::Comma) | Tok::RBrace => d.hint(format!("write each key with its value, as in {{{word}: {value}}}; V2 has no sets: use a list, as in [{word}]")),
+                    Tok::Op(Op::Eq | Op::FatArrow) => d.hint(format!("a key and its value are written with :, as in {{{word}: …}}")),
+                    _ => d,
+                }
+            })?;
             entries.push((key, self.expr()?));
             self.comma_or(matches!(self.peek(), Tok::RBrace), '}')?;
         }
@@ -2647,6 +2752,68 @@ if x and x {
     }
 
     #[test]
+    fn signs_in_a_condition_get_hints_of_their_own() {
+        // 2.4: an `=` in the head of an if, elif or while isn't always an `==` written short.
+        let equal = "V2 compares with ==, as in if x == 2 { ... }";
+        for (src, hint) in [
+            ("if x !== 1 {\n}", "V2 compares with != (there is no !==)"),
+            ("while (x !== 1) {\n}", "V2 compares with != (there is no !==)"),
+            ("if x {\n} elif x !== 1 {\n}", "V2 compares with != (there is no !==)"),
+            ("if x == 1 && y !== 2 {\n}", "V2 compares with != (there is no !==)"),
+            ("if x === 1 {\n}", "V2 compares with == (there is no ===)"),
+            ("if x =< 2 {\n}", "V2 compares with <= (there is no =<)"),
+            ("if x =! 2 {\n}", "V2 compares with != (there is no =!)"),
+            ("if x < = 2 {\n}", "<= is one sign, without a space: x <= 2"),
+            ("while x > = 2 {\n}", ">= is one sign, without a space: x >= 2"),
+            ("if x ??= 2 {\n}", "V2 has no ??=: write x = x ?? …"),
+            ("if f(1, b=2) > 0 {\n}", "V2 writes a named argument as name: value, as in f(x, b: 2)"),
+            ("while f(b=2) {\n}", "V2 writes a named argument as name: value, as in f(x, b: 2)"),
+            ("while ((line = input()) != null) {\n}", "V2 has no assignment inside an expression: write it on a line of its own"),
+            ("if (x = 1) {\n}", equal),
+            ("if x = !y {\n}", equal),
+            ("if x {\n} elif x = 1 {\n}", equal),
+            ("if xs.any(x => x = 1) {\n}", equal),
+        ] {
+            assert_eq!(diag(src).hint.as_deref(), Some(hint), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_comma_gets_the_hint_of_its_own_bracket() {
+        // 2.4: JavaScript's `{name, age}`, a set, and a comma with no value before it.
+        let name = Some("write each key with its value, as in {name: name}; V2 has no sets: use a list, as in [name]");
+        let no_comprehensions = Some("V2 has no comprehensions: write xs.map(x => x * 2), or xs.filter(x => x > 0)");
+        for (src, hint) in [
+            ("let user = {name, age}", name),
+            ("print({name, age})", name),
+            ("func f(name) {\n    return {name, age: 1}\n}", name),
+            ("let user = {age: 36, name}", name),
+            ("let f = (name) => ({name})", name),
+            ("let s = {\"a\", \"b\"}", Some("write each key with its value, as in {\"a\": 1}; V2 has no sets: use a list, as in [\"a\"]")),
+            ("let user = {name = \"Ada\"}", Some("a key and its value are written with :, as in {name: …}")),
+            ("let h = {\"a\" => 1}", Some("a key and its value are written with :, as in {\"a\": …}")),
+            // JavaScript's unpacking isn't a dict.
+            ("print(xs.map(({a}) => a))", None),
+            ("let f = ({a, b}) => a + b", None),
+            ("let xs = [1,, 2]", None),
+            ("print(1,, 2)", None),
+            ("print(1, end: , sep: 2)", None),
+            ("let xs = [, 1]", None),
+            ("print(xs[, 1])", None),
+            ("let d = {a: 1,, b: 2}", None),
+            ("func f() {\n    return [1,, 2]\n}", None),
+            ("func f(a,, b) {\n}", None),
+            ("let p = (1, 2)", Some("V2 has no tuples: write a list, as in [1, 2]")),
+            ("let a = [1, 2], b = 3", Some("V2 declares one name per let: let a = 1, then let b = 2 (or one list, let ab = [1, 2])")),
+            ("func f() { return 1, 2 }", Some("V2 returns one value: return a list, as in return [a, b]")),
+            ("print(sum(x * 2 for x in xs))", no_comprehensions),
+            ("let d = {k: 1 for k in xs}", no_comprehensions),
+        ] {
+            assert_eq!(diag(src).hint.as_deref(), hint, "{src}");
+        }
+    }
+
+    #[test]
     fn a_head_that_misses_its_last_value_is_where_the_error_is() {
         // 4.1: the `{` after an operator reads as a dict's, and the next line would be blamed.
         for (src, sign, at) in [
@@ -2681,6 +2848,74 @@ if x and x {
         assert_eq!(err("if p == {a = 1} {\n}"), "expected `:`, found `=`");
         assert_eq!(err("if p == {a = 1} && x {\n}"), "expected `:`, found `=`");
         assert_eq!(err("let b = a + {\n    print(\"x\")\n}"), "expected `:`, found `(`");
+    }
+
+    #[test]
+    fn a_type_gets_its_hint_wherever_it_is_written() {
+        // 2.4: a parameter's had one; a let's, a const's, a bare name's and a result's too.
+        let arrow = Some("V2 has no type annotations: the parameters are names, as in (a, b) => a + b");
+        let default = Some("V2 has no type annotations; a default is written with =, as in func f(x, key = 1)");
+        for (src, message, hint) in [
+            ("const x: number = 5", "expected `=`, found `:`", Some("V2 has no type annotations: write const x = …")),
+            ("let x: number = 5", "expected end of line, found `:`", Some("V2 has no type annotations: write let x = …")),
+            ("let xs: Array<int> = []", "expected end of line, found `:`", Some("V2 has no type annotations: write let xs = …")),
+            ("x: int = 5", "expected end of line, found `:`", Some("V2 has no type annotations: write let x = …")),
+            ("int x = 5", "expected end of line, found name `x`", Some("V2 has no type annotations: write let x = …")),
+            ("int main() {\n}", "expected end of line, found name `main`", Some("V2 writes functions as func main(a, b) { ... }")),
+            ("func f(x) -> int {\n}", "expected {, found `-`", Some("V2 has no type annotations: write func f(x) { … }")),
+            ("func f(a, b = 1, ...c): number {\n}", "expected {, found `:`", Some("V2 has no type annotations: write func f(a, b = 1, ...c) { … }")),
+            ("func f(\n    a\n) -> int {\n}", "expected {, found `-`", Some("V2 has no type annotations: write func f(…) { … }")),
+            ("func f(a, b) int {\n}", "expected {, found name `int`", Some("V2 has no type annotations: write func f(a, b) { … }")),
+            ("func f(a int) {\n}", "expected `,` or `)`, found name `int`", default),
+            ("func f(int a) {\n}", "expected `,` or `)`, found name `a`", default),
+            ("let f = (a: number, b: number) => a + b", "expected `)`, found `:`", arrow),
+            ("let f = (a, b): number => a + b", "expected `)`, found `,`", arrow),
+            ("let f = (a): number => a", "expected end of line, found `:`", arrow),
+            ("let int x = 5", "expected end of line, found name `x`", Some("V2 has no type annotations: write let x = … (or, for a name of two words, let int_x = …)")),
+            ("const x int = 5", "expected `=`, found name `int`", Some("V2 has no type annotations: write const x = … (or, for a name of two words, const x_int = …)")),
+            // No type: a name with a space, a missing `=`, a missing comma, a label.
+            ("let mein name = 5", "expected end of line, found name `name`", Some("a name is one word, without spaces: mein_name")),
+            ("let double x => x * 2", "expected end of line, found name `x`", Some("a name is one word, without spaces: double_x")),
+            ("func f(a b) {\n}", "expected `,` or `)`, found name `b`", None),
+            ("func f()a {\n}", "expected {, found name `a`", None),
+            ("name: \"Ada\"", "expected end of line, found `:`", None),
+            ("let p = (x: 1, y: 2)", "expected `)`, found `:`", None),
+            ("const x", "a const needs a value: const NAME = value", None),
+        ] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), (message, hint), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_v2_lacks_gets_what_v2_has() {
+        // 2.4: Rust's mut, `++i`, the loops of Go, C and Lua, and an `else` after a loop.
+        let loops = "V2's loops have no else: set a variable in the loop, and test it after";
+        let counts = "V2 counts with for i in 0..10 { … }, and goes over a list with for x in xs { … }";
+        let elif = "V2 writes elif: } elif x > 0 { ... }";
+        for (src, hint) in [
+            ("let mut count = 0", "V2 has no mut: a let can change, so write let count = …"),
+            ("let i = 0\n++i", "V2 has no ++: write x += 1"),
+            ("print(++i)", "V2 has no ++: write x += 1"),
+            ("i++", "V2 has no ++: write x += 1"),
+            ("for x in xs {\n} else {\n}", loops),
+            ("while x {\n}\nelse {\n}", loops),
+            ("for x in xs {\n    if x {\n    }\n} else {\n}", loops),
+            ("if x {\n} else {\n} else {\n}", "an if has one else, at its end: for more cases, put elif x { ... } before it"),
+            ("func f() {\n} else {\n}", "else goes right after an if's }: if x { ... } else { ... }"),
+            ("if x {\n}\nprint(1)\nelse {\n}", "else goes right after an if's }: if x { ... } else { ... }"),
+            ("for i, x := range xs {\n}", counts),
+            ("for i = 1, 3 do", counts),
+            ("for (int i = 0; i < 3; i++) {\n}", counts),
+            ("for in xs {\n}", "for x in xs { … }"),
+            ("for in in xs {\n}", "in is one of V2's own words: pick another name, as in in_"),
+            ("x := 1", "V2 declares a name with let x = …, and assigns to it with x = …"),
+            ("if x {\n}\nelsif x > 1 {\n}", elif),
+            ("if x {\n}\nelseif (x > 1) {\n}", elif),
+        ] {
+            assert_eq!(diag(src).hint.as_deref(), Some(hint), "{src}");
+        }
+        assert_eq!(diag("print(a + + b)").hint, None);
     }
 
     #[test]

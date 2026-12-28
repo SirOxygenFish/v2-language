@@ -1,0 +1,10 @@
+// exit: 1
+// stderr: strict_comparison.v2:6:8: SyntaxError: expected an expression, found `=`
+// stderr: hint: V2 compares with != (there is no !==)
+// JavaScript's !== in an if: the hint for a comparison written with one = names the opposite.
+let x = 1
+if x !== 1 {
+    print("different")
+} else {
+    print("same")
+}

@@ -1,0 +1,6 @@
+// exit: 1
+// stderr: typed_const.v2:5:8: SyntaxError: expected `=`, found `:`
+// stderr: hint: V2 has no type annotations: write const x = …
+// TypeScript's const has a value, and a type that V2 doesn't take (INTERNALS 2.4).
+const x: number = 5
+print(x)
