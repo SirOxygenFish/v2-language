@@ -85,7 +85,7 @@ One binary crate (edition 2021, stable Rust) for Linux on x86-64; CI: 22.5.
 - Location: the span; a `ForeignError`'s innermost mapped foreign frame, else its call site; none: `v2: <Type>: …`.
 - `builtins::start_line` first ends a line the program left open (`same_stream` when fds 1 and 2 are one file).
 - Excerpt: a tab prints as a space, C0 controls and DEL as Control Pictures, C1 controls as U+FFFD, bidi characters escaped; the caret goes by terminal columns (`error.rs` `columns`); lines over 120 chars are windowed with `...`.
-- `hint` is never part of `e.message`. Another language's spelling gets a `parser.rs` `habit` hint. A misspelled keyword is the error itself, at the word (``expected a keyword, found name `whlie` ``, hint `did you mean 'while'?`: `misspelled`), where it starts a statement or follows a body's `}`, what comes after it is what the keyword takes, and the file has it nowhere as a name.
+- `hint` is never part of `e.message`. Another language's spelling gets a `parser.rs` `habit` hint. A misspelled keyword is the error itself, at the word (``expected a keyword, found name `whlie` ``, hint `did you mean 'while'?`: `misspelled`), where it starts a statement or follows a body's `}`, the file has it nowhere as a name, and with the keyword in its place the parser gets past that line.
 - Message lines, detail, notes, hint, frames and causes print through `span::shown_text` (v2rt `v2_shown_text`): control and bidi characters escaped as in `shown_path`, line breaks and tabs kept; an error's type through `shown_path`. `e.type` and `e.message` stay raw.
 - `caused by:` 8 levels. Repeated frames fold (`  ... the frame above repeated N more times`); past 100 lines: 50, `  ... N frames omitted`, 20.
 ### 2.5 Frames and messages
