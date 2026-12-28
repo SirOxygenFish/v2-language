@@ -8,11 +8,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::ast::*;
+use super::parser::near_keyword;
 use super::span::Span;
+use super::token::Kw;
 use super::Diag;
 
 pub fn check(program: &[Stmt]) -> Vec<Diag> {
-    let mut c = Checker { diags: Vec::new(), labels: HashMap::new(), scopes: Vec::new(), tail: None };
+    let mut c = Checker { program, diags: Vec::new(), labels: HashMap::new(), scopes: Vec::new(), tail: None };
     c.body(program, Ctx { in_loop: false, in_func: false }, &[], Kind::Plain);
     c.diags.sort_by_key(|d| (d.span.file.0, d.span.lo));
     c.diags
@@ -32,7 +34,8 @@ enum Kind {
     Func,
 }
 
-struct Checker {
+struct Checker<'a> {
+    program: &'a [Stmt],
     diags: Vec<Diag>,
     /// Block labels seen so far in the file, with where.
     labels: HashMap<Rc<str>, Span>,
@@ -42,7 +45,7 @@ struct Checker {
     tail: Option<u32>,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// One body: names declared directly in it (seeded with what the body introduces:
     /// parameters, loop variables, the catch name) must be unique (DOCS 3.3).
     fn body(&mut self, stmts: &[Stmt], ctx: Ctx, introduced: &[&Name], kind: Kind) {
@@ -100,8 +103,8 @@ impl Checker {
         if matches!(last, ExprKind::Call { .. } | ExprKind::Block(_)) {
             return;
         }
-        // What the line was meant to do, by its shape: a function's last line, a function not
-        // called, a variable not changed.
+        // What the line was meant to do, by its shape: a misspelled word, a function's last line, a
+        // function not called, a variable not changed.
         let op = |op: &BinOp| match op {
             BinOp::Add => Some("+"),
             BinOp::Sub => Some("-"),
@@ -115,8 +118,13 @@ impl Checker {
             ExprKind::Float(x) => x.is_sign_negative(),
             _ => false,
         };
+        // JavaScript's and C's `--i`.
+        let twice = matches!(&e.kind, ExprKind::Unary(UnOp::Neg, a, x) if matches!(&x.kind, ExprKind::Unary(UnOp::Neg, b, _) if a.hi == b.lo));
+        let word = self.other_word(e);
         let hint = match &e.kind {
+            _ if twice => "V2 has no --: write x -= 1".to_string(),
             _ if signed => "to continue the previous line, end that line with the operator".to_string(),
+            _ if word.is_some() => word.unwrap_or_default(),
             ExprKind::Binary(BinOp::Eq, ..) => "did you mean '='?".to_string(),
             _ if self.tail == Some(e.span.lo) => "to give it back from the function, write return in front of it".to_string(),
             ExprKind::Name(n, _) => format!("to call it, write {0}(); to show it, print({0})", n),
@@ -129,6 +137,22 @@ impl Checker {
             _ => "keep it with let x = …, print it, or remove the line".to_string(),
         };
         self.diags.push(Diag::new("this expression's value is not used", e.span).hint(hint));
+    }
+
+    /// What a line was meant as that starts with a name the program declares nowhere: Python's
+    /// `pass` and bare `raise`, `brek` (4.5).
+    fn other_word(&self, e: &Expr) -> Option<String> {
+        let (word, alone) = match &e.kind {
+            ExprKind::Name(n, _) => (n, true),
+            _ => (before_value(e)?, false),
+        };
+        let hint = match &**word {
+            "pass" if alone => "V2 has no pass: an empty body is { }".to_string(),
+            "raise" | "rethrow" if alone => "V2 throws an error again with throw and the catch's name: catch e { … throw e }".to_string(),
+            _ if alone => near_keyword(word, [Kw::Break, Kw::Continue, Kw::Return])?.1,
+            _ => near_keyword(word, [Kw::Return])?.1,
+        };
+        (!declared(self.program, word)).then_some(hint)
     }
 
     fn stmt(&mut self, s: &Stmt, ctx: Ctx) {
@@ -227,6 +251,35 @@ fn reads(e: &Expr, name: &str) -> bool {
     }
 }
 
+/// The name that `e` starts with, where `-` or `[` follows it: `retrun -1` and `retrun [x]` parse as
+/// a subtraction and an index.
+fn before_value(e: &Expr) -> Option<&Rc<str>> {
+    let mut first = None;
+    e.children(|x| first = first.or((x.span.lo == e.span.lo).then_some(x)));
+    match (&e.kind, &first?.kind) {
+        (ExprKind::Binary(BinOp::Sub, ..) | ExprKind::Index { .. } | ExprKind::Slice { .. }, ExprKind::Name(n, _)) => Some(n),
+        _ => before_value(first?),
+    }
+}
+
+/// Whether anything in the program declares `name`: a statement, a parameter, a loop or a catch.
+fn declared(program: &[Stmt], name: &str) -> bool {
+    let is = |n: &Name| &*n.text == name;
+    let param = |f: &FuncDecl| f.params.iter().any(|(p, _)| is(p)) || f.rest.as_ref().is_some_and(is);
+    let (mut by_stmt, mut by_func) = (false, false);
+    let mut stmt = |s: &Stmt| {
+        by_stmt |= declarations(s).iter().any(|(n, _)| &**n == name)
+            || match &s.kind {
+                StmtKind::For { first, second, .. } => is(first) || second.as_ref().is_some_and(is),
+                StmtKind::Try { catch: Some((Some(n), _)), .. } => is(n),
+                StmtKind::Func(f) => param(f),
+                _ => false,
+            }
+    };
+    walk_stmts(program, &mut stmt, &mut |e| by_func |= matches!(&e.kind, ExprKind::Func(f) if param(f)));
+    by_stmt || by_func
+}
+
 /// The names a statement declares directly in its body (4.5).
 pub(crate) fn declarations(s: &Stmt) -> Vec<(Rc<str>, Span)> {
     match &s.kind {
@@ -274,6 +327,43 @@ mod tests {
         let prog = parse_str("for i, i in xs { }").unwrap();
         let d = &check(&prog)[0];
         assert_eq!((d.span.col, d.notes[0].1.col), (8, 5));
+    }
+
+    #[test]
+    fn a_word_alone_gets_what_it_was_meant_as() {
+        // 4.5: only where nothing declares the word; the caret and the message stay.
+        let again = "V2 throws an error again with throw and the catch's name: catch e { … throw e }";
+        let meant = |word: &str| format!("did you mean '{word}'?");
+        for (src, hint) in [
+            ("func todo() {\n    pass\n}", "V2 has no pass: an empty body is { }".to_string()),
+            ("if x { pass }", "V2 has no pass: an empty body is { }".to_string()),
+            ("try { } catch e { raise }", again.to_string()),
+            ("try { } catch e { rethrow }", again.to_string()),
+            ("while true { brek }", meant("break")),
+            ("while true { contiune }", meant("continue")),
+            ("func f(x) {\n    retrun\n}", meant("return")),
+            ("func f(x) {\n    retrun -1\n}", meant("return")),
+            ("func f(x) {\n    retrun [x]\n}", meant("return")),
+            ("func f(x) {\n    retrun [x][0] - 1\n}", meant("return")),
+            ("while true { Break }", "V2's own words are written in small letters: break".to_string()),
+            ("let i = 1\n--i", "V2 has no --: write x -= 1".to_string()),
+            // A name the program declares, and a word near none, keep the hints they had.
+            ("let brek = 1\nbrek", "to call it, write brek(); to show it, print(brek)".to_string()),
+            ("func pass() { }\npass", "to call it, write pass(); to show it, print(pass)".to_string()),
+            ("func f(raise) {\n    raise\n}", "to give it back from the function, write return in front of it".to_string()),
+            ("let f = brek => {\n    brek\n    return 1\n}", "to call it, write brek(); to show it, print(brek)".to_string()),
+            ("for brek in xs { brek }", "to call it, write brek(); to show it, print(brek)".to_string()),
+            ("try { } catch brek { brek }", "to call it, write brek(); to show it, print(brek)".to_string()),
+            ("total", "to call it, write total(); to show it, print(total)".to_string()),
+            ("require", "to call it, write require(); to show it, print(require)".to_string()),
+            ("brek + 1", "to change brek, write brek += … (or brek = brek + …)".to_string()),
+            ("let i = 1\n-i", "to continue the previous line, end that line with the operator".to_string()),
+            ("let i = 1\n- -i", "to continue the previous line, end that line with the operator".to_string()),
+        ] {
+            let found = check(&parse_str(src).unwrap());
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!((found[0].message.as_str(), found[0].hint.clone()), ("this expression's value is not used", Some(hint)), "{src}");
+        }
     }
 
     #[test]

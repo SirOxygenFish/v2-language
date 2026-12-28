@@ -125,7 +125,7 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
             let j = line_start(toks, i);
             // Other languages' statements that look the same keep their own hints.
             let other = matches!(&toks[j].tok, Tok::Ident(w) if matches!(&**w, "switch" | "match" | "foreach" | "elseif" | "elsif" | "unless" | "until" | "with" | "using" | "lock" | "synchronized"));
-            matches!(toks[j].tok, Tok::Ident(_)) && !other && matches!(toks.get(j + 1).map(|t| &t.tok), Some(Tok::Op(Op::LParen)))
+            matches!(toks[j].tok, Tok::Ident(_)) && !other && parameters(toks, j + 1).is_some()
         } =>
         {
             let name = first_word_of_line(toks, i).unwrap_or("name");
@@ -208,6 +208,152 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         _ => return None,
     };
     Some(hint)
+}
+
+/// The error at `toks[i]`, a name that starts a statement V2 can't read or that follows a body's
+/// `}`, where it is a misspelled keyword: `whlie n < 3 {`, `retrun x`, `} esle {`. The keyword has
+/// to take what comes after the name, and the name must not be elsewhere in the file: `whale x`
+/// may hold a variable (2.4).
+fn misspelled(toks: &[Token], i: usize) -> Option<Diag> {
+    let Tok::Ident(w) = &toks.get(i)?.tok else { return None };
+    // One letter is a name, and these words have hints of their own.
+    if w.chars().nth(1).is_none() || matches!(&**w, "fun" | "export" | "match" | "elsif" | "elseif") || crate::runtime::builtins::BUILTINS.iter().any(|b| b.name == &**w) {
+        return None;
+    }
+    let starts = |j: usize| j.checked_sub(1).is_none_or(|j| matches!(toks[j].tok, Tok::Newline | Tok::Semi | Tok::RBrace | Tok::LBrace(BraceKind::Body)));
+    let is_name = |j: usize| match &toks[j].tok {
+        Tok::Ident(n) => n == w && !starts(j),
+        Tok::ExternBody(raw) => raw.text.contains(&**w),
+        _ => false,
+    };
+    if !starts(i) || (0..toks.len()).any(is_name) {
+        return None;
+    }
+    let next = |k: usize| toks.get(i + k).map(|t| &t.tok);
+    let name = |k: usize| matches!(next(k), Some(Tok::Ident(_)));
+    let op = |k: usize| match next(k) {
+        Some(Tok::Op(o)) => Some(*o),
+        _ => None,
+    };
+    let literal = |k: usize| matches!(next(k), Some(Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Bytes(_) | Tok::FStr(_)));
+    let head = head_len(toks, i);
+    // `whale(x) {` may be a function written without func.
+    let alone = op(1) == Some(Op::LParen) && head.is_some_and(|n| closing(toks, i + 1) == Some(i + n));
+    let parameters = if alone { parameters(toks, i + 1) } else { None };
+    let closed = closed_by(toks, i);
+    let fits = |kw: Kw| match kw {
+        Kw::Elif => matches!(closed, Some(Kw::If | Kw::Elif)) && head > Some(0),
+        Kw::Else => matches!(closed, Some(Kw::If | Kw::Elif)) && (head == Some(0) || matches!(next(1), Some(Tok::Kw(Kw::If)))),
+        Kw::Catch => closed == Some(Kw::Try) && head.is_some(),
+        Kw::Finally => matches!(closed, Some(Kw::Try | Kw::Catch)) && head == Some(0),
+        // On the `}`'s line, or after a try's, nothing else goes on.
+        _ if matches!(toks[..i].last().map(|t| &t.tok), Some(Tok::RBrace)) || closed == Some(Kw::Try) => false,
+        Kw::Let | Kw::Const => name(1) && matches!(op(2), Some(Op::Eq | Op::Colon)),
+        Kw::Func => name(1) && op(2) == Some(Op::LParen),
+        Kw::Return | Kw::Throw => {
+            let value = name(1)
+                || literal(1)
+                || matches!(next(1), Some(Tok::Kw(Kw::True | Kw::False | Kw::Null) | Tok::LBrace(_) | Tok::BlockHead { .. }))
+                || matches!(op(1), Some(Op::LParen | Op::LBracket | Op::Minus | Op::Bang));
+            value && !(name(1) && (name(2) || literal(2))) && !(op(1) == Some(Op::LParen) && head.is_some())
+        }
+        Kw::If | Kw::While => head > Some(0) && parameters.is_none_or(|n| n == 1),
+        Kw::For => {
+            let k = if op(1) == Some(Op::LParen) { 2 } else { 1 };
+            let k = if name(k) && op(k + 1) == Some(Op::Comma) { k + 2 } else { k };
+            name(k) && matches!(next(k + 1), Some(Tok::Kw(Kw::In)))
+        }
+        Kw::Try => head == Some(0),
+        Kw::Import => {
+            let list = matches!(next(1), Some(Tok::LBrace(_))) && toks[i..].iter().skip_while(|t| !matches!(t.tok, Tok::RBrace)).nth(1).is_some_and(|t| matches!(t.tok, Tok::Kw(Kw::From)));
+            list || matches!(next(1), Some(Tok::Str(_))) || (name(1) && (op(2) == Some(Op::Dot) || matches!(next(2), Some(Tok::Kw(Kw::As | Kw::From)))))
+        }
+        Kw::Extern => matches!(next(1), Some(Tok::Str(_))) && matches!(next(2), Some(Tok::LBrace(_) | Tok::Kw(Kw::As))),
+        _ => false,
+    };
+    const STARTS: [Kw; 15] = [Kw::Let, Kw::Const, Kw::Func, Kw::Return, Kw::If, Kw::Elif, Kw::Else, Kw::While, Kw::For, Kw::Try, Kw::Catch, Kw::Finally, Kw::Throw, Kw::Import, Kw::Extern];
+    let (kw, mut hint) = near_keyword(w, STARTS.into_iter().filter(|k| fits(*k)))?;
+    if parameters.is_some() && matches!(kw, Kw::If | Kw::While) && hint.starts_with("did you mean") {
+        hint += &format!(" (a function is written with func: func {w}(…) {{ ... }})");
+    }
+    Some(Diag::new(format!("expected a keyword, found name `{w}`"), toks[i].span).hint(hint))
+}
+
+/// The one of `kws` that `word` is with one or two mistakes, and the hint that names it. (Three, as
+/// other names of its length may have, would make a `return` of `require`: 5.9.)
+pub(super) fn near_keyword(word: &str, kws: impl IntoIterator<Item = Kw>) -> Option<(Kw, String)> {
+    use crate::runtime::error::{did_you_mean, osa};
+    let near = did_you_mean(word, kws.into_iter().map(Kw::as_str))?;
+    let lower = word.to_lowercase();
+    let chars = |s: &str| s.chars().collect::<Vec<_>>();
+    if osa(&chars(&lower), &chars(near), 2) > 2 {
+        return None;
+    }
+    let hint = if lower == near { format!("V2's own words are written in small letters: {near}") } else { format!("did you mean '{near}'?") };
+    Some((Kw::from_text(near)?, hint))
+}
+
+/// How many tokens are between the word at `toks[i]` and its statement's body: a `{`, or the `:`
+/// that ends a line in Python. `None` without a body.
+fn head_len(toks: &[Token], i: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (k, t) in toks[i + 1..].iter().enumerate() {
+        let ends_line = || toks.get(i + k + 2).is_none_or(|n| n.span.line > t.span.line || matches!(n.tok, Tok::Eof));
+        match t.tok {
+            Tok::LBrace(BraceKind::Body) if depth == 0 => return Some(k),
+            Tok::Op(Op::Colon) if depth == 0 && ends_line() => return Some(k),
+            Tok::Newline | Tok::Semi if depth == 0 => return None,
+            Tok::Op(Op::LParen | Op::LBracket) | Tok::LBrace(_) => depth += 1,
+            Tok::Op(Op::RParen | Op::RBracket) | Tok::RBrace => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The word whose body the `}` before `toks[i]` closed (`if`, `else`, `for`, `try`, …), on the same
+/// line or above it; `None` for a short function's or a dict's, and where no `}` comes before.
+fn closed_by(toks: &[Token], i: usize) -> Option<Kw> {
+    let end = (0..i).rev().find(|&j| !matches!(toks[j].tok, Tok::Newline))?;
+    if !matches!(toks[end].tok, Tok::RBrace) {
+        return None;
+    }
+    // Back over the body, then over its head to the word that starts it.
+    let (mut depth, mut head) = (0usize, false);
+    for t in toks[..end].iter().rev() {
+        match t.tok {
+            Tok::Op(Op::RParen | Op::RBracket) | Tok::RBrace => depth += 1,
+            Tok::Op(Op::LParen | Op::LBracket) | Tok::LBrace(_) if depth > 0 => depth -= 1,
+            Tok::LBrace(BraceKind::Body) if !head => head = true,
+            Tok::Kw(kw @ (Kw::If | Kw::Elif | Kw::Else | Kw::While | Kw::For | Kw::Try | Kw::Catch | Kw::Finally | Kw::Func)) if head && depth == 0 => return Some(kw),
+            Tok::Op(Op::LParen | Op::LBracket) | Tok::LBrace(_) => return None,
+            Tok::Newline | Tok::Semi | Tok::Op(Op::FatArrow) if head && depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// How many parameters the brackets that open at `toks[j]` hold, if a function's could hold what is
+/// in them: names, with a default or a type, and `...rest`.
+fn parameters(toks: &[Token], j: usize) -> Option<usize> {
+    let end = if matches!(toks.get(j)?.tok, Tok::Op(Op::LParen)) { closing(toks, j)? } else { return None };
+    let (mut depth, mut item, mut count) = (0usize, true, 0usize);
+    for k in j + 1..end {
+        match toks[k].tok {
+            Tok::Op(Op::Comma) if depth == 0 => item = true,
+            Tok::Op(Op::Ellipsis) if item => {}
+            Tok::Ident(_) if item && matches!(toks[k + 1].tok, Tok::Op(Op::Comma | Op::RParen | Op::Eq | Op::Colon)) => {
+                item = false;
+                count += 1;
+            }
+            _ if item => return None,
+            Tok::Op(Op::LParen | Op::LBracket) | Tok::LBrace(_) => depth += 1,
+            Tok::Op(Op::RParen | Op::RBracket) | Tok::RBrace => depth -= 1,
+            _ => {}
+        }
+    }
+    Some(count)
 }
 
 /// The `,` at `toks[i]` between two number literals, with no space on either side (`19,99`): a
@@ -405,9 +551,8 @@ fn anonymous_function_before(toks: &[Token], i: usize) -> bool {
     false
 }
 
-/// The token after the `)` that closes the `(` at `toks[j]`: `=>` after a short function's
-/// parameters (4.1).
-fn after_parens(toks: &[Token], j: usize) -> Option<&Tok> {
+/// The `)` that closes the `(` at `toks[j]`.
+fn closing(toks: &[Token], j: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (k, t) in toks.iter().enumerate().skip(j) {
         match t.tok {
@@ -415,13 +560,19 @@ fn after_parens(toks: &[Token], j: usize) -> Option<&Tok> {
             Tok::Op(Op::RParen) => {
                 depth -= 1;
                 if depth == 0 {
-                    return toks.get(k + 1).map(|t| &t.tok);
+                    return Some(k);
                 }
             }
             _ => {}
         }
     }
     None
+}
+
+/// The token after the `)` that closes the `(` at `toks[j]`: `=>` after a short function's
+/// parameters (4.1).
+fn after_parens(toks: &[Token], j: usize) -> Option<&Tok> {
+    closing(toks, j).and_then(|k| toks.get(k + 1)).map(|t| &t.tok)
 }
 
 /// A parameter list: the parameters with their defaults, and `...rest`.
@@ -656,18 +807,19 @@ impl<'a> Parser<'a> {
                 Tok::RBrace if in_body => return Ok(out),
                 _ => {}
             }
-            out.push(self.statement()?);
-            match self.peek() {
-                Tok::Newline | Tok::Semi | Tok::Eof => {}
-                Tok::RBrace if in_body => {}
-                other => {
-                    let mut d = Diag::new(format!("expected end of line, found {other}"), self.span());
-                    if self.at_op(Op::DotDot) {
-                        d = Diag::new("a..b is only allowed in a for head; use range(a, b)", self.span());
-                    }
-                    return Err(d);
-                }
-            }
+            let first = self.pos;
+            let ended = |p: &Parser| match p.peek() {
+                Tok::Newline | Tok::Semi | Tok::Eof => Ok(()),
+                Tok::RBrace if in_body => Ok(()),
+                Tok::Op(Op::DotDot) => Err(Diag::new("a..b is only allowed in a for head; use range(a, b)", p.span())),
+                other => Err(Diag::new(format!("expected end of line, found {other}"), p.span())),
+            };
+            let stmt = self.statement().and_then(|s| ended(self).map(|()| s));
+            out.push(stmt.map_err(|d| {
+                // A body before the error: it isn't in the statement's first line.
+                let head = !self.toks[first..self.pos].iter().any(|t| matches!(t.tok, Tok::LBrace(BraceKind::Body)));
+                head.then(|| misspelled(&self.toks, first)).flatten().or_else(|| misspelled(&self.toks, self.pos)).unwrap_or(d)
+            })?);
         }
     }
 
@@ -814,10 +966,13 @@ impl<'a> Parser<'a> {
                 }
                 if catch.is_none() && finally.is_none() {
                     let d = Diag::new("try needs a catch or a finally", start);
-                    // Python's `except`, on the same line or the next.
+                    // Python's `except`, on the same line or the next; `catc`.
                     let mut k = 0;
                     while matches!(self.peek_at(k), Tok::Newline) {
                         k += 1;
+                    }
+                    if let Some(d) = misspelled(&self.toks, self.pos + k) {
+                        return Err(d);
                     }
                     let except = matches!(self.peek_at(k), Tok::Ident(w) if &**w == "except");
                     return Err(if except { d.hint("V2 writes except as catch: try { ... } catch e { ... }") } else { d });
@@ -2306,6 +2461,69 @@ if x and x {
         assert_eq!(diag("import py.os.path").hint.as_deref(), Some("import py.os.path as path"));
         // An error with nothing of the kind keeps no hint.
         assert_eq!(diag("let = 1").hint, None);
+    }
+
+    #[test]
+    fn a_misspelled_keyword_is_named() {
+        // 2.4: the caret is on the word itself, at a statement's start or after a body's `}`.
+        for (src, at, word, keyword) in [
+            ("let n = 0\nwhlie n < 3 {\n    n += 1\n}", (2, 1), "whlie", "while"),
+            ("whlie (n < 3) {\n}", (1, 1), "whlie", "while"),
+            ("fi x > 2:\n    print(x)", (1, 1), "fi", "if"),
+            ("fucn add(a, b) {\n    return a + b\n}", (1, 1), "fucn", "func"),
+            ("func add(a, b) {\n    retrun a + b\n}", (2, 5), "retrun", "return"),
+            ("let f = x => { retrun \"${x}\" }", (1, 16), "retrun", "return"),
+            ("lte x = 1", (1, 1), "lte", "let"),
+            ("cosnt X = 1", (1, 1), "cosnt", "const"),
+            ("fro k, v in {a: 1} {\n}", (1, 1), "fro", "for"),
+            ("fro (i in 0..3) {\n}", (1, 1), "fro", "for"),
+            ("tyr {\n} catch e {\n}", (1, 1), "tyr", "try"),
+            ("thorw error(\"ValueError\", \"bad\")", (1, 1), "thorw", "throw"),
+            ("improt { mean } from py.statistics", (1, 1), "improt", "import"),
+            ("improt \"./util.v2\" as util", (1, 1), "improt", "import"),
+            ("extren \"m\" { double cos(double x); }", (1, 1), "extren", "extern"),
+            ("try {\n} catch e {\n    rethrow e\n}", (3, 5), "rethrow", "throw"),
+            ("if x {\n} esle {\n}", (2, 3), "esle", "else"),
+            ("if x {\n}\nesle {\n}", (3, 1), "esle", "else"),
+            ("if x {\n} elfi y {\n}", (2, 3), "elfi", "elif"),
+            ("try {\n} catc e {\n}", (2, 3), "catc", "catch"),
+            ("try {\n}\ncatc e {\n}", (3, 1), "catc", "catch"),
+            ("try {\n} catch e {\n} finaly {\n}", (3, 3), "finaly", "finally"),
+            // The same mistake twice is no name of the program's.
+            ("whlie a {\n}\nwhlie b {\n}", (1, 1), "whlie", "while"),
+        ] {
+            let d = diag(src);
+            assert_eq!((d.message, d.hint), (format!("expected a keyword, found name `{word}`"), Some(format!("did you mean '{keyword}'?"))), "{src}");
+            assert_eq!((d.span.line, d.span.col), at, "{src}");
+        }
+        assert_eq!(diag("Func f(x) {\n}").hint.as_deref(), Some("V2's own words are written in small letters: func"));
+        // One name in the brackets may be a condition or a parameter.
+        assert_eq!(diag("whlie (done) {\n}").hint.as_deref(), Some("did you mean 'while'? (a function is written with func: func whlie(…) { ... })"));
+        // Where the word may be a variable, or the line isn't one that the keyword starts.
+        for (src, hint) in [
+            ("whale x", None),
+            ("let whale = 3\nwhale x {\n}", None),
+            ("func f(whale) {\n    whale x {\n    }\n}", None),
+            ("import { whale } from py.sea\nwhale x {\n}", None),
+            ("extern \"m\" { int whale(int x); }\nwhale x {\n}", None),
+            ("lets see what happens", None),
+            ("Returns the sum", None),
+            ("returns the sum", None),
+            ("lte x", None),
+            ("foreach x in xs {\n}", None),
+            ("require \"json\"", None),
+            ("set(x) y", None),
+            ("print x", Some("print is a function in V2: print(\"hello\")")),
+            ("wile(a, b) {\n}", Some("a function is written with func: func wile(…) { ... }")),
+            ("tryy() {\n}", Some("a function is written with func: func tryy(…) { ... }")),
+        ] {
+            let d = diag(src);
+            assert!(d.message.starts_with("expected end of line, found "), "{src}: {}", d.message);
+            assert_eq!(d.hint.as_deref(), hint, "{src}");
+        }
+        // Not where a try's catch goes, and not for a mistake further in.
+        assert_eq!(err("try {\n}\nwhlie true {\n}"), "try needs a catch or a finally");
+        assert_eq!(err("tyrr(() => {\n    let = 5\n})"), "expected a name after `let`, found `=`");
     }
 
     #[test]

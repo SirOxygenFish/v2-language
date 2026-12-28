@@ -85,7 +85,7 @@ One binary crate (edition 2021, stable Rust) for Linux on x86-64; CI: 22.5.
 - Location: the span; a `ForeignError`'s innermost mapped foreign frame, else its call site; none: `v2: <Type>: …`.
 - `builtins::start_line` first ends a line the program left open (`same_stream` when fds 1 and 2 are one file).
 - Excerpt: a tab prints as a space, C0 controls and DEL as Control Pictures, C1 controls as U+FFFD, bidi characters escaped; the caret goes by terminal columns (`error.rs` `columns`); lines over 120 chars are windowed with `...`.
-- `hint` is never part of `e.message`. Another language's spelling gets a `parser.rs` `habit` hint.
+- `hint` is never part of `e.message`. Another language's spelling gets a `parser.rs` `habit` hint. A misspelled keyword is the error itself, at the word (``expected a keyword, found name `whlie` ``, hint `did you mean 'while'?`: `misspelled`), where it starts a statement or follows a body's `}`, what comes after it is what the keyword takes, and the file has it nowhere as a name.
 - Message lines, detail, notes, hint, frames and causes print through `span::shown_text` (v2rt `v2_shown_text`): control and bidi characters escaped as in `shown_path`, line breaks and tabs kept; an error's type through `shown_path`. `e.type` and `e.message` stay raw.
 - `caused by:` 8 levels. Repeated frames fold (`  ... the frame above repeated N more times`); past 100 lines: 50, `  ... N frames omitted`, 20.
 ### 2.5 Frames and messages
@@ -146,7 +146,7 @@ DOCS 3.4's table.
 2. **Directives**: a line whose first token is `@export` or `@import` is V2's, whatever the foreign string state; `@@` escapes it. Its lines are blanked. `@export { * | NAME | KEYWORD | STRING, … }`; several merge; compiled blocks export bare function names.
 3. **Dedent**: m = the fewest leading spaces and tabs over code lines with text that isn't only a comment (Plain knows no comments); their first m chars must match (`block indentation mixes tabs and spaces`). m chars come off every line that starts with them; the rest go in `UnitLoc.kept`. The body ends with `\n`.
 ### 4.5 Static checks
-Lexing and parsing stop at the first error. A parsed file gets every check of `syntax/check`, reported in source order, as `v2 check` does: labels, placement, imports, redeclarations, loops, unused values. A compiled block's rules are parse errors (args in `Parser`, the rest in `directives.rs` `compiled_directives`).
+Lexing and parsing stop at the first error. A parsed file gets every check of `syntax/check`, reported in source order, as `v2 check` does: labels, placement, imports, redeclarations, loops, unused values (a lone name that nothing declares gets the keyword it is near, or V2's way for `pass` and `raise`: `other_word`). A compiled block's rules are parse errors (args in `Parser`, the rest in `directives.rs` `compiled_directives`).
 
 ---
 
@@ -201,7 +201,7 @@ Callee first (`r.name(args)` resolves the method first), then arguments left to 
 - Fields and kinds: DOCS 3.9 and 10. Every kind can be caught.
 - The first raise sets span and trace; `error()` sets neither. Trace: the raise span, then each active call's name and call site (activations placed by the records below them). A raise keeps names, files and lines; the text is made when first read (`Trace`), as most caught errors' never is. A proxy call adds the reply's mapped frames (12.6).
 - Past 10,000 active calls: `RecursionError: maximum call depth (10000) exceeded`. A stack guard compares a local's address (`black_box`) with the thread start's and raises past 7/8 of the stack; on a smaller stack (1.3): `RecursionError: maximum call depth exceeded at N calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack`. Cross-language nesting: 64 (9.7).
-- Did-you-mean: OSA distance on lowercased names, `d <= 1` up to 5 chars, else `d <= min(3, (len + 2) / 3)`; an accent-folded match (`error::folded`) counts 0. `osa` computes only the band within the limit of the diagonal (three rows), so a long missed key costs its length. Candidates: names declared so far (innermost first), later top-level names, builtins. Habits come first (`interp.rs` `name_habit`, the builtins' old names too; `habit` for methods and fields, the same table as v2rt's `v2_habit`; `imports.rs` `import_hint`).
+- Did-you-mean: OSA distance on lowercased names, `d <= 1` up to 5 chars, else `d <= min(3, (len + 2) / 3)`, for a keyword at most 2 (`near_keyword`); an accent-folded match (`error::folded`) counts 0. `osa` computes only the band within the limit of the diagonal (three rows), so a long missed key costs its length. Candidates: names declared so far (innermost first), later top-level names, builtins. Habits come first (`interp.rs` `name_habit`, the builtins' old names too; `habit` for methods and fields, the same table as v2rt's `v2_habit`; `imports.rs` `import_hint`).
 ### 5.10 Builtins
 DOCS 3.11 is the behavior. Builtins live in the builtins frame, so user names shadow them.
 - `input(echo: false)` on a terminal clears `ECHO` (`builtins::EchoOff`); Ctrl+C (`restore_terminal`) and Ctrl+Z (`echo_around_stop`) restore it, and so does a prompt whose write fails before the error ends the run (v2rt: `broken_pipe` calls `v2_echo_back`). 1000 `null`s in a row raise an IOError.

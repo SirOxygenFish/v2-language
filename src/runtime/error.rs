@@ -171,7 +171,7 @@ pub fn with_suggestion<'a>(message: String, name: &str, candidates: impl IntoIte
 /// Optimal string alignment distance, if it is at most `limit`; else `limit + 1`. Only the cells
 /// within `limit` of the diagonal can be that close, so a row costs `2 * limit + 1` cells and three
 /// rows are kept: two long names cost their length, not its square (a key missed in a dict).
-fn osa(a: &[char], b: &[char], limit: usize) -> usize {
+pub fn osa(a: &[char], b: &[char], limit: usize) -> usize {
     let (n, m) = (a.len(), b.len());
     if n.abs_diff(m) > limit {
         return limit + 1;

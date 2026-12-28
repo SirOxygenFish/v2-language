@@ -1,0 +1,11 @@
+// exit: 1
+// stderr: misspelled_keyword.v2:9:1: SyntaxError: expected a keyword, found name `whlie`
+// stderr:     whlie n < 3 {
+// stderr:     ^
+// stderr:   hint: did you mean 'while'?
+// A misspelled keyword is an error at the word itself, not at the one after it (INTERNALS 2.4).
+print("nothing runs")
+let n = 0
+whlie n < 3 {
+    n += 1
+}
