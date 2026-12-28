@@ -93,3 +93,13 @@ char **argv;
 }
 ```
 )
+// An assert that fails: the error is at its line, not at the block (15.5).
+try {
+    @c {
+        #include <assert.h>
+        int n = 3;
+        assert(n == 4);
+    }
+} catch e {
+    print(e.type, e.message, e.line)
+}

@@ -487,7 +487,8 @@ print(answer)                                // 42
   list of strings (Zig and Go have no such type). Anything else (a union, a map): pass JSON text.
   `@export { * }` takes every function it can and an import of one it left out says why.
 - `static` variables keep their values between calls. Compile errors are a `BuildError` at the `.v2`
-  line (`e.data.diagnostics`); a program's non-zero exit is `ExitError`.
+  line (`e.data.diagnostics`); a program's non-zero exit is `ExitError`, at the line of a Go or Rust
+  panic or a failed C `assert`.
 - `[lang.c] flags` add compiler flags (`./` paths are relative to the `v2.toml`); in `[lang.rust]`
   `["--edition=2024"]` names the edition, and `["-C", "overflow-checks=on"]` makes an integer
   overflow, which wraps otherwise, a panic. The `.v2` file's folder is an include directory and, for

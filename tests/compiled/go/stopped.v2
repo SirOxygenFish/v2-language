@@ -1,0 +1,45 @@
+// requires: go
+// INTERNALS 15.5: a Go program that a panic or Go's runtime stops: its ExitError is at the block's line that the trace names,
+// with V2's main or its own.
+try {
+    @go {
+        xs := []int{1, 2}
+        i := len(xs)
+        println(xs[i])
+    }
+} catch e {
+    print(e.type, e.message, e.line)
+}
+try {
+    print(@go {
+        import "fmt"
+        func third(xs []int) int {
+            return xs[2]
+        }
+        func main() {
+            fmt.Println(third([]int{1, 2}))
+        }
+    })
+} catch e {
+    print(e.type, e.line)
+}
+try {
+    @go {
+        c := make(chan int)
+        <-c
+    }
+} catch e {
+    print(e.type, e.line)
+}
+// A program's own words aren't a panic.
+try {
+    @go {
+        import "os"
+        func main() {
+            os.Stderr.WriteString("panic: at __v2_body:7\n")
+            os.Exit(2)
+        }
+    }
+} catch e {
+    print(e.type, e.line)
+}

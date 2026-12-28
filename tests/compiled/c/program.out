@@ -9,3 +9,4 @@ built once, run each time
 built once, run each time
 commented
 old style, 0
+ExitError @c block was killed by signal 6 (SIGABRT) 101

@@ -24,6 +24,10 @@ use crate::syntax::span::Span;
 /// The last bytes of a run's stderr that `ExitError` keeps (17.3).
 const STDERR_TAIL: usize = 4096;
 
+/// At least so many of them are looked through for the line where a compiled program stopped (15.5): Go's trace of a deep
+/// recursion has a hundred calls.
+const STDERR_READ: usize = 64 * 1024;
+
 /// Numbers the temp files of a run (`<run>/run/{tag}-{n}.{ext}`).
 static NEXT_FILE: AtomicUsize = AtomicUsize::new(1);
 
@@ -92,13 +96,12 @@ impl Drop for TempFile {
     }
 }
 
-/// What a finished run left: its status, its stdout (expression position) and stderr's tail.
+/// What a finished run left: its status, its stdout (expression position) and stderr's end.
 struct Finished {
     status: process::ExitInfo,
     stdout: Vec<u8>,
-    stderr_tail: Vec<u8>,
-    /// More than `STDERR_TAIL` bytes were written.
-    stderr_cut: bool,
+    /// All of it, or its last `STDERR_READ` bytes and more.
+    stderr: Vec<u8>,
     timed_out: bool,
     /// Its output in expression position passed `read_cap`, and the tree was stopped.
     too_much: bool,
@@ -113,8 +116,7 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
     // stderr: copied to V2's stderr as it comes, its last bytes kept.
     let err = child.take_stderr();
     let tee = process::spawn_helper(std::thread::Builder::new(), move || {
-        let mut tail: Vec<u8> = Vec::new();
-        let mut total = 0usize;
+        let mut kept: Vec<u8> = Vec::new();
         if let Some(mut pipe) = err {
             let mut chunk = [0u8; 8192];
             loop {
@@ -129,10 +131,9 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
                                 process::exit_broken_pipe();
                             }
                         }
-                        total += n;
-                        tail.extend_from_slice(&chunk[..n]);
-                        if tail.len() > STDERR_TAIL {
-                            tail.drain(..tail.len() - STDERR_TAIL);
+                        kept.extend_from_slice(&chunk[..n]);
+                        if kept.len() > 2 * STDERR_READ {
+                            kept.drain(..kept.len() - STDERR_READ);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -140,7 +141,7 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
                 }
             }
         }
-        (tail, total > STDERR_TAIL)
+        kept
     });
     let no_thread = |e| process::spawn_error(&argv[0], &e);
     let tee = tee.map_err(no_thread)?;
@@ -152,15 +153,15 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
     let timed_out = timer.as_ref().is_some_and(process::TimerGuard::fired);
     drop(timer);
     let stdout = out.map_or(Some(Vec::new()), |h| h.join().unwrap_or(Some(Vec::new())));
-    let (stderr_tail, stderr_cut) = tee.join().unwrap_or_default();
+    let stderr = tee.join().unwrap_or_default();
     let status = child.reap();
-    Ok(Finished { status, too_much: stdout.is_none(), stdout: stdout.unwrap_or_default(), stderr_tail, stderr_cut, timed_out })
+    Ok(Finished { status, too_much: stdout.is_none(), stdout: stdout.unwrap_or_default(), stderr, timed_out })
 }
 
 /// 17.3 step 7 for a finished run: its value (in expression position: what it printed, one
 /// trailing line break removed), `None` in statement position, or the error. `tag` names the
 /// block: `@c block exited with status 3`.
-fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) -> Result<Option<String>, Flow> {
+fn finish(tag: &str, done: &Finished, want_value: bool, limit: Option<Duration>) -> Result<Option<String>, Flow> {
     if done.too_much {
         // V2 stopped it, not the block's own failure: as exec says it (5.10).
         return Err(flow("IOError", format!("@{tag} block wrote more than 1 GiB of output: send it to a file in the block, or read it in pieces")));
@@ -176,8 +177,8 @@ fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) 
             (None, None) => format!("@{tag} block ended with an unknown status"),
         };
         // A tail cut out of a longer stderr starts after its first line break (17.3).
-        let mut tail = done.stderr_tail.as_slice();
-        if done.stderr_cut {
+        let mut tail = &done.stderr[done.stderr.len().saturating_sub(STDERR_TAIL)..];
+        if done.stderr.len() > STDERR_TAIL {
             if let Some(nl) = tail.iter().position(|&b| b == b'\n') {
                 tail = &tail[nl + 1..];
             }
@@ -208,7 +209,7 @@ impl Interp {
         if engine.spec.custom.as_ref().is_some_and(|c| c.kind == CustomKind::Build || (self.carried && c.build.is_some())) {
             let program = self.built_custom(b, engine)?;
             crate::build::packed::starting(crate::build::trial::BLOCK, "".as_ref(), &mut Vec::new());
-            return self.run_program(&tag, &[program.into_os_string()], &env, want_value, self.timeouts(&tag).call, at);
+            return self.run_program(&tag, &[program.into_os_string()], &env, want_value, self.timeouts(&tag).call, b);
         }
         let path = write_source(&tag, engine.spec.ext.as_deref().unwrap_or(&tag), &b.body).map_err(|m| self.raise(flow("IOError", m), at))?;
         let file = TempFile(path);
@@ -222,18 +223,19 @@ impl Interp {
             })
             .collect();
         crate::build::packed::starting(&tag, &argv[0], &mut env);
-        self.run_program(&tag, &argv, &env, want_value, self.timeouts(&tag).call, at)
+        self.run_program(&tag, &argv, &env, want_value, self.timeouts(&tag).call, b)
     }
 
     /// 17.3 steps 3-5 and 7 (2.1): a run engine's command or a compiled block's program (15.5),
     /// with stdout streamed (statement position) or captured as the value, stderr shown live and
-    /// its tail kept, `limit` as `call_timeout`, the tree killed at the end, `ExitError`.
-    pub(crate) fn run_program(&mut self, tag: &str, argv: &[OsString], env: &[(OsString, OsString)], want_value: bool, limit: Option<Duration>, at: Span) -> Exec<Value> {
+    /// its tail kept, `limit` as `call_timeout`, the tree killed at the end, `ExitError`: at the block, or at the line of it where a
+    /// compiled program says that it stopped.
+    pub(crate) fn run_program(&mut self, tag: &str, argv: &[OsString], env: &[(OsString, OsString)], want_value: bool, limit: Option<Duration>, b: &EngineBlock) -> Exec<Value> {
         // Program order: what V2 printed goes out before the block's own output (17.3 step 3).
         self.out.flush_or_stop();
         let ran = run(argv, env, want_value, limit);
         process::stop_if_interrupted();
-        let done = ran.map_err(|spawn| self.raise(flow("LangNotFoundError", spawn.message), at))?;
+        let done = ran.map_err(|spawn| self.raise(flow("LangNotFoundError", spawn.message), b.tag.span))?;
         // A block in statement position writes V2's stdout itself: when its reader has gone
         // (`v2 x.v2 | head`), the block died of SIGPIPE, and the run ends as for V2's own print,
         // quietly with 141 (6.5).
@@ -241,7 +243,11 @@ impl Interp {
         if !want_value && !done.status.success() && sigpipe && process::stdout_gone() {
             process::exit_broken_pipe();
         }
-        self.at(finish(tag, done, want_value, limit), at).map(|text| text.map_or(Value::Null, |t| Value::str(&t)))
+        let text = finish(tag, &done, want_value, limit).map_err(|f| {
+            let at = self.stopped_at(b, tag, &done.status, &String::from_utf8_lossy(&done.stderr));
+            self.raise(f, at.unwrap_or(b.tag.span))
+        })?;
+        Ok(text.map_or(Value::Null, |t| Value::str(&t)))
     }
 }
 
@@ -270,11 +276,11 @@ mod tests {
         // The helper is the test binary, whose harness prints a line of its own first.
         let done = ran("say:hello", true, None);
         assert!(done.stdout.ends_with(b" hello\n"), "{}", String::from_utf8_lossy(&done.stdout));
-        let value = finish("t", done, true, None).ok().flatten().unwrap();
+        let value = finish("t", &done, true, None).ok().flatten().unwrap();
         assert!(value.ends_with(" hello") && !value.ends_with('\n'), "{value}");
         let done = ran("say:streamed", false, None);
         assert!(done.stdout.is_empty() && done.status.success());
-        assert!(matches!(finish("t", done, false, None), Ok(None)));
+        assert!(matches!(finish("t", &done, false, None), Ok(None)));
     }
 
     #[test]
@@ -283,8 +289,8 @@ mod tests {
         // signal, and the last 4 KiB of stderr, cut at a line start.
         let _serial = serial();
         let done = ran("fail:3", true, None);
-        assert!(done.stderr_cut, "200 lines are more than the 4 KiB tail");
-        let e = error_of(finish("c", done, true, None));
+        assert!(done.stderr.len() > STDERR_TAIL, "200 lines are more than the 4 KiB tail");
+        let e = error_of(finish("c", &done, true, None));
         assert_eq!((&*e.kind, &*e.message, e.lang.as_deref()), ("ExitError", "@c block exited with status 3", Some("c")));
         let Value::Dict(data) = &e.data else { panic!("data is a dict") };
         let data = data.borrow();
@@ -303,7 +309,7 @@ mod tests {
         let start = std::time::Instant::now();
         let done = ran(&format!("grandchild:{}", marker.display()), true, Some(Duration::from_millis(500)));
         assert!(done.timed_out && start.elapsed() < Duration::from_secs(10));
-        let e = error_of(finish("c", done, true, Some(Duration::from_millis(500))));
+        let e = error_of(finish("c", &done, true, Some(Duration::from_millis(500))));
         assert_eq!((&*e.kind, &*e.message), ("TimeoutError", "@c block ran longer than call_timeout (0.5s) and was stopped"));
         // The grandchild would write the marker 1.5 s after it started, had it lived.
         std::thread::sleep(Duration::from_millis(2000));

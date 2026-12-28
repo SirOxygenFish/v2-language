@@ -664,7 +664,7 @@ Generated text holds no `.v2` path or line. Shim: `void __v2x_f(const v2_slot* v
 
 ### 15.5 Program mode (no `@export`)
 
-V2 wraps a body without `main` (C's and C++'s is known by its name, however its head is written, but not by `x.main(`, `x->main(` or `X::main(`: `names_main`); one that defines functions, except in Rust, whose `main` may hold them: `BuildError: @c block at main.v2:12 defines functions but no main — write main yourself to use helper functions`. Runs by 17.3.
+V2 wraps a body without `main` (C's and C++'s is known by its name, however its head is written, but not by `x.main(`, `x->main(` or `X::main(`: `names_main`); one that defines functions, except in Rust, whose `main` may hold them: `BuildError: @c block at main.v2:12 defines functions but no main — write main yourself to use helper functions`. Runs by 17.3. Its `ExitError` is at the body line that its last words name (`stopped_at`), else at the tag: after status 2 the first of Go's trace (`__v2_body:9`, counted from `go::LINE_BASE`), after 101 Rust's `panicked at main.rs:4:18`, after SIGABRT C's failed `assert` (`__v2_body:3`).
 
 ### 15.6 The build cache
 
@@ -759,7 +759,7 @@ A table named after a built-in tag configures it (18.2). `lang NAME { key: value
 
 1. Source: the processed body, `\n` endings, UTF-8.
 2. Written create-new, 0600, to `<run>/run/{tag}-{n}.{ext}`; `{file}` becomes its absolute path.
-3. Spawned under 8.3 after flushing output: stdin null; stdout inherited (statement) or piped (expression); stderr streamed, last 4096 bytes kept. Spawn failure: LangNotFoundError `could not start '{path}': {os error}`.
+3. Spawned under 8.3 after flushing output: stdin null; stdout inherited (statement) or piped (expression); stderr streamed, its end kept: 64 KB to look for 15.5's line in, of which `data` gets the last 4096 bytes. Spawn failure: LangNotFoundError `could not start '{path}': {os error}`.
 4. `call_timeout` kills the tree: TimeoutError `@{tag} block ran longer than call_timeout ({n}s) and was stopped`.
 5. Wait, kill the tree, reap; delete the file.
 6. Non-zero: ExitError `@{tag} block exited with status {code}` or `@{tag} block was killed by signal {n} ({SIGNAME})`, `data = {status, signal, stderr}`. Else a statement gives `null`, an expression its output minus one trailing newline. An expression's output past 1 GiB stops the tree: IOError `@{tag} block wrote more than 1 GiB of output: …`.

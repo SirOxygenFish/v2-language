@@ -348,6 +348,35 @@ fn go_diagnostics(output: &str, body: &str, program: bool) -> Vec<(Place, String
     out
 }
 
+/// The number that `text` starts with.
+fn leading(text: &str) -> Option<u32> {
+    text[..text.bytes().take_while(u8::is_ascii_digit).count()].parse().ok()
+}
+
+/// The body line where a Go program panicked, or its runtime gave up: the block's inmost in the trace of the goroutine that did,
+/// `v2prog/__v2_body:9 +0x9`, which stands first.
+fn go_stopped(said: &str) -> Option<u32> {
+    let lines: Vec<&str> = said.lines().collect();
+    let last = lines.iter().rposition(|l| l.starts_with("panic: ") || l.starts_with("fatal error: "))?;
+    let trace = lines[last..].iter().skip_while(|l| !l.starts_with("goroutine ")).take_while(|l| !l.is_empty());
+    trace.filter_map(|l| leading(l.split_once("__v2_body:")?.1)).next()?.checked_sub(go::LINE_BASE)
+}
+
+/// The line of `main.rs` and the column where a Rust program panicked, if its last panic was there: `thread 'main' panicked at
+/// main.rs:4:18:` and the message under it, before Rust 1.73 `panicked at 'the message', main.rs:4:18`.
+fn rust_stopped(said: &str) -> Option<(u32, u32)> {
+    let (last, _) = said.rmatch_indices("thread '").find(|&(i, _)| said[..i].is_empty() || said[..i].ends_with('\n'))?;
+    let (_, at) = said[last..].split_once(" panicked at ")?;
+    let at = at.strip_prefix("main.rs:").or_else(|| Some(at.strip_prefix('\'')?.rsplit_once("', main.rs:")?.1))?;
+    Some((leading(at)?, leading(at.split_once(':')?.1)?))
+}
+
+/// The body line of a failed `assert` of C: `prog: __v2_body:3: main: Assertion `n == 4' failed.`
+fn assert_failed(said: &str) -> Option<u32> {
+    let line = said.lines().rfind(|l| l.contains(": Assertion `"))?;
+    leading(line.split_once(" __v2_body:")?.1)
+}
+
 /// What go said about block `i` of the run's library, its lines as a program's (`__v2_body:`,
 /// `v2.go:`), and whether any line is that block's: a line naming its files (`u<i>/…`, cgo's gcc
 /// lines as `u<i>/body.go`, counted as the body's), or under its `# v2go/u<i>` header (cgo's
@@ -636,7 +665,6 @@ impl Interp {
     /// A compiled block reached (12.1 step 6, ch. 15): a definition block's exports, or a
     /// program's value.
     pub(crate) fn run_compiled(&mut self, b: &Rc<EngineBlock>, tag: &'static str, want_value: bool) -> Exec<(Value, Vec<Export>)> {
-        let at = b.tag.span;
         // 12.1 step 5: each inner import's route (13.6), called by local name (15.2, 15.9).
         let mut routes: Vec<(Rc<str>, usize)> = Vec::new();
         for entry in self.inner_imports(b, tag)? {
@@ -653,7 +681,7 @@ impl Interp {
             let argv = [art.path.clone().into_os_string()];
             let limit = self.timeouts(tag).call;
             packed::starting(trial::BLOCK, "".as_ref(), &mut Vec::new());
-            let value = self.run_program(tag, &argv, &[], want_value, limit, at)?;
+            let value = self.run_program(tag, &argv, &[], want_value, limit, b)?;
             return Ok((value, Vec::new()));
         }
         let exports = self.load_library(b, tag, &art, &routes)?;
@@ -1037,6 +1065,31 @@ impl Interp {
         Ok(Ok(()))
     }
 
+    /// A body line's place in the `.v2` file, if it is one: at that column, else at the line's text.
+    fn body_span(&self, b: &EngineBlock, n: u32, col: Option<u32>) -> Option<Span> {
+        if n < 1 || n > b.loc.line_count {
+            return None;
+        }
+        let (file, line) = (b.unit_id.file, b.loc.body_first_line + n - 1);
+        let col = col.and_then(|c| b.loc.col(n, c)).unwrap_or_else(|| self.sm.line_text(file, line).chars().take_while(|c| c.is_whitespace()).count() as u32 + 1);
+        self.sm.span_at(file, line, col)
+    }
+
+    /// Where a compiled block's program stopped, as far as its own words name a line of the block (15.5).
+    pub(crate) fn stopped_at(&self, b: &EngineBlock, tag: &str, status: &crate::engines::process::ExitInfo, said: &str) -> Option<Span> {
+        let (line, col) = match tag {
+            "go" if status.code == Some(2) => (go_stopped(said)?, None),
+            "rust" if status.code == Some(101) => {
+                let (line, col) = rust_stopped(said)?;
+                let has_main = Lang::Rust.definitions(&b.body, &[]).iter().any(|d| d.name == "main");
+                ((line + 1).checked_sub(rust::program(&b.body, has_main).body_line)?, Some(col))
+            }
+            "c" | "cpp" if status.signal == Some(libc::SIGABRT) => (assert_failed(said)?, None),
+            _ => return None,
+        };
+        self.body_span(b, line, col)
+    }
+
     /// 15.7: the compiler's output mapped to `.v2` positions; the first error is the message and
     /// the span; `data` holds every mapped diagnostic and the raw output.
     fn build_error(&self, b: &EngineBlock, lang: Lang, gen: &shims::Generated, exports: &[(Rc<str>, Span)], output: &str, status: String) -> Flow {
@@ -1069,14 +1122,7 @@ impl Interp {
                         None => (span.or(Some(b.tag.span)), format!("in generated code: {message}")),
                     }
                 }
-                Place::Body(n, col) if n >= 1 && n <= b.loc.line_count => {
-                    let line = b.loc.body_first_line + n - 1;
-                    let col = col.and_then(|c| b.loc.col(n, c)).unwrap_or_else(|| {
-                        let text = self.sm.line_text(file, line);
-                        text.chars().take_while(|c| c.is_whitespace()).count() as u32 + 1
-                    });
-                    (self.sm.span_at(file, line, col), message)
-                }
+                Place::Body(n, col) => (self.body_span(b, n, col), message),
                 _ => (None, message),
             };
             diags.push(Diagnostic { span, severity, message });
@@ -1912,6 +1958,24 @@ mod tests {
             let line = serde_json::json!({"message": message, "level": "error", "spans": [{"file_name": "lib.rs", "line_start": 3, "column_start": 5, "is_primary": true, "label": label}], "children": [child]});
             assert_eq!(rustc_diagnostics(&line.to_string(), &gen, 9)[0].2, want);
         }
+    }
+
+    #[test]
+    fn where_a_program_stopped() {
+        // 15.5: Go's panic, its last where one follows another, and what its runtime gives up at; not a trace that the program prints.
+        let trace = "goroutine 1 [running]:\nmain.third(...)\n\tv2prog/__v2_body:8\nmain.main()\n\tv2prog/__v2_body:11 +0xa\n\ngoroutine 5 [select]:\nmain.other()\n\t__v2_body:20 +0x1\n";
+        assert_eq!(go_stopped(&format!("panic: index out of range [2] with length 2\n\n{trace}")), Some(3));
+        assert_eq!(go_stopped(&format!("fatal error: all goroutines are asleep - deadlock!\n\n{}", trace.replace("v2prog/", ""))), Some(3));
+        assert_eq!(go_stopped(&format!("panic: a\n\ngoroutine 1 [running]:\n\t__v2_body:9\n\npanic: b\n\n{trace}")), Some(3));
+        assert_eq!(go_stopped(&format!("caught\n{trace}")), None);
+        // Rust's words before 1.73 and now, with other words of the kind in the message.
+        assert_eq!(rust_stopped("\nthread 'main' (7) panicked at main.rs:4:18:\nindex out of bounds\n"), Some((4, 18)));
+        assert_eq!(rust_stopped("thread 'main' panicked at 'two\nlines', main.rs:2:64\nnote: run with\n"), Some((2, 64)));
+        assert_eq!(rust_stopped("thread 'main' panicked at main.rs:2:1:\nthey panicked at the disco', main.rs:9:9\n"), Some((2, 1)));
+        assert_eq!(rust_stopped("thread 'main' panicked at 'it panicked at the disco', main.rs:2:64\n"), Some((2, 64)));
+        assert_eq!(rust_stopped("thread '<unnamed>' panicked at main.rs:2:1:\na\nthread 'main' panicked at /p/x/src/lib.rs:2:1:\nno\n"), None);
+        assert_eq!(assert_failed("prog: __v2_body:3: main: Assertion `n == 4' failed.\n"), Some(3));
+        assert_eq!(assert_failed("prog: /p/x.h:3: f: Assertion `n == 4' failed.\n"), None);
     }
 
     #[test]

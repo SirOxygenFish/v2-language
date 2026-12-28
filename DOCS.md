@@ -2065,7 +2065,10 @@ link the C library, so `extern "c"` functions such as `printf` work. A Zig progr
 its own `panic`.
 
 The program's error output is shown live. A non-zero exit status raises `ExitError`; the
-last part of the error output is in `e.data.stderr`.
+last part of the error output is in `e.data.stderr`. When a panic of Go or Rust or a failed `assert`
+of C or C++ stopped the program, the `ExitError` is at that line of your `.v2` file. (The numbers in the
+error output are others, `main.rs:4:18` or `__v2_body:8`: they count the lines of what V2 made of the
+block.)
 
 ### 11.5 The build cache
 
