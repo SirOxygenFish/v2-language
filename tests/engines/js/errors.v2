@@ -55,3 +55,16 @@ fields(() => @js(f: boom) {
 fields(() => @js { require("fs").readFileSync(0) })
 // A value that can't cross says where it failed.
 fields(() => @js { [1, {k: ["a\udc80"]}] })
+// An AggregateError without a cause has its first error as e.cause (DOCS 3.9), at any depth: fetch()
+// says why it failed there.
+let any = fields(() => @js { Promise.any([Promise.reject(new RangeError("first")), Promise.reject(new Error("second"))]).catch((e) => { e.message = "any"; throw e }) })
+print(any.cause.foreign_type, any.cause.message)
+let refused = fields(() => @js { throw new TypeError("fetch failed", { cause: new AggregateError([Object.assign(new Error("refused"), { code: "ECONNREFUSED" })]) }) })
+print(refused.cause.foreign_type, refused.cause.cause.message, refused.cause.cause.data)
+print(fields(() => @js { throw new AggregateError([new Error("member")], "own", { cause: new Error("why") }) }).cause.message)
+print(fields(() => @js { throw new AggregateError([], "empty") }).cause)
+// An 'error' event that nobody listens for is the error that was emitted (INTERNALS 9.6); for
+// anything else that was emitted, Node's own error.
+let emitted = fields(() => @js { new (require("events"))().emit("error", new TypeError("job failed", { cause: new Error("disk full") })) })
+print(emitted.cause.message, emitted.trace)
+try { @js { new (require("events"))().emit("error", "a text") } } catch e { print(e.data) }

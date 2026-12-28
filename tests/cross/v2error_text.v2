@@ -1,0 +1,20 @@
+// requires: py js
+// A V2Error made in a block: one argument is the message, as for any other exception, and its type
+// is "Error"; with two, the type comes first (DOCS 8.4, INTERNALS 14.2).
+func fields(f) {
+    try { f() } catch e { print(e.type, "|", e.message, "|", e.data) }
+}
+fields(() => @py { raise V2Error("no such user") })
+fields(() => @py { raise V2Error("ValueError", "bad age") })
+fields(() => @py { raise V2Error(message="only a message") })
+fields(() => @py { raise V2Error })
+fields(() => @js { throw new V2Error("no such user") })
+fields(() => @js { throw new V2Error("no such user", { cause: new Error("offline") }) })
+fields(() => @js { throw new V2Error("ValueError", "bad age") })
+fields(() => @js { throw new V2Error() })
+// What the block itself sees of it.
+print(@py { e = V2Error("no such user"); [e.type, e.message, str(e), e.args[0]] })
+print(@py { e = V2Error("no such user", data={"id": 3}); [e.type, e.message, e.data] })
+print(@py { e = V2Error("ValueError", "bad age", {"id": 3}); [e.type, e.message, e.data] })
+print(@js { const e = new V2Error("no such user"); [e.type, e.message, e.name] })
+print(@js { const e = new V2Error("ValueError", "bad age", { id: 3 }); [e.type, e.message, e.data] })

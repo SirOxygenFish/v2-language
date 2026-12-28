@@ -58,6 +58,8 @@ const rawExit = process.exit.bind(process);
 class V2Error extends Error {
   // Raised when a call into V2 fails or is refused (9.6, 9.8, 14.2).
   constructor(type = 'Error', message = '', data = null, lang = null, foreign_type = null) {
+    // As for any other error class, new V2Error("text") and new V2Error("text", { cause }) are a message.
+    if (arguments.length === 1 || (message && typeof message === 'object')) [type, message] = ['Error', arguments[0]];
     super(message);
     this.name = 'V2Error';
     this.type = type;
@@ -100,7 +102,7 @@ function leave() {
   try {
     rawExit(0);
   } catch (e) {
-    rawWriteSync(2, `uncaught error in a process 'exit' handler: ${e && e.stack ? e.stack : e}\n`);
+    printUnattached("uncaught error in a process 'exit' handler: ", e);
     rawExit(0);
   }
 }
@@ -629,6 +631,13 @@ function isAggregate(e) {
   return false;
 }
 
+function emitted(e) {
+  // An 'error' event nobody listens for: Node throws the event's own error only if it is of Node's
+  // realm, which a block's isn't (12.4), else the text of its stack with the error as `context`.
+  const { isNativeError } = util.types;
+  return isNativeError(e) && e.code === 'ERR_UNHANDLED_ERROR' && isNativeError(e.context) ? e.context : e;
+}
+
 function printUnattached(prefix, e) {
   // With the frames 12.6 keeps, by line (a frame's column is the body's, not the file's), and its
   // causes as V2 prints them; an error from V2 also says its type and where V2 raised it.
@@ -651,6 +660,7 @@ function printUnattached(prefix, e) {
     }
   };
   try {
+    e = emitted(e);
     describe(e, prefix, '');
     const chain = new Set([e]);
     let cause = e;
@@ -1144,6 +1154,7 @@ const errorCallers = new WeakMap();
 
 function serialize(e, depth = 0) {
   // An exception, or any thrown value, as `err.error` (9.6).
+  e = emitted(e);
   if (e instanceof Fail) {
     const out = { type: e.kind, message: wellFormed(e.message), foreign_type: null, trace: [] };
     if (errorHints.has(e)) out.hint = errorHints.get(e);
@@ -1170,7 +1181,10 @@ function serialize(e, depth = 0) {
   }
   const out = { type: 'ForeignError', message: wellFormed(errorMessage(e)), foreign_type: wellFormed(errorName(e)), trace };
   if (e !== null && typeof e === 'object' && errorHints.has(e)) out.hint = errorHints.get(e);
-  if (e !== null && typeof e === 'object' && e.cause !== undefined && depth < MAX_CAUSES) out.cause = serialize(e.cause, depth + 1);
+  // Its cause, else a group's first error, as for Python's: fetch's and Promise.any's say why there.
+  let cause = e !== null && typeof e === 'object' ? e.cause : undefined;
+  if (cause === undefined && isAggregate(e) && Array.isArray(e.errors)) cause = e.errors[0];
+  if (cause !== undefined && depth < MAX_CAUSES) out.cause = serialize(cause, depth + 1);
   const data = ownData(e);
   if (data) out.data = data;
   return out;

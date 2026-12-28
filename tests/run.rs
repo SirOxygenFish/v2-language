@@ -2192,6 +2192,7 @@ func boom() {
         class Odd extends Error {}
         Object.defineProperty(Odd.prototype, \"constructor\", { get() { throw new Error(\"no\") } });
         setTimeout(() => { throw new Odd(\"odd\", { cause: new Error(\"its cause\") }) }, 6);
+        setTimeout(() => { new (require(\"events\"))().emit(\"error\", new RangeError(\"emitted\")) }, 7);
         return await new Promise(res => setTimeout(() => res(1), 50));
     }
     @export { wait_on_timer, with_cause }
@@ -2214,11 +2215,27 @@ print(with_cause())
     assert!(stderr.contains("Error: not a group\n") && !stderr.contains("member"), "{stderr}");
     assert!(stderr.contains("caused by: Error: x (shown above)\ncaused by: Error: y\n"), "{stderr}");
     assert!(stderr.contains("caused by: Error: its cause\n"), "{stderr}");
+    // An 'error' event nobody listens for: the error itself, not Node's text of its stack.
+    assert!(stderr.contains("uncaught exception: RangeError: emitted\n    at ") && !stderr.contains("Unhandled"), "{stderr}");
     assert!(stderr.starts_with("uncaught exception: V2Error: ValueError: timer boom\n    at boom (timer.v2:2)\n"), "{stderr}");
     // By line: a frame's column is the body's, not the file's.
     assert!(stderr.contains("timer.v2:7)\n"), "{stderr}");
     assert!(stderr.contains("Error: outer\n") && stderr.contains("caused by: TypeError: inner\n"), "{stderr}");
     assert!(!stderr.contains("js.js") && !stderr.contains("node:"), "{stderr}");
+}
+
+#[test]
+fn a_js_exit_handler_that_throws_is_the_users_own_error() {
+    // INTERNALS 9.10: with its place and no line of the adapter's; it makes exit code 0 a 1, and no other.
+    needs!("js");
+    for (end, code) in [("", 1), ("exit(7)\n", 7)] {
+        let src = format!("@js {{\n    process.on(\"exit\", () => {{ throw new Error(\"not saved\") }});\n}}\nprint(\"done\")\n{end}");
+        let (got, stdout, stderr, home) = run_with_files(&[("exit.v2", &src)], &["exit.v2"]);
+        assert_eq!((got, stdout.as_str()), (Some(code), "done\n"), "{stderr}");
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!((lines.len(), lines[0]), (2, "uncaught error in a process 'exit' handler: Error: not saved"), "{stderr}");
+        assert!(lines[1].starts_with("    at ") && lines[1].ends_with(&format!("{}:2)", real_path(&home.0.join("exit.v2")))), "{stderr}");
+    }
 }
 
 #[test]

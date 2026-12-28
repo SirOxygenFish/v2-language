@@ -3,3 +3,22 @@ ForeignError attempt to yield across a call into V2 (the coroutine is still in a
 in done
 10
 2
+disk full | 34
+  coroutines.v2:34, in @lua wraps
+  each_line (coroutines.v2:50)
+  func@coroutines.v2:51 (coroutines.v2:51)
+  coroutines.v2:52
+deep | 38
+  coroutines.v2:38, in @lua wraps
+  coroutines.v2:39, in @lua wraps
+  walk (coroutines.v2:41, in @lua wraps)
+  coroutines.v2:52
+config.lua:12: no name | 44
+  own_text (coroutines.v2:44, in @lua wraps)
+  coroutines.v2:52
+one
+disk gone | 50
+  wraps.lua:6, in lua
+  each_line (coroutines.v2:50)
+  func@coroutines.v2:51 (coroutines.v2:51)
+  coroutines.v2:52

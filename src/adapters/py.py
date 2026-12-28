@@ -135,7 +135,10 @@ if __name__ == "__main__":
     class V2Error(Exception):
         """Raised when a call into V2 fails or is refused (9.6, 9.8, 14.2)."""
 
-        def __init__(self, type="Error", message="", data=None, lang=None, foreign_type=None):
+        def __init__(self, type=None, message=None, data=None, lang=None, foreign_type=None):
+            if message is None:  # one argument alone is the message, as for any other exception
+                type, message = None, "" if type is None else type
+            type = "Error" if type is None else type
             Exception.__init__(self, message)
             self.type = type
             self.message = message

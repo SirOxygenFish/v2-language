@@ -634,7 +634,7 @@ Under `if __name__ == "__main__":`. Imports its stdlib before project folders jo
 
 ### 14.4 js.js
 
-Wraps the stdio getters, `console`, `fs` on fds 0–2 and `child_process` stdio before anything touches them; `process.exit` throws. Never-settling Promise: `the block's value is a Promise that can never settle: nothing is left for it to wait on`. `gc()` after 200 stubs (`GC_AFTER`), got at its first use, with V8's flags put back at once: while they differ from Node's, V8 refuses Node's compiled code of its built-ins (2 ms more for each one a block requires).
+Wraps the stdio getters, `console`, `fs` on fds 0–2 and `child_process` stdio before anything touches them; `process.exit` throws. An error's `cause` is its `cause`, else an `AggregateError`'s first error; Node's `ERR_UNHANDLED_ERROR`, for an `error` event nobody listens for, is reported as the event's own error (`emitted`), which Node wraps because it is another realm's (12.4). Never-settling Promise: `the block's value is a Promise that can never settle: nothing is left for it to wait on`. `gc()` after 200 stubs (`GC_AFTER`), got at its first use, with V8's flags put back at once: while they differ from Node's, V8 refuses Node's compiled code of its built-ins (2 ms more for each one a block requires).
 
 ### 14.5 Custom bridged adapters
 
@@ -642,7 +642,7 @@ May port any of the three files (17.6); map lines with a `line - 1` offset; `col
 
 ### 14.6 lua.lua
 
-Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first, its `)` below the code, which may end in a comment; Lua gives the expression's last step that line, so a trace says the code's last one. A block that no reading makes Lua gets the error of the one that got furthest (`read_until`): as statements, `a + * b` is wrong at its `+`. A listed export that is no global is a field of the table the block returns, and becomes a global. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
+Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first, its `)` below the code, which may end in a comment; Lua gives the expression's last step that line, so a trace says the code's last one. A block that no reading makes Lua gets the error of the one that got furthest (`read_until`): as statements, `a + * b` is wrong at its `+`. An error that leaves a `coroutine.wrap` has the caller's place in its text before its own; `strip_where` takes both out, and its own starts the trace. A listed export that is no global is a field of the table the block returns, and becomes a global. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
 
 ## 15. Compiled blocks: the build bridge
 

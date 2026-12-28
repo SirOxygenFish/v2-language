@@ -26,3 +26,31 @@ print(@lua(call) {
 let after = @lua(call) { coroutine.wrap(function() local v = call(function() return 5 end) coroutine.yield(v * 2) end) }
 print(after())
 print(@lua { 1 + 1 })
+// An error that leaves a coroutine.wrap: Lua puts the caller's place before its own in the text. The
+// message has neither, and the trace starts where the error was raised (INTERNALS 12.6), from V2's
+// for loop, through Lua, and in a module.
+@lua wraps {
+    function lines()
+        return coroutine.wrap(function() error("disk full") end)
+    end
+    function walk()
+        local it = coroutine.wrap(function()
+            local inner = coroutine.wrap(function() error("deep") end)
+            inner()
+        end)
+        for x in it do print(x) end
+    end
+    function own_text()
+        coroutine.wrap(function() error("config.lua:12: no name", 0) end)()
+    end
+    @export { lines, walk, own_text }
+}
+import { lines, walk, own_text } from wraps
+import { lines as module_lines } from lua.fixtures.wraps
+func each_line(it) { for l in it() { print(l) } }
+for f in [() => each_line(lines), walk, own_text, () => each_line(module_lines)] {
+    try { f() } catch e {
+        print(e.message, "|", e.line)
+        for t in e.trace { print("  " + t.split("/")[-1]) }
+    }
+}

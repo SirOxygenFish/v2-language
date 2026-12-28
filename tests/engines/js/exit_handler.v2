@@ -1,6 +1,9 @@
 // requires: js
+// exit: 1
 // stderr: uncaught error in a process 'exit' handler: Error: my handler failed
-// A `process.on('exit')` handler that throws is reported as the user's own error (9.10).
+// stderr: exit_handler.v2:8)
+// A `process.on('exit')` handler that throws is reported as the user's own error, with its place in
+// the .v2 file, and makes the exit code 1, as an error in a timer does (9.10).
 @js {
     process.on("exit", () => { throw new Error("my handler failed") });
     console.log("armed");

@@ -966,19 +966,28 @@ local function on_error(e)
   return {report = true, e = e, frames = frames, srcs = srcs}
 end
 
-local function strip_where(e, srcs, frames)
-  local src, line, rest = e:match("^(.-):(%d+): (.*)$")
-  if not src then return e end
-  local file = KNOWN_SRC[src]
-  if srcs[src .. ":" .. line] or file or src:find("%.lua$") or src:find("%.v2$") then
-    if file then
-      local has = false
-      for _, f in ipairs(frames) do if f.file == file then has = true; break end end
-      if not has then table.insert(frames, 1, {file = file, line = tonumber(line)}) end
-    end
-    return rest
+-- The file of the block or loaded module that Lua's messages call `src`, or nil.
+local function chunk_file(src)
+  if KNOWN_SRC[src] or not src:find("%.lua$") then return KNOWN_SRC[src] end
+  for name in next, package.loaded do
+    local path = type(name) == "string" and package.searchpath(name, package.path)
+    if path and debug.getinfo(load("", "@" .. path), "S").short_src == src then return path end
   end
-  return e
+end
+
+-- `e` without the places Lua put before its text. An error that leaves a coroutine.wrap gets the
+-- caller's before its own, whose stack is gone: that one starts the trace. Past the first, only a
+-- place in a file of ours is Lua's: the text may start with one (`config.lua:12: no name`).
+local function strip_where(e, srcs, frames)
+  local first = true
+  while true do
+    local src, line, rest = e:match("^(.-):(%d+): (.*)$")
+    if not src then return e end
+    local on_stack, file = srcs[src .. ":" .. line], chunk_file(src)
+    if not (file or first and (on_stack or src:find("%.lua$") or src:find("%.v2$"))) then return e end
+    if file and not on_stack then table.insert(frames, 1, {file = file, line = tonumber(line)}) end
+    e, first = rest, false
+  end
 end
 
 local function simple_fields(t)

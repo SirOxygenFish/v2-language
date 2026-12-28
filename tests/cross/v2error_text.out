@@ -1,0 +1,13 @@
+Error | no such user | null
+ValueError | bad age | null
+Error | only a message | null
+Error |  | null
+Error | no such user | null
+Error | no such user | null
+ValueError | bad age | null
+Error |  | null
+["Error", "no such user", "no such user", "no such user"]
+["Error", "no such user", {"id": 3}]
+["ValueError", "bad age", {"id": 3}]
+["Error", "no such user", "V2Error"]
+["ValueError", "bad age", {"id": 3}]
