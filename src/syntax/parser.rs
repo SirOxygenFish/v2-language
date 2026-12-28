@@ -553,10 +553,13 @@ fn written(toks: &[Token], i: usize, sm: &SourceMap) -> String {
     }
 }
 
-/// The message of `raise ValueError("bad")` as written (the string after `(`), else `"text"`.
+/// The message of `raise ValueError("bad")` as written, `…` for one that isn't a string alone
+/// (`"no " + name`), and `"text"` where there is none.
 fn message_after(toks: &[Token], i: usize) -> String {
-    match (toks.get(i + 1).map(|t| &t.tok), toks.get(i + 2).map(|t| &t.tok)) {
-        (Some(Tok::Op(Op::LParen)), Some(Tok::Str(m))) => format!("{:?}", &**m),
+    let tok = |after: usize| toks.get(i + after).map(|t| &t.tok);
+    match (tok(1), tok(2), tok(3)) {
+        (Some(Tok::Op(Op::LParen)), Some(Tok::Str(m)), Some(Tok::Op(Op::RParen | Op::Comma))) => format!("{:?}", &**m),
+        (Some(Tok::Op(Op::LParen)), Some(first), _) if !matches!(first, Tok::Op(Op::RParen)) => "…".into(),
         _ => "\"text\"".into(),
     }
 }
@@ -2929,9 +2932,15 @@ if x and x {
             ("raise error(\"ValueError\",\n    \"bad port\")", "V2 throws an error with throw error(…)"),
             ("let Bad = error(\"Bad\", \"x\")\nraise Bad", "V2 throws an error with throw Bad"),
             ("raise ValueError", "V2 throws an error with throw error(\"ValueError\", \"text\")"),
+            ("raise ValueError()", "V2 throws an error with throw error(\"ValueError\", \"text\")"),
+            ("raise ValueError(reason)", "V2 throws an error with throw error(\"ValueError\", …)"),
+            ("raise ValueError(\"no \" + name)", "V2 throws an error with throw error(\"ValueError\", …)"),
+            ("raise ValueError(\"no ${name}\")", "V2 throws an error with throw error(\"ValueError\", …)"),
             ("raise errors.NotFound(\"gone\")", "V2 throws an error with throw error(\"NotFound\", \"gone\")"),
             ("throw new error(\"ValueError\", \"x\")", "V2 has no new: throw error(\"ValueError\", \"x\")"),
             ("throw new TypeError(\"x\")", "V2 has no new: throw error(\"TypeError\", \"x\"), or throw \"x\" for a plain Error"),
+            ("throw new Error(\"x\", { cause: e })", "V2 has no new: throw error(\"Error\", \"x\"), or throw \"x\" for a plain Error"),
+            ("throw new Error(reason)", "V2 has no new: throw error(\"Error\", …), or throw … for a plain Error"),
             ("let e = new Error(\"x\")", "V2 has no new: make an error with error(\"Error\", \"x\")"),
         ] {
             assert_eq!(diag(src).hint.as_deref(), Some(hint), "{src}");
