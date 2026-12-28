@@ -354,6 +354,11 @@ fn unknown(place: &str, key: &str, known: &[&str]) -> String {
     }
 }
 
+/// `unknown key [lang.py] venv (it goes in the [python] section)`: a key that one other section takes.
+fn misplaced(place: &str, section: &str) -> String {
+    format!("unknown {place} (it goes in the [{section}] section)")
+}
+
 /// The file being read: how messages name it, and the folder its relative paths resolve
 /// against (18.1).
 struct File {
@@ -562,7 +567,11 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
             "python" => {
                 for (k, v) in body {
                     if k != "venv" {
-                        return Err(f.error(unknown(&format!("key [python] {k}"), k, PYTHON_KEYS)));
+                        let place = format!("key [python] {k}");
+                        return Err(f.error(match k.as_str() {
+                            "program" | "startup_timeout" | "call_timeout" => misplaced(&place, "lang.py"),
+                            _ => unknown(&place, k, PYTHON_KEYS),
+                        }));
                     }
                     // `venv = ""` would be the project folder itself (18.3).
                     if v.as_str().is_some_and(|s| s.trim().is_empty()) {
@@ -572,7 +581,18 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
                 }
             }
             "lang" => read_engines(cfg, &f, body, overrides)?,
-            other => return Err(f.error(unknown(&format!("section [{other}]"), other, SECTIONS))),
+            other => {
+                // `[js]`, or `[node]` with a key of `[lang.js]`, which configures ts too.
+                let tag = match canonical_tag(other) {
+                    "ts" => "js",
+                    tag => program_language(tag).filter(|_| body.keys().any(|k| ENGINE_KEYS.contains(&k.as_str()))).unwrap_or(tag),
+                };
+                return Err(f.error(match tag {
+                    "py" if body.contains_key("venv") => format!("unknown section [{other}] (did you mean [python]?)"),
+                    tag if BUILTIN_TAGS.contains(&tag) => format!("unknown section [{other}] (did you mean [lang.{tag}]?)"),
+                    _ => unknown(&format!("section [{other}]"), other, SECTIONS),
+                }));
+            }
         }
     }
     // Both choose the Python, and the command would win without a word (18.3).
@@ -683,6 +703,17 @@ fn folded_key(key: &str) -> String {
     out
 }
 
+/// The language that a program of this name runs: `js` for `node`.
+fn program_language(name: &str) -> Option<&'static str> {
+    match name {
+        "node" | "nodejs" => Some("js"),
+        "python3" | "py3" | "pypy" | "pypy3" | "cpython" => Some("py"),
+        "gcc" | "clang" | "cc" => Some("c"),
+        "rustc" => Some("rust"),
+        _ => None,
+    }
+}
+
 /// `[lang.<tag>]` tables: names canonicalized, built-in keys checked and typed, custom tables
 /// validated (17.1, 18.2).
 fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Overrides) -> Result<(), ConfigError> {
@@ -700,14 +731,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
             return Err(f.error(format!("[lang.{name}]: ts runs on the js language; configure [lang.js]")));
         }
         // `[lang.node]`, `[lang.python3]`: a program's name where the language's goes (18.2).
-        let engine = match tag.as_str() {
-            "node" | "nodejs" => Some("js"),
-            "python3" | "py3" | "pypy" | "pypy3" | "cpython" => Some("py"),
-            "gcc" | "clang" | "cc" => Some("c"),
-            "rustc" => Some("rust"),
-            _ => None,
-        };
-        if let Some(engine) = engine {
+        if let Some(engine) = program_language(&tag) {
             return Err(f.error(format!("[lang.{name}] names a program, not a language: it runs the {engine} language, so write [lang.{engine}] program = [\"{name}\"]")));
         }
         // A misspelled language (`[lang.pyy]`, `[lang.Python]`) would configure nothing, with
@@ -719,7 +743,9 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
             if t.contains_key("kind") || t.contains_key("command") {
                 return Err(f.error(format!("[lang.{name}]: a custom language's command is run = \"…\" (with {{file}}) or adapter = \"…\" now, in place of kind and command")));
             }
-            if let Some(near) = crate::runtime::error::did_you_mean(name, ENGINE_NAMES.iter().copied()) {
+            // A key that only a custom language has, or one like it (`rnu`), is what is wrong: below.
+            let own = |k: &String| k == "ext" || did_you_mean(k, ["run", "build", "adapter", "ext"]).is_some();
+            if let Some(near) = did_you_mean(name, ENGINE_NAMES.iter().copied()).filter(|_| !t.keys().any(own)) {
                 return Err(f.error(format!("[lang.{name}] isn't a language of this version: did you mean [lang.{near}]? (a custom language's table needs run, build or adapter)")));
             }
         }
@@ -728,7 +754,12 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
             // or `adapter` included, apply to it.
             // Unknown keys in 18.5's words, as for a built-in engine's table.
             if let Some(k) = t.keys().find(|k| !crate::engines::spec::CUSTOM_KEYS.contains(&k.as_str())) {
-                return Err(f.error(unknown(&format!("key [lang.{name}] {k}"), k, crate::engines::spec::CUSTOM_KEYS)));
+                let place = format!("key [lang.{name}] {k}");
+                return Err(f.error(match k.as_str() {
+                    "venv" => misplaced(&place, "python"),
+                    "program" => format!("unknown {place} (a custom language takes run, build or adapter instead)"),
+                    _ => unknown(&place, k, crate::engines::spec::CUSTOM_KEYS),
+                }));
             }
             let mut e = crate::engines::spec::validate(&tag, t, f.shown.clone()).map_err(|m| f.error(format!("[lang.{name}]: {m}")))?;
             let what = format!("[lang.{name}] {}", e.kind.key());
@@ -776,6 +807,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                     e.startup_timeout = Some(f.sourced(f.seconds(&what, kv)?));
                 }
                 "call_timeout" => e.call_timeout = Some(f.sourced(f.seconds(&what, kv)?)),
+                "venv" => return Err(f.error(misplaced(&format!("key {what}"), "python"))),
                 other => return Err(f.error(unknown(&format!("key [lang.{name}] {other}"), other, ENGINE_KEYS))),
             }
         }
@@ -998,6 +1030,13 @@ mod tests {
         for (table, near) in [("pyy", "py"), ("Python", "python"), ("PY", "py"), ("jss", "js")] {
             refused(&format!("[lang.{table}]\nprogram = [\"x\"]\n"), &format!("[lang.{table}] isn't a language of this version: did you mean [lang.{near}]? (a custom language's table needs run, build or adapter)"));
         }
+        // With a misspelled key of a custom language the key is wrong, not a tag that is like a language's (DOCS 13's `r` and `rb`).
+        for (table, key, known) in [("r", "rnu", "run"), ("rb", "adaptor", "adapter"), ("jl", "runn", "run"), ("pl", "bulid", "build"), ("r", "exr", "ext"), ("perl", "rnu", "run")] {
+            refused(&format!("[lang.{table}]\n{key} = \"x {{file}}\"\n"), &format!("unknown key [lang.{table}] {key} (did you mean '{known}'?)"));
+        }
+        for table in ["r", "perl"] {
+            refused(&format!("[lang.{table}]\next = \"x\"\n"), &format!("[lang.{table}]: 'run' (a command with {{file}}), 'build' (a command with {{file}} and {{out}}) or 'adapter' (the command that starts an adapter) is required"));
+        }
         // A built-in run language's program is the whole argv, with {file}; another tag's table
         // declares a custom language, which needs run, build or adapter (17.1).
         assert!(project("later", "[lang.ruby]\nprogram = [\"ruby\", \"{file}\"]\n[lang.perl]\nrun = [\"perl\", \"{file}\"]\n").is_ok());
@@ -1062,6 +1101,25 @@ mod tests {
             ("[project]\nname = \"x\"\n", "unknown section [project]"),
             ("[node]\nmodules = \"m\"\n", "unknown section [node]"),
             ("[ffi]\nsearch_paths = []\n", "unknown section [ffi]"),
+            // A key in another table than its own: where it goes, when one table is the right one.
+            ("[lang.py]\nvenv = \".venv\"\n", "unknown key [lang.py] venv (it goes in the [python] section)"),
+            ("[lang.perl]\nrun = \"perl {file}\"\nvenv = \".venv\"\n", "unknown key [lang.perl] venv (it goes in the [python] section)"),
+            ("[python]\nprogram = \"python3.12\"\n", "unknown key [python] program (it goes in the [lang.py] section)"),
+            ("[python]\nstartup_timeout = 5\n", "unknown key [python] startup_timeout (it goes in the [lang.py] section)"),
+            ("[python]\ncall_timeout = 5\n", "unknown key [python] call_timeout (it goes in the [lang.py] section)"),
+            ("[python]\nflags = [\"-O\"]\n", "unknown key [python] flags"),
+            ("[lang.perl]\nprogram = \"perl {file}\"\n", "unknown key [lang.perl] program (a custom language takes run, build or adapter instead)"),
+            ("[lang.perl]\nflags = [\"-w\"]\n", "unknown key [lang.perl] flags"),
+            // A language's name, or its program's, as a section.
+            ("[js]\nprogram = \"node\"\n", "unknown section [js] (did you mean [lang.js]?)"),
+            ("[typescript]\nprogram = \"node\"\n", "unknown section [typescript] (did you mean [lang.js]?)"),
+            ("[rs]\nflags = []\n", "unknown section [rs] (did you mean [lang.rust]?)"),
+            ("[py]\nprogram = \"python3\"\n", "unknown section [py] (did you mean [lang.py]?)"),
+            ("[py]\nvenv = \".venv\"\n", "unknown section [py] (did you mean [python]?)"),
+            ("[node]\nprogram = \"node\"\n", "unknown section [node] (did you mean [lang.js]?)"),
+            ("[python3]\nprogram = \"python3\"\n", "unknown section [python3] (did you mean [lang.py]?)"),
+            ("[python3]\nvenv = \".venv\"\n", "unknown section [python3] (did you mean 'python'?)"),
+            ("[perl]\nrun = \"perl {file}\"\n", "unknown section [perl]"),
             ("[python]\npaths = [\"lib\"]\n", "unknown key [python] paths"),
             ("[python]\nvenvv = \".venv\"\n", "unknown key [python] venvv (did you mean 'venv'?)"),
             // A known key with more after it.

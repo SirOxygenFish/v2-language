@@ -811,7 +811,7 @@ Defaults < `v2.toml` < `V2_LANG_<TAG>`. Both `[python] venv` and `[lang.py] prog
 
 ### 18.5 Parsing and validation
 
-Errors exit 2: `<path>:12:5: config error: <toml message>`; `<path>: config error: [lang.py] startup_timeout: expected a non-negative number, got string "30s"`; `unknown key [lang.py] progam (did you mean 'program'?)`.
+Errors exit 2: `<path>:12:5: config error: <toml message>`; `<path>: config error: [lang.py] startup_timeout: expected a non-negative number, got string "30s"`; `unknown key [lang.py] progam (did you mean 'program'?)`. A key in another table than its own is told where it goes, when that is one table: `unknown key [lang.py] venv (it goes in the [python] section)`, `unknown key [python] program (it goes in the [lang.py] section)`, `unknown section [js] (did you mean [lang.js]?)`, `unknown key [lang.perl] program (a custom language takes run, build or adapter instead)`. A tag that is like a language's (`[lang.r]`) is taken for a misspelling (18.2) only without a key that is, or is like, one of a custom language's own: `unknown key [lang.r] rnu (did you mean 'run'?)`.
 
 ## 19. CLI, doctor and check
 
