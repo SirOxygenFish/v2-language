@@ -8780,6 +8780,51 @@ fn build_leaves_no_temp_folder_when_the_compiler_fails() {
     assert!(left.iter().all(|n| !n.starts_with(".tmp-")), "{left:?}");
 }
 
+/// What the machine is short of isn't V2's mistake (15.1): a line of its own and exit code 1, not 101.
+#[test]
+fn build_knows_a_full_disk_and_an_incomplete_compiler_from_its_own_mistakes() {
+    let home = home_with(&[("p.v2", "print(1)\n")]);
+    let fake = home.0.join("fakecc");
+    // cc, except that it says `words` of the runtime's value.c.
+    let build = |words: &str| {
+        std::fs::write(&fake, format!("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = value.c ] && {{ echo \"{words}\" >&2; exit 1; }}; done\nexec cc \"$@\"\n")).unwrap();
+        executable(&fake);
+        let (code, out, err) = run_in_home(&home.0, &["build", "p.v2"], &[("V2_LANG_C", fake.as_os_str())]);
+        assert!(out.is_empty() && err.starts_with(&format!("{words}\n")), "{out}{err}");
+        (code, err.lines().last().unwrap().to_string())
+    };
+    // What the assembler, gcc and clang say.
+    assert_eq!(build("Fatal error: can't write 32 bytes to section .text of value.o: 'No space left on device'"), (Some(1), "v2: the C compiler ran out of disk space".into()));
+    for words in [
+        "v2rt.h:23:10: fatal error: stdlib.h: No such file or directory",
+        "v2rt.h:23:10: fatal error: 'stdlib.h' file not found",
+        "cc: fatal error: cannot execute 'cc1': posix_spawnp: No such file or directory",
+        "gcc: error trying to exec 'as': execvp: No such file or directory",
+        "collect2: fatal error: cannot find 'ld'",
+    ] {
+        let (code, line) = build(words);
+        assert!(code == Some(1) && line.starts_with("v2: a part of the C compiler or of the C library is missing; install them: "), "{code:?} {line}");
+    }
+    assert_eq!(build("value.c:1:1: error: refused"), (Some(101), "v2: internal error: the C compiler refused the generated code".into()));
+}
+
+/// An import that found no file, one that doesn't parse or the program itself fails in the program (15.1), and the
+/// build says so: each statement, those of imported files too, also one whose error the program catches.
+#[test]
+fn build_names_the_imports_that_will_fail() {
+    let home = home_with(&[
+        ("app.v2", "try { import \"./bad.v2\" as b } catch e { print(e.type) }\nimport \"./good.v2\" as g\nprint(g.x)\n"),
+        ("bad.v2", "func f() {\n    return 1 +\n}\n"),
+        ("good.v2", "let x = 5\nfunc later() {\n    import \"./gone.v2\" as gone\n    import \"./app.v2\" as app\n}\n"),
+    ]);
+    let (code, out, err) = run_in_home(&home.0, &["build", "app.v2"], &[]);
+    let want = "app.v2:1:7: this import will fail in the program: bad.v2:3:1: SyntaxError: expected an expression, found `}`\n\
+                good.v2:3:5: this import will fail in the program: cannot find module './gone.v2' (looked for gone.v2)\n\
+                good.v2:4:5: this import will fail in the program: circular import: app.v2 is the program itself\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "built app (2 files)\n", want));
+    assert_eq!(run_built(&home, "app", &[]), (Some(0), "ImportError\n5\n".into(), String::new()));
+}
+
 #[test]
 fn build_makes_a_program_that_does_what_the_script_does() {
     // 15.1: next to the script, named without .v2; its output, errors, traces and exit codes are

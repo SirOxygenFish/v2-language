@@ -2585,10 +2585,11 @@ next to `app.v2` (replacing a file of that name; a script whose name doesn't end
 `.bin` added, so `v2 build tool` writes `tool.bin`). `./app a b` then does what `v2 app.v2 a b`
 does, on a machine without V2: the same output, the same errors with the same messages and traces,
 the same exit codes. Error messages and traces name the source files as they were when you built it,
-and quote their lines, which the program carries. An `import` that found no V2 file when you built it
-fails in the program too, even if the file is there by then. `script_dir()` is the folder the program
-is in (in an imported file, that folder plus where the file was from the script, `fixtures` or
-`../lib`), so files you keep next to the program, in the same folders, are found the same way.
+and quote their lines, which the program carries. An `import` that found no V2 file when you built it,
+or one with a syntax error, fails in the program too, even if the file is there and right by then;
+`v2 build` names each `import` that will fail on stderr. `script_dir()` is the folder the program is in (in an
+imported file, that folder plus where the file was from the script, `fixtures` or `../lib`), so files
+you keep next to the program, in the same folders, are found the same way.
 
 ```text
 $ v2 build hello.v2
@@ -2721,9 +2722,10 @@ second run on, which runs such a program (["Is it fast?"](#faq) has numbers). Bu
 second the first time, when V2 compiles its runtime for your C compiler (kept in
 `~/.v2/cache/build`), then a fraction of a second for a small script and a few seconds for 8,000
 lines (the C is compiled in pieces, one per core: 3 to 5 seconds on my 16 cores). `v2 build` itself
-exits 0 when it built the program, 1 for a syntax error or something it can't build, 2 for a usage
-or configuration error, 3 when it finds no C compiler, and 101 when the C compiler refuses the code
-V2 made from your program: that is a bug in V2, so please report it.
+exits 0 when it built the program, 1 for a syntax error, something it can't build, or a C compiler
+that runs out of memory or disk space or has no C headers, 2 for a usage or configuration error, 3
+when it finds no C compiler, and 101 when the C compiler refuses the code V2 made from your program:
+that is a bug in V2, so please report it.
 
 ---
 

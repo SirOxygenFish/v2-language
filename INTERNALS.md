@@ -829,7 +829,7 @@ Deletes what is in `~/.v2/cache/` and lists what it can't; exit 0 either way (2:
 
 ### 19.5 v2 build
 
-`v2 build [--pack[=TAGS]] FILE [-- ARGS...]`: ch. 23, `--pack` 23.7. ARGS without `--pack`, no TAGS after `=`, a tag the script doesn't use or `v2 build` compiles: exit 2. A trial run that fails, or never starts a named tag: exit 1. No C compiler: exit 3. Compiler refusal: `v2: internal error: the C compiler refused the generated code`, exit 101.
+`v2 build [--pack[=TAGS]] FILE [-- ARGS...]`: ch. 23, `--pack` 23.7. ARGS without `--pack`, no TAGS after `=`, a tag the script doesn't use or `v2 build` compiles: exit 2. A trial run that fails, or never starts a named tag: exit 1. No C compiler: exit 3. A compiler out of memory or disk space, or without a part of itself or the C library's headers (its own words say so): a line for each, exit 1. Any other refusal: `v2: internal error: the C compiler refused the generated code`, exit 101. An import that will fail in the program (no file, one that doesn't parse, or the program itself) gets a line on stderr; the exit code stays 0.
 
 ## 20. Security model
 

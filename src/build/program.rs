@@ -96,7 +96,12 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
         Err(code) => return code,
     };
     // What each import statement finds.
-    let (outcomes, order) = import_outcomes(&mut sm, file, &program, &parsed);
+    let (outcomes, order, broken) = import_outcomes(&mut sm, file, &program, &parsed);
+    if for_run.is_none() {
+        for line in broken {
+            stderrln!("{}", shown_text(&line));
+        }
+    }
     let programs: Vec<(FileId, &[Stmt])> = std::iter::once((file, &program[..])).chain(order.iter().filter_map(|p| match parsed.get(p) {
         Some(Parsed::Ok { file, program }) => Some((*file, &program[..])),
         _ => None,
@@ -199,11 +204,23 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
             stderrln!("v2: {}", shown_text(&msg));
             3
         }
-        // The machine's limit, not V2's mistake: a very big script makes a lot of C (23.2).
+        // The machine's limits, not V2's mistakes: a very big script makes a lot of C (23.2).
         Err(Failure::Refused(text)) if ["out of memory", "memory exhausted", "Killed signal terminated program", "Cannot allocate memory"].iter().any(|m| text.contains(m)) => {
             stderr!("{text}");
             let size: usize = c.iter().map(|(_, text)| text.len()).sum();
             stderrln!("v2: the C compiler ran out of memory on the generated code ({} MB of C): split the script into smaller files, or build it where the compiler has more memory", size.div_ceil(1 << 20));
+            1
+        }
+        Err(Failure::Refused(text)) if ["No space left on device", "Disk quota exceeded"].iter().any(|m| text.contains(m)) => {
+            stderr!("{text}");
+            stderrln!("v2: the C compiler ran out of disk space");
+            1
+        }
+        // V2's own headers are beside the code, so a header is one of the C library's: gcc's words, then clang's. Else it is
+        // the compiler's `cc1`, `as` or `ld`: gcc's words, those of gcc 11 last.
+        Err(Failure::Refused(text)) if ["h: No such file or directory", "h' file not found", "fatal error: cannot execute '", "fatal error: cannot find '", "error trying to exec '"].iter().any(|m| text.contains(m)) => {
+            stderr!("{text}");
+            stderrln!("v2: a part of the C compiler or of the C library is missing; install them: {}", crate::engines::spec::install_hint("c"));
             1
         }
         Err(Failure::Refused(text)) => {
@@ -511,11 +528,15 @@ enum Found {
     Error(String, Option<String>),
 }
 
-/// Every import statement's outcome, by file and offset, and the files parsed in the order a
-/// depth-first walk from the entry meets them.
-fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: &HashMap<PathBuf, Parsed>) -> (HashMap<(u32, u32), Found>, Vec<PathBuf>) {
+/// What each import statement finds, by its file and offset.
+type Outcomes = HashMap<(u32, u32), Found>;
+
+/// Every import statement's outcome, by file and offset, the files parsed in the order a
+/// depth-first walk from the entry meets them, and a line for each import that fails in the program.
+fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: &HashMap<PathBuf, Parsed>) -> (Outcomes, Vec<PathBuf>, Vec<String>) {
     let mut outcomes = HashMap::new();
     let mut order: Vec<PathBuf> = Vec::new();
+    let mut broken = Vec::new();
     let entry_path = sm.file(entry).path.clone();
     // Each file on the walk, its import sites and the next one to follow.
     type Walk = (FileId, Vec<(Rc<str>, Span)>, usize);
@@ -557,9 +578,20 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
                 },
             },
         };
+        let why = match &found {
+            Found::Error(msg, _) => Some(msg.clone()),
+            Found::Failed(p) => match &parsed[p] {
+                Parsed::Failed(d) => Some(format!("{}:{}:{}: SyntaxError: {}", d[0].display, d[0].line, d[0].col, d[0].message)),
+                Parsed::Ok { .. } => None,
+            },
+            // (It is running for as long as the program does.)
+            Found::Module(p) if *p == entry_path => Some(format!("circular import: {} is the program itself", sm.file(entry).display)),
+            Found::Module(_) => None,
+        };
+        broken.extend(why.map(|why| format!("{}:{}:{}: this import will fail in the program: {why}", sm.file(at.file).display, at.line, at.col)));
         outcomes.insert((at.file.0, at.lo), found);
     }
-    (outcomes, order)
+    (outcomes, order, broken)
 }
 
 // -- what a built program can't hold (23.1) ------------------------------------------------------
@@ -917,7 +949,7 @@ fn index_flags(obj: &Expr) -> u8 {
 struct Gen<'a> {
     sm: &'a SourceMap,
     parsed: &'a HashMap<PathBuf, Parsed>,
-    outcomes: &'a HashMap<(u32, u32), Found>,
+    outcomes: &'a Outcomes,
     // Tables whose rows are numbered in the order they come.
     modules: IndexSet<PathBuf>,
     module_queue: Vec<usize>,
@@ -964,7 +996,7 @@ struct Gen<'a> {
 }
 
 impl<'a> Gen<'a> {
-    fn new(sm: &'a SourceMap, parsed: &'a HashMap<PathBuf, Parsed>, outcomes: &'a HashMap<(u32, u32), Found>) -> Gen<'a> {
+    fn new(sm: &'a SourceMap, parsed: &'a HashMap<PathBuf, Parsed>, outcomes: &'a Outcomes) -> Gen<'a> {
         Gen {
             sm,
             parsed,

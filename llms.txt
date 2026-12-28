@@ -33,7 +33,8 @@ executable (DOCS 15.1; every block and import, `extern`, `lang`, `has_lang` and 
   `BuildError`. `parallel()`, Ctrl+C and output order are as in a run; other languages' objects
   may be let go of at other times (a `__del__` runs at another time). Not built (`v2 build
   can't build …`, exit 1): a `lang` value that isn't a literal (`env("R") + …`), and a second
-  `lang` statement for a tag that one of them gives `build:`.
+  `lang` statement for a tag that one of them gives `build:`. An `import` whose file is missing or
+  has a syntax error is only named on stderr (exit 0): it fails in the program, as in a run.
 - `v2 build --pack file.v2 -- args…` puts the languages in the program too (Python, Node, Lua, run
   languages): it runs the program once with the args and packs the files the languages used, so
   the args must reach every block, or build again with others: each run adds to `file.packlist`
