@@ -71,3 +71,6 @@ func with_block() {
     return n + 1
 }
 try_it(with_block)
+// A default is worked out in the call: its name is the parameter.
+func with_default(late, more = late + 1) { return more }
+try_it(() => with_default(null))
