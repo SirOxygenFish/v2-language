@@ -1,0 +1,27 @@
+// requires: py
+// A warning about a block's text names the .v2 file and its line, as those from its calls do, and
+// comes once, also when the block has a syntax error (INTERNALS 12.3).
+@py watch {
+    import os, warnings
+    seen = []
+    def show(message, category, filename, lineno, *rest):
+        seen.append([os.path.basename(filename), lineno])
+    warnings.showwarning = show
+    warnings.simplefilter("always")   # Python before 3.12 shows this one only when asked to
+    def given():
+        return seen
+    @export { given }
+}
+import { given } from watch
+@py {
+    print(len("\d"))
+}
+try {
+    @py {
+        import re
+        # A line without its r.
+        print(re.findall("\d+", "a1b22")
+        print("never")
+    }
+} catch e { print(e.foreign_type, e.line) }
+for w in given() { print(w) }

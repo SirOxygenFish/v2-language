@@ -1,0 +1,39 @@
+// requires: ts
+// Node 22 says where TypeScript fails with numbered lines of the source in its message, and a caret
+// under the place, an arrow at the first of several lines, or nothing at the end of the input. Here
+// Node's own stripper says so for the blocks below, on every version (INTERNALS 12.5, 12.6).
+@js {
+    const node = require("module");
+    const strip = node.stripTypeScriptTypes;
+    const says = {
+        caret: "  x Expression expected\n   ,----\n 1 | let kind = 1;\n 2 | let caret: number =\n   :                    ^\n   `----\n",
+        blank: "  x Expected ',', got '<eof>'\n   ,----\n 2 | f(1,\n 3 | \n   : ^\n   `----\n",
+        nothing: "  x Unexpected eof\n   ,----\n 1 | let nothing: number = [\n 2 | \n   `----\n",
+        Arrow: "  x TypeScript enum is not supported in strip-only mode\n   ,----\n 1 |     let kind = 1;\n 2 | ,-> enum Arrow {\n 3 | |       One,\n 4 | `-> }\n   `----\n",
+    };
+    node.stripTypeScriptTypes = (source, options) => {
+        for (const [word, message] of Object.entries(says)) {
+            if (source.includes(word)) throw Object.assign(new SyntaxError(message), { code: "ERR_INVALID_TYPESCRIPT_SYNTAX" });
+        }
+        return strip(source, options);
+    };
+}
+func show(f) {
+    try { print(f()) } catch e { print(e.message, "|", e.line, e.col, e.trace[0]) }
+}
+show(() => @ts {
+    let kind = 1;
+    let caret: number =
+})
+show(() => @ts {
+    const blank: number[] = [];
+    f(1,
+})
+show(() => @ts { let nothing: number = [ })
+show(() => @ts {
+    let kind = 1;
+    enum Arrow {
+        One,
+    }
+})
+show(() => @ts { const n: number = 5; n })

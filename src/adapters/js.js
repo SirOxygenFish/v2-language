@@ -1339,6 +1339,16 @@ const EXPLAIN = [
   ['Return statement is not allowed here', NO_RETURN], // TypeScript's stripper
 ];
 
+// Where a body's code ends: the last line that isn't blank or a // comment, from 1, and the column
+// after its text. V8 and the stripper put an error at the end of the input on a blank line below it,
+// which can be the next block's, or give it no column (12.6).
+function codeEnd(src) {
+  const lines = src.split('\n');
+  const last = Math.max(0, lines.findLastIndex((l) => !/^\s*(?:\/\/.*)?$/.test(l)));
+  return [last + 1, textEnd(lines[last])];
+}
+const textEnd = (text) => [...text.trimEnd()].length + 1;
+
 function compileOrExplain(src, m) {
   try {
     return new vm.Script(src, { filename: m.file, lineOffset: m.line - 1, importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER });
@@ -1363,7 +1373,11 @@ function compileOrExplain(src, m) {
             ? "decorators aren't supported in @ts blocks: Node runs TypeScript by removing its types, and a decorator is code"
             : "decorators aren't part of the JavaScript Node runs yet";
         }
-        const [line, col] = realPosition(m.file, Number(loc[2]), loc[3] === undefined ? null : loc[3].length + 1);
+        let [line, col] = realPosition(m.file, Number(loc[2]), loc[3] === undefined ? null : loc[3].length + 1);
+        if (e.message === 'Unexpected end of input') {
+          [line, col] = codeEnd(m.source);
+          line += m.line - 1;
+        }
         e.v2Frame = { file: m.file, line, col, func: null };
       }
     }
@@ -1377,7 +1391,8 @@ const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF
 const ZERO_WIDTH = /[\p{Mn}\p{Me}\u200B-\u200F]/u;
 
 function codePointAtWidth(text, width, tab = 2) {
-  // The 1-based code-point column under a caret `width` display columns in.
+  // The 1-based code-point column under a caret `width` display columns in; null without one.
+  if (width === null || width === undefined) return null;
   let at = 0;
   let col = 1;
   for (const ch of text) {
@@ -1391,14 +1406,21 @@ function codePointAtWidth(text, width, tab = 2) {
 function snippetPosition(message) {
   // Node 22's stripper reports like swc: `  x what`, then numbered source lines (` 2 | code`)
   // with a caret line under the one that failed (`   :   ^^^`), a tab drawn 4 wide. The body
-  // line, and the caret's display width into its code.
+  // line, and the caret's display width into its code: null for what takes several lines, which
+  // has an arrow at its first (` 2 | ,-> code`), and at the end of the input, which has no mark.
   const lines = message.split('\n');
-  for (let i = 1; i < lines.length; i++) {
-    const code = /^\s*(\d+) [|\u2502] ?/.exec(lines[i - 1]);
-    const caret = lines[i].indexOf('^');
-    if (code && caret >= 0 && /^\s*[:\u00b7]/.test(lines[i])) return [Number(code[1]), Math.max(0, caret - code[0].length)];
+  let first = null;
+  let shown = null;
+  for (let i = 0; i < lines.length; i++) {
+    const code = /^\s*(\d+) [|\u2502] ?(?=([,\u256d][-\u2500])?)/.exec(lines[i]);
+    if (!code) continue;
+    const under = lines[i + 1] ?? '';
+    const caret = under.indexOf('^');
+    if (caret >= 0 && /^\s*[:\u00b7]/.test(under)) return [Number(code[1]), Math.max(0, caret - code[0].length)];
+    shown = [Number(code[1]), null];
+    if (code[2]) first ??= shown;
   }
-  return null;
+  return first ?? shown;
 }
 
 function stripTypes(src, m) {
@@ -1414,16 +1436,18 @@ function stripTypes(src, m) {
     const err = new SyntaxError(hit ? hit[1](m) : e && e.code ? `${message} (${e.code})` : message);
     // The body position: the snippet's caret (Node 22), a `[line:col]` marker, or (Node 24) the
     // stack's first line `:line`, then source lines (the one before too) and a caret under the
-    // column.
+    // column, or none for what takes several lines and at the end of the input.
     const stack = e && typeof e.stack === 'string' ? e.stack : '';
     const marker = /\[(\d+):(\d+)\]/.exec(message);
-    const header = /^[^\n]*:(\d+)\r?\n(?:[^\n]*\r?\n)*?([ \t]*)\^+[ \t]*(?:\r?\n|$)/.exec(stack);
+    const header = /^(?!\w*Error\b)[^\n]*:(\d+)\r?\n(?:(?:[^\n]*\r?\n)*?([ \t]*)\^+[ \t]*(?:\r?\n|$))?/.exec(stack);
     const bodyLine = (n) => src.split('\n')[n - 1] ?? '';
     let line = null;
     let col = null;
     if (snippet) [line, col] = [snippet[0], codePointAtWidth(bodyLine(snippet[0]), snippet[1], 4)];
     else if (marker) [line, col] = [Number(marker[1]), Number(marker[2])];
-    else if (header) [line, col] = [Number(header[1]), codePointAtWidth(bodyLine(Number(header[1])), header[2].length)];
+    else if (header) [line, col] = [Number(header[1]), codePointAtWidth(bodyLine(Number(header[1])), header[2]?.length)];
+    if (line !== null && !bodyLine(line).trim()) [line, col] = codeEnd(src);
+    else if (line >= codeEnd(src)[0]) col ??= textEnd(bodyLine(line));
     if (line !== null) err.v2Frame = { file: m.file, line: m.line + line - 1, col, func: null };
     err.stack = stack || 'SyntaxError: ' + err.message;
     const hint = stripHint(e && e.code, message, null);

@@ -19,9 +19,9 @@ pub struct Frames {
     pub at: Option<(Span, Rc<EngineBlock>, bool)>,
 }
 
-/// The 1-based column of a line's first non-blank char (2.3).
-fn first_text_col(line: &str) -> u32 {
-    line.chars().position(|c| !c.is_whitespace()).map_or(1, |i| i as u32 + 1)
+/// The 1-based column of a line's first non-blank char from column `from` on (2.3).
+fn first_text_col(line: &str, from: u32) -> u32 {
+    from + line.chars().skip(from as usize - 1).position(|c| !c.is_whitespace()).unwrap_or(0) as u32
 }
 
 impl Interp {
@@ -86,7 +86,9 @@ impl Interp {
             if let (None, Some((id, b))) = (&out.at, mapped) {
                 let text = self.sm.line_text(id, line);
                 let col = fcol.and_then(|c| b.loc.col(line - b.loc.body_first_line + 1, c));
-                let span = col.and_then(|c| self.sm.span_at(id, line, c)).or_else(|| self.sm.span_at(id, line, first_text_col(text)));
+                // V2's own code comes before the body on its first line, as in `print(@lua { f( })`.
+                let from = if line == b.loc.body_first_line { b.loc.body_col.max(1) } else { 1 };
+                let span = col.and_then(|c| self.sm.span_at(id, line, c)).or_else(|| self.sm.span_at(id, line, first_text_col(text, from)));
                 if let Some(span) = span {
                     out.at = Some((span, b.clone(), out.frames.len() == 1));
                 }

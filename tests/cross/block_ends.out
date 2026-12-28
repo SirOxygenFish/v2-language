@@ -1,0 +1,16 @@
+SyntaxError 19 22 block_ends.v2:19, in @py block at block_ends.v2:19
+SyntaxError 20 22 block_ends.v2:20, in @js block at block_ends.v2:20
+SyntaxError 21 true block_ends.v2:21, in @ts block at block_ends.v2:21
+SyntaxError 22 20 block_ends.v2:22, in @lua block at block_ends.v2:22
+SyntaxError 24 38 block_ends.v2:24, in @py block at block_ends.v2:24
+SyntaxError 25 33 block_ends.v2:25, in @js block at block_ends.v2:25
+SyntaxError 26 true block_ends.v2:26, in @ts block at block_ends.v2:26
+SyntaxError 27 25 block_ends.v2:27, in @lua block at block_ends.v2:27
+SyntaxError 33 15 block_ends.v2:33, in @py py_after
+SyntaxError 44 28 block_ends.v2:44, in @js js_after
+SyntaxError 55 true block_ends.v2:55, in @ts ts_after
+SyntaxError 67 13 block_ends.v2:67, in @lua lua_after
+SyntaxError 78 25 block_ends.v2:78, in @py block at block_ends.v2:76
+SyntaxError 82 true block_ends.v2:82, in @ts block at block_ends.v2:80
+SyntaxError 87 true block_ends.v2:87, in @ts block at block_ends.v2:85
+1

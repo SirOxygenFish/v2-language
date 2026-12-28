@@ -1738,13 +1738,28 @@ if __name__ == "__main__":
         for k, v in m["args"].items():
             g[check_name(k)] = take(v)
         bind_imports(g, m.get("imports") or [], m["kind"] != "action")
+        text, wrong = "\n" * (first - 1) + m["source"], None
         try:
-            # Under a name CPython can't open: given the .v2 path it rereads the error's line from
-            # that file and counts the column on it, not on the body line it parsed (2.3).
-            tree = ast.parse("\n" * (first - 1) + m["source"], "<v2 block>", "exec")
+            tree = ast.parse(text, path, "exec")
         except SyntaxError as e:
-            e.filename = path
-            raise e.with_traceback(None)  # its frame is the .v2 line, not ast's or ours (12.6)
+            wrong = e
+        if wrong:
+            # Given the .v2 path, CPython rereads the error's line from that file and counts the
+            # column on it, not on the body line it parsed (2.3): once more, under a name it can't
+            # open. The warnings, which name the file, have been given.
+            try:
+                with warnings.catch_warnings(record=True):
+                    ast.parse(text, "<v2 block>", "exec")
+            except SyntaxError as e:
+                wrong = e
+            wrong.filename = path
+            # At the end of the input, Python may name a blank line below the code (a directive's is
+            # blank here): the place is where the code ends (12.6).
+            lines = m["source"].split("\n")
+            last = max((i for i, t in enumerate(lines) if t.strip() and not t.lstrip().startswith("#")), default=0)
+            if (wrong.lineno or 0) > first + last and not _lines[path].get(wrong.lineno, "").strip():
+                wrong.lineno, wrong.offset, wrong.text = first + last, len(lines[last].rstrip()) + 1, lines[last]
+            raise wrong.with_traceback(None)  # its frame is the .v2 line, not ast's or ours (12.6)
         for node in tree.body:
             if main_guard(node):
                 # A script pasted into a block would quietly run nothing (DOCS 4).

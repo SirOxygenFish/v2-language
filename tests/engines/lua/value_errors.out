@@ -1,0 +1,14 @@
+8 near '*'
+9 near <eof>
+10 near <eof>
+11 near <eof>
+12 near '}'
+14 near ','
+15 near ';'
+19 near '='
+24 near '*'
+28 near <eof>
+30 near <eof>
+33 near '+'
+40 a Lua block of several statements gives its value with return: return x + 2
+3

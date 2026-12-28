@@ -69,7 +69,7 @@ One binary crate (edition 2021, stable Rust) for Linux on x86-64; CI: 22.5.
 ### 2.2 Spans
 `Span { file, lo, hi, line, col }`: bytes of the normalized text; 1-based `line`/`col` of `lo`, `col` in scalar values (a tab is 1). The caret is at the operator, the callee's last name (else `(`), `[`, the member name, `throw`, the block's `@tag`, the failing `import` or `@import` item, or the offending token. `throw` sets span and trace only when empty.
 ### 2.3 Unit locations
-`UnitLoc { body_first_line, body_col, dedent_width, line_count, kept, escaped }` per block (4.4). Adapters compile a unit under the `.v2` path with line offset `body_first_line - 1`; directive lines are blanked, never removed. `UnitLoc::col`: line 1 -> `body_col + fcol - 1`; a `kept` line -> `fcol`; else `dedent_width + fcol`; `escaped` lines +1 after the `@`; no column -> the first non-blank one. The reporting engine's first block covering the line wins.
+`UnitLoc { body_first_line, body_col, dedent_width, line_count, kept, escaped }` per block (4.4). Adapters compile a unit under the `.v2` path with line offset `body_first_line - 1`; directive lines are blanked, never removed. `UnitLoc::col`: line 1 -> `body_col + fcol - 1`; a `kept` line -> `fcol`; else `dedent_width + fcol`; `escaped` lines +1 after the `@`; no column -> the first non-blank one (on line 1 from `body_col` on). The reporting engine's first block covering the line wins.
 ### 2.4 Diagnostics
 ```text
 <file>:<line>:<col>: <Type>: [<foreign_type>: ]<first message line>
@@ -551,7 +551,7 @@ Definition blocks keep a state in `Interp.units` and load once, never retried; a
 
 ### 12.3 Python load
 
-Each unit is a fresh module (`__v2_<unit>`, no dot), parsed with `line − 1` blank lines prepended, so tracebacks show `.v2` lines. A top-level `if __name__ == "__main__":` is a `SyntaxError`. `@export { * }` takes the unit's own classes and functions, not `_` names.
+Each unit is a fresh module (`__v2_<unit>`, no dot), parsed with `line − 1` blank lines prepended, so tracebacks show `.v2` lines, and under the `.v2` path, so warnings name the file. One with a syntax error is parsed again under a made-up name: with a file it can open, CPython counts the error's column on the file's line, not on the body's. A top-level `if __name__ == "__main__":` is a `SyntaxError`. `@export { * }` takes the unit's own classes and functions, not `_` names.
 
 ### 12.4 JavaScript load
 
@@ -563,7 +563,7 @@ ts blocks run in the js session after `module.stripTypeScriptTypes` (positions k
 
 ### 12.6 Foreign positions to .v2 positions
 
-Adapters report `.v2` lines; in a block's body the host turns the column, which is the body's, into the file's (2.3).
+Adapters report `.v2` lines; in a block's body the host turns the column, which is the body's, into the file's (2.3). A syntax error that a language puts at the end of its input, below the code, is where the body's last line with code ends (`codeEnd`, `code_end`): the line below can be the next block's.
 
 The py adapter's traces leave out its own frames and the import machinery's. On PyPy the adapter's own errors and hints read as on CPython; PyPy's messages differ (DOCS 5).
 
@@ -642,7 +642,7 @@ May port any of the three files (17.6); map lines with a `line - 1` offset; `col
 
 ### 14.6 lua.lua
 
-Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first, its `)` below the code, which may end in a comment; Lua gives the expression's last step that line, so a trace says the code's last one. A listed export that is no global is a field of the table the block returns, and becomes a global. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
+Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first, its `)` below the code, which may end in a comment; Lua gives the expression's last step that line, so a trace says the code's last one. A block that no reading makes Lua gets the error of the one that got furthest (`read_until`): as statements, `a + * b` is wrong at its `+`. A listed export that is no global is a field of the table the block returns, and becomes a global. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
 
 ## 15. Compiled blocks: the build bridge
 

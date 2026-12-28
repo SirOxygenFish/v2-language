@@ -1,0 +1,43 @@
+// requires: lua
+// A @lua block used as a value is read as an expression, then as statements, and with its last line
+// as the value. When none of them is Lua, the error is that of the reading that got furthest: the
+// token where the block stops being Lua, not one before it that is right (INTERNALS 14.6).
+func near(f) {
+    try { print(f()) } catch e { print(e.line, "near " + e.message.split(" near ")[1]) }
+}
+near(() => @lua(a: 1, b: 2) { a + * b })
+near(() => @lua(xs: [1, 2]) { #xs + })
+near(() => @lua { 1 + })
+near(() => @lua { print(1, 2 })
+near(() => @lua { {a = 1, b = } })
+// Values are one expression: two, or one with a ; after it, aren't.
+near(() => @lua { 1, 2 })
+near(() => @lua { 1 + 2; })
+// Statements, whose own error is further on.
+near(() => @lua {
+    local x = 1
+    x = = 2
+    x
+})
+near(() => @lua {
+    local x = 1
+    x + * 2
+})
+near(() => @lua {
+    local x = 1
+    x +
+})
+near(() => @lua { local x = 1; x + })
+// A block that isn't a value has one reading.
+near(() => {
+    @lua { a + * b }
+    return 1
+})
+// What a @lua block of several statements lacks, when that is all.
+try {
+    print(@lua {
+        local x = 1
+        x + 2
+    })
+} catch e { print(e.line, e.message) }
+near(() => @lua { local x = 1 return x + 2 })

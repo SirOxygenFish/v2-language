@@ -1099,8 +1099,8 @@ What this means for you:
   ([Troubleshooting](#troubleshooting) has those of files from Windows).
 - The value of a block is its last expression, like in a Jupyter cell
   ([4.5](#45-getting-values-out-blocks-as-expressions)).
-- On Python 3.10 an error's column (`e.col`, the caret) is the start of its line: 3.10 doesn't
-  report columns.
+- On Python 3.10 an error's column (`e.col`, the caret) is where its line's Python code starts: 3.10
+  doesn't report columns.
 - `sys.exit()` inside Python raises a `ForeignError` instead of ending your program; V2's own
   `exit(3)` ends it. In blocks, `__name__` is not `"__main__"`, so a block with
   `if __name__ == "__main__":` is an error at that line: call `main()` directly.

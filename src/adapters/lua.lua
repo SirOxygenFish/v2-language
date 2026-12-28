@@ -911,6 +911,19 @@ local CALL_NAMES = {}   -- request depth -> the export a host call named (Lua na
 -- a stack overflow's 500,000 levels). The host folds a recursion's repeated frames (2.4).
 local TRACE_LEVELS = 200
 
+-- The line of a body's last line with code, its first being `line`: one that isn't blank or a comment
+-- (a long one, --[[, may be what never ends). Lua puts an error at the end of the input on the line
+-- below, which can be the next block's (12.6).
+local function code_end(source, line)
+  local last = line
+  for text in (source .. "\n"):gmatch("(.-)\n") do
+    local after = text:match("^%s*%-%-(.?)")
+    if text:find("%S") and (not after or after == "[") then last = line end
+    line = line + 1
+  end
+  return last
+end
+
 local function collect_frames(level)
   -- between: only the adapter's own frames lie between the last frame kept and this one
   local frames, srcs, last, between = {}, {}, nil, true
@@ -936,8 +949,8 @@ local function collect_frames(level)
     local file = info.source ~= ADAPTER_SOURCE and info.source:match("^[@=](.*)")
     if file and info.what ~= "C" and info.currentline and info.currentline > 0 then
       local line, expr = info.currentline, EXPRESSIONS[info.func]
-      if expr then   -- Lua gives its last step the line of the `)` below it (compile): the code's last line
-        line = math.min(line, expr.line + select(2, expr.code:match("^.*%S"):gsub("\n", "")))
+      if expr then   -- Lua gives its last step the line of the `)` below it (compile)
+        line = math.min(line, code_end(expr.code, expr.line))
       end
       frames[#frames + 1] = {file = file, line = line,
                              func = info.what ~= "main" and (info.name or "?") or nil}
@@ -1237,19 +1250,43 @@ local function rebind(unit)
   end
 end
 
-local function compile(source, file, line, env)
+-- How many characters Lua reads of `code` before it finds an error in it, and that error.
+local function read_until(code, chunkname)
+  local n = 0
+  local _, err = load(function() n = n + 1; return code:sub(n, n) end, chunkname, "t")
+  return n, err
+end
+
+-- `value`: the block's value is asked for.
+local function compile(source, file, line, env, value)
   local prefix = string.rep("\n", math.max(0, line - 1))
   local chunkname = "@" .. file
-  local fn = load(prefix .. "return (" .. source .. "\n)", chunkname, "t", env)
+  local fn, in_parens = load(prefix .. "return (" .. source .. "\n)", chunkname, "t", env)
   if fn then
     EXPRESSIONS[fn] = {line = line, code = source}
   else
     local err
     fn, err = load(prefix .. source, chunkname, "t", env)
     if not fn then
-      local l, msg = tostring(err):match("^.-:(%d+): (.*)$")
       -- The value on the last line, as in the other languages: all it lacks is `return`.
-      local before, last = source:match("^(.*[\n;])%s*([^%s;][^\n;]-)%s*;?%s*$")
+      local before, last = source:match("^(.*[\n;]%s*)([^%s;][^\n;]-)%s*;?%s*$")
+      if value then
+        -- As statements, `a + * b` is wrong at its `+` already: the error is that of the reading
+        -- that gets the furthest, this one, the block as an expression or its last line as one.
+        local at = read_until(prefix .. source, chunkname)
+        for _, code in ipairs({{"", source}, last and {before, last .. "\n"}}) do
+          local n, e = read_until(prefix .. code[1] .. "return " .. code[2], chunkname)
+          if not e then   -- several values, or a `;` after one
+            err = in_parens:gsub("^(.-:%d+: ).*near ", "%1unexpected symbol near ")
+            break
+          elseif n - #"return " > at then
+            at, err = n - #"return ", e
+          end
+        end
+      end
+      local l, msg = tostring(err):match("^.-:(%d+): (.*)$")
+      l = tonumber(l)
+      if l and msg:find("near <eof>$") then l = math.min(l, code_end(source, line)) end
       if last and load(before .. "return " .. last, "=", "t") then
         if not load("return (" .. last .. "\n)", "=", "t") then   -- several values: V2 takes one
           while not load("return {" .. last .. "}", "=", "t") do last = (last:match("^(.*)%-%-") or ""):gsub("%s+$", "") end
@@ -1258,7 +1295,7 @@ local function compile(source, file, line, env)
         l, msg = line + select(2, before:gsub("\n", "")), "a Lua block of several statements gives its value with return"
         if #last <= 80 then msg = msg .. ": return " .. last end
       end
-      error(setmetatable({message = msg or tostring(err), file = file, line = tonumber(l) or line}, SYNTAX_MT), 0)
+      error(setmetatable({message = msg or tostring(err), file = file, line = l or line}, SYNTAX_MT), 0)
     end
   end
   KNOWN_SRC[debug.getinfo(fn, "S").short_src] = file
@@ -1326,7 +1363,7 @@ HANDLERS.load = function(m)
   else
     setmetatable(env, {__index = G})
   end
-  local fn = compile(source, file, line, env)
+  local fn = compile(source, file, line, env, p.want_value == true)
   local value = (fn())
   local vjson = "null"
   if p.want_value == true then vjson = encode(to_lua(value)) end

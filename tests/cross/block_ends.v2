@@ -1,0 +1,106 @@
+// requires: py js ts lua
+// exit: 1
+// stderr: block_ends.v2:102:5: ForeignError: SyntaxError: 
+// stderr:     end
+// stderr:     ^
+// stderr: at block_ends.v2:102, in @lua last
+// A syntax error that a language finds only at the end of its input is on the block's last line of
+// code, where that ends, in a frame that names the block: not on a later line, which can be the
+// next block's, nor at the call that loads the block (INTERNALS 12.6). Lua has no columns.
+func show(f) {
+    try { f() } catch e { print(e.foreign_type, e.line, e.col, e.trace[0]) }
+}
+// Which column TypeScript's errors have there differs between Node 22 and 24: one of the code's, or
+// the one after it.
+func show_ts(f, start, end) {
+    try { f() } catch e { print(e.foreign_type, e.line, e.col >= start && e.col <= end, e.trace[0]) }
+}
+// One line, with a correct block after it.
+show(() => [@py { 1 + }, @py { 2 }])
+show(() => [@js { 1 + }, @js { 2 }])
+show_ts(() => [@ts { 1 + }, @ts { 2 }], 22, 25)
+show(() => [@lua { 1 + }, @lua { 2 }])
+// Columns count characters. (Python names the bracket that nothing closes.)
+show(() => @py(x: 1) { print("é", x, [1, 2 })
+show(() => @js(x: 1) { "é" + x * })
+show_ts(() => @ts(x: 1) { console.log("é", x as number }, 27, 55)
+show(() => @lua(x: 1) { print("é", x })
+// Lines after the code: a comment, a directive, nothing.
+show(() => {
+    @py py_after {
+        def f():
+            return 1
+        @other
+        # nothing to decorate
+
+        @export { f }
+    }
+    import { f } from py_after
+    f()
+})
+show(() => {
+    @js js_after {
+        const f = () => 1;
+        const total = f() +
+        // the rest
+
+        @export { f }
+    }
+    import { f } from js_after
+    f()
+})
+show_ts(() => {
+    @ts ts_after {
+        const f = (): number => 1;
+        const total: number = f() +
+        // the rest
+
+        @export { f }
+    }
+    import { f } from ts_after
+    f()
+}, 9, 36)
+show(() => {
+    @lua lua_after {
+        function f() return 1 end
+        if f() == 1 then
+            f()
+        -- no end
+
+        @export { f }
+    }
+    import { f } from lua_after
+    f()
+})
+// What looks like a comment ends a text of several lines here, so it is code.
+show(() => @py {
+    s = """
+    # not a comment""" +
+})
+show_ts(() => @ts {
+    const s: string = `
+    // not a comment` +
+}, 5, 24)
+// TypeScript that is code and takes several lines is on its first.
+show_ts(() => @ts {
+    let n: number = 1;
+    enum Color {
+        Red,
+    }
+}, 5, 16)
+// Uncaught: from the call that loads the block, with a correct one before it.
+@lua fine {
+    function f() return 1 end
+    @export { f }
+}
+import { f } from fine
+print(f())
+@lua last {
+    function add(a, b)
+        if a then
+            return a + b
+    end
+    @export { add }
+}
+import { add } from last
+print(add(1, 2))

@@ -96,7 +96,7 @@ try {
 } catch e {
     print(e.foreign_type, e.trace[0].starts_with("<module> ("), e.trace[0].ends_with("raise_at_import.py:2, in py)"))
 }
-// A column from the worker past the line is no column, not a crash.
+// A column from the worker past the line is no column, not a crash: the block's first character.
 try {
     @py { raise SyntaxError("fake", (__file__, 101, 4294967295, "x")) }
 } catch e {

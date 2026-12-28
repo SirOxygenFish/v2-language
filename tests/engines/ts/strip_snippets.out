@@ -1,0 +1,5 @@
+Expression expected (ERR_INVALID_TYPESCRIPT_SYNTAX) | 26 24 strip_snippets.v2:26, in @ts block at strip_snippets.v2:24
+Expected ',', got '<eof>' (ERR_INVALID_TYPESCRIPT_SYNTAX) | 30 9 strip_snippets.v2:30, in @ts block at strip_snippets.v2:28
+Unexpected eof (ERR_INVALID_TYPESCRIPT_SYNTAX) | 32 41 strip_snippets.v2:32, in @ts block at strip_snippets.v2:32
+TypeScript enum is not supported in strip-only mode (ERR_INVALID_TYPESCRIPT_SYNTAX) | 35 5 strip_snippets.v2:35, in @ts block at strip_snippets.v2:33
+5
