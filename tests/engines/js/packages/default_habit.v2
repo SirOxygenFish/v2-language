@@ -1,0 +1,45 @@
+// requires: js
+// JavaScript's `import x from "pkg"` takes the default export; V2's takes the export of that name, and
+// says how to get the other (DOCS 7).
+func tries(f) { try { print(f("Ada")) } catch e { print(e.message) } }
+
+tries((who) => {
+    import hello from js."v2-test-esm"
+    return hello(who)
+})
+tries((who) => {
+    import { hello } from js."v2-test-esm"
+    return hello(who)
+})
+tries((who) => {
+    import hello as hi from js."v2-test-esm"
+    return hi(who)
+})
+tries((who) => {
+    import tripel from js."v2-test-esm"
+    return tripel(1)
+})
+tries((who) => {
+    import slug from js."v2-test-fn"
+    return slug(who)
+})
+try {
+    @js own {
+        @import slug from js."v2-test-fn"
+        function f(who) { return slug(who); }
+        @export f
+    }
+} catch e { print(e.message) }
+try {
+    @js {
+        @import hello from js."v2-test-esm"
+        function f(who) { return hello(who); }
+        @export f
+    }
+} catch e { print(e.message) }
+
+// What they say works.
+import default as hello from js."v2-test-esm"
+import default as slug from js."v2-test-fn"
+import js."v2-test-fn" as slug2
+print(hello("Ada"), slug("Hello World"), slug2("A B"))

@@ -4,10 +4,10 @@ BuildError true
 ImportError true
 BuildError 30 'f' can't be exported: unions are not supported: pass a pointer to one
 ImportError 38 block 'q' exports 'g', but does not define it as a function
-BuildError @c block at errors.v2:44 defines functions but no main: add @export { helper } to call them from V2, or write main to run the block as a program
+BuildError @c block at errors.v2:44 defines functions but no main: add @export helper to call them from V2, or write main to run the block as a program
 ImportError 53 'no_such_function' is not a top-level name in errors.v2
 BuildError true null null
 true false check its spelling, define it in the block, or link the library that has it, as flags = ["-lz"] under [lang.c] in v2.toml does for zlib
 75 54
 @c block at errors.v2:83 defines functions but no main: add @export { one, two } to call them from V2, or write main to run the block as a program
-@c block at errors.v2:92 defines functions but no main: add @export { * } to call them from V2, or write main to run the block as a program
+@c block at errors.v2:92 defines functions but no main: add @export * to call them from V2, or write main to run the block as a program

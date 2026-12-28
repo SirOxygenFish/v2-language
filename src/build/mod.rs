@@ -33,6 +33,7 @@ use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::{Callable, DictMap, Value};
 use crate::syntax::ast::{EngineBlock, UnitId};
+use crate::syntax::lexer::names_text;
 use crate::syntax::span::{absolute_clean, Span};
 
 /// The most of a compiler's output a BuildError keeps in `data.output` (15.7).
@@ -52,7 +53,7 @@ pub struct State {
     ordinals: HashMap<String, u32>,
     /// Each unit's own ordinal, kept when a damaged library is rebuilt (15.8).
     unit_ordinals: HashMap<UnitId, u32>,
-    /// What `@export { * }` left out of each block, and why (15.2).
+    /// What `@export *` left out of each block, and why (15.2).
     pub skipped: HashMap<UnitId, Vec<(String, String)>>,
     /// Loaded libraries' units, by the token their host API carries (15.8).
     units: Vec<CompiledUnit>,
@@ -1054,23 +1055,23 @@ impl Interp {
         // C++, Zig and Go have no named functions inside functions.
         if lang != Lang::Rust && !has_main && !defs.is_empty() {
             // `by_name`: one that `*` leaves out but that can be exported (static, inline).
-            let (mut names, mut by_name): (Vec<&str>, Option<&str>) = (Vec::new(), None);
+            let (mut names, mut by_name): (Vec<String>, Option<&str>) = (Vec::new(), None);
             for d in &defs {
                 let all: Vec<&c::Def> = defs.iter().filter(|x| x.name == d.name).collect();
-                if !names.contains(&&*d.name) && c::star_skip(&all).is_none() {
-                    names.push(&d.name);
+                if !names.contains(&d.name) && c::star_skip(&all).is_none() {
+                    names.push(d.name.clone());
                 } else if c::lowered(&all).is_ok() {
                     by_name = by_name.or(Some(&d.name));
                 }
             }
             let names = match names.len() {
                 0 => by_name.map(str::to_string),
-                1..=3 => Some(names.join(", ")),
+                1..=3 => Some(names_text(&names)),
                 _ => Some("*".into()),
             };
             let write = match names {
-                Some(names) => format!("add @export {{ {names} }} to call them from V2, or write main to run the block as a program"),
-                None => "write main to run the block as a program, or a function for V2 to call, one that takes and returns numbers, bool or text, and name it in @export { … }".into(),
+                Some(names) => format!("add @export {names} to call them from V2, or write main to run the block as a program"),
+                None => "write main to run the block as a program, or a function for V2 to call, one that takes and returns numbers, bool or text, and name it in @export".into(),
             };
             return Err(self.raise(flow("BuildError", format!("{} defines functions but no main: {write}", self.block_name(b))), b.tag.span));
         }

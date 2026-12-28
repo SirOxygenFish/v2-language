@@ -7,6 +7,6 @@ ConvertError: argument 1 ('s', &String) of 'letters': null is not a string
 ConvertError: argument 1 ('v', &Vec<i64>) of 'total': expected a list, got null
 ConvertError: argument 1 ('v', &Vec<i64>) of 'total': item 1: expected an int, got str
 ConvertError true
-ImportError: 'keep' was left out of @export { * } in block 'lists': parameter 1 has type &'static Vec<i64>, but V2's list lives only during the call: take &Vec<i64>
-ImportError: 'forever' was left out of @export { * } in block 'lists': it is generic
-ImportError: 'push' was left out of @export { * } in block 'lists': parameter 1 has unsupported type &mut Vec<i64>
+ImportError: 'keep' was left out of @export * in block 'lists': parameter 1 has type &'static Vec<i64>, but V2's list lives only during the call: take &Vec<i64>
+ImportError: 'forever' was left out of @export * in block 'lists': it is generic
+ImportError: 'push' was left out of @export * in block 'lists': parameter 1 has unsupported type &mut Vec<i64>

@@ -1207,7 +1207,7 @@ local function check_name(n, what, lang)
       .. lang .. "(" .. better .. ": …)"), 0)
   end
   error(v2err("ValueError", "@import name '" .. shown .. "' " .. problem
-    .. ": import it under another name, as in @import { … as " .. better .. " } from …"), 0)
+    .. ": import it under another name, as in @import … as " .. better .. " from …"), 0)
 end
 
 local function unit_shown(unit) return (tostring(unit):gsub(":", ".", 1)) end
@@ -1452,7 +1452,7 @@ HANDLERS.module = function(m)
     if t ~= "table" and t ~= "userdata" and t ~= "function" then
       error(v2err("ImportError", "module '" .. tostring(name) .. "' gave require a " .. t .. ", not a table of its functions",
         "a module imported whole returns a table: end it with return M (M holding its functions), or import its"
-        .. " functions by name: import { f } from " .. TAG .. "." .. tostring(name)), 0)
+        .. " functions by name: import f from " .. TAG .. "." .. tostring(name)), 0)
     end
     local B = {n = 0, size = 0}
     handle_put(B, mod)

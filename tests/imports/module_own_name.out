@@ -1,0 +1,7 @@
+ImportError: 'math' is not exported by 'py.math'; the module itself is imported with import py.math as math
+ImportError: 'path' is not exported by 'py.os.path'; the module itself is imported with import py.os.path as path
+ImportError: 'path' is not exported by 'js.path'; the module itself is imported with import js.path as path
+ImportError: 'string' is not exported by 'lua.string'; the module itself is imported with import lua.string as string
+ImportError: 'path' is not exported by 'js.path'; a module that is one function is imported with @import default as path from js.path
+ImportError: 'math' is not exported by 'py.math'
+3.0 b c D

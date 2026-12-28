@@ -1,6 +1,6 @@
 // exit: 1
 // stderr: import_dollar.v2:10:10: SyntaxError: unexpected character '$'
-// stderr: hint: write a name that isn't a V2 name in quotes, with a V2 name after as: import { "$x" as dx } from …
+// stderr: hint: write a name that isn't a V2 name in quotes, with a V2 name after as: "$x" as dx
 // JavaScript's $x in a V2 import list goes in quotes, with a V2 name after as (DOCS 6.2;
 // INTERNALS 3.2).
 @js dollar {

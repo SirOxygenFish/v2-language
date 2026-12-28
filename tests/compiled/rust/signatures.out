@@ -6,7 +6,7 @@ BuildError 'norm' can't be exported: parameter 1 has type Point: put #[repr(C)] 
 ImportError block 'shapes' exports 'circle', but does not define it as a function — write a top-level function that calls it
 ImportError block 'sizes' exports 'LIMIT', but does not define it as a function
 2
-'later' was left out of @export { * } in block 'star': it is async
-'raw' was left out of @export { * } in block 'star': it is unsafe
-'shown' was left out of @export { * } in block 'star': it is generic
-'bound' was left out of @export { * } in block 'star': it has a where clause
+'later' was left out of @export * in block 'star': it is async
+'raw' was left out of @export * in block 'star': it is unsafe
+'shown' was left out of @export * in block 'star': it is generic
+'bound' was left out of @export * in block 'star': it has a where clause

@@ -1,23 +1,23 @@
 'limit' is a V2 variable, and blocks don't see V2 variables: pass it in, @py shop(limit) { ... }
 from_json is V2's function, which blocks don't see: in Python, write json.loads(text)
-'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import { helper } from v2, or pass it in, @py shop(helper) { ... }
-block 'shapes' exports it: add @import { area } from shapes in this block
-block 'shapes' defines it without exporting it: add @export { hidden } inside it, then @import { hidden } from shapes in this block
-it is a block's label: bring the block's names in with @import { … } from shapes in this block
+'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import helper from v2, or pass it in, @py shop(helper) { ... }
+block 'shapes' exports it: add @import area from shapes in this block
+block 'shapes' defines it without exporting it: add @export hidden inside it, then @import hidden from shapes in this block
+it is a block's label: bring its names in with @import NAME from shapes in this block
 null
 null
 js
 print is V2's function, which blocks don't see: in JavaScript, write console.log(x)
 'limit' is a V2 variable, and blocks don't see V2 variables: pass it in, @js words(limit) { ... }
-block 'shapes' exports it: add @import { area } from shapes in this block
+block 'shapes' exports it: add @import area from shapes in this block
 lua
 len is V2's function, which blocks don't see: in Lua, write #x
-'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import { helper } from v2, or pass it in, @lua sums(helper) { ... }
+'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import helper from v2, or pass it in, @lua sums(helper) { ... }
 blocks
-block 'shapes' exports it: add @import { area } from shapes in this block
-block 'words' exports it: add @import { greet } from words in this block
-block 'sums' exports it: add @import { add } from sums in this block
-block 'shapes' defines it without exporting it: add @export { hidden } inside it, then @import { hidden } from shapes in this block
+block 'shapes' exports it: add @import area from shapes in this block
+block 'words' exports it: add @import greet from words in this block
+block 'sums' exports it: add @import add from sums in this block
+block 'shapes' defines it without exporting it: add @export hidden inside it, then @import hidden from shapes in this block
 'SIDES' is a constant of another block: import it in V2 and pass it in, @js(SIDES) { ... }
 'limit' is a V2 variable, and blocks don't see V2 variables: pass it in, @py again(limit) { ... }
 null
@@ -26,6 +26,6 @@ args is V2's function, which blocks don't see: in JavaScript, write process.argv
 args is V2's function, which blocks don't see: in Lua, write arg
 constants
 'LEVEL' is a constant of another block: import it in V2 and pass it in, @py(LEVEL) { ... }
-block 'conf' exports it: add @import { twice } from conf in this block
-block 'conf' defines it without exporting it: add @export { hid } inside it, then import it in V2 and pass it in, @py(hid) { ... }
+block 'conf' exports it: add @import twice from conf in this block
+block 'conf' defines it without exporting it: add @export hid inside it, then import it in V2 and pass it in, @py(hid) { ... }
 null

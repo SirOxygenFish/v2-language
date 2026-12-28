@@ -1429,7 +1429,7 @@ if __name__ == "__main__":
         def other(name):
             if arg:
                 return "pass it under another name, as in @py(%s: …)" % name
-            return "import it under another name, as in @import { … as %s } from …" % name
+            return "import it under another name, as in @import … as %s from …" % name
 
         if not (k.isidentifier() and n.isidentifier()):
             # A letter V2 takes and Python doesn't (ⓐ, which Python's NFKC form makes a).
@@ -1440,7 +1440,7 @@ if __name__ == "__main__":
         if dunder:  # __name__, __file__, __builtins__: the adapter's, or Python's
             s = n.strip("_") + "_"
             raise Fail("ValueError", "%s '%s' is reserved in @py blocks: %s" % (what, k, other(s if s[1:] and s.isidentifier() else "name")))
-        how = "pass it under that name, as in @py(%s: %s)" % (n, k) if arg else "import it under that name, as in @import { … as %s } from …" % n
+        how = "pass it under that name, as in @py(%s: %s)" % (n, k) if arg else "import it under that name, as in @import … as %s from …" % n
         was, now = changed(k, n)
         raise Fail("ValueError", "%s '%s' (%s) is read by Python as '%s' (%s): %s" % (what, k, was, n, now, how))
 
@@ -1895,7 +1895,7 @@ if __name__ == "__main__":
             return ("'%s' is a class in the module %s, not a module" % (name, parent),
                     "import the module and reach it there: import py.%s as m, then %s" % (parent, reach))
         kind = "a function" if callable(v) else "a value"
-        return ("'%s' is %s in the module %s, not a module" % (name, kind, parent), "import { %s } from py.%s" % (last, parent))
+        return ("'%s' is %s in the module %s, not a module" % (name, kind, parent), "import %s from py.%s" % (last, parent))
 
     def do_module(m):
         """A module unit (13.5): imported once per unit, then the names asked for."""

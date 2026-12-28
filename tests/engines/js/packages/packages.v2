@@ -18,7 +18,7 @@ print(type(pkg), pkg.twice(4))
 import js."v2-test-fn" as slug
 print(type(slug), slug("Hello World"))
 // An ES module through require, its default export by name.
-import { triple, "default" as greet } from js."v2-test-esm"
+import { triple, default as greet } from js."v2-test-esm"
 print(triple(3), greet("Ada"))
 // A local file, by a quoted path from this file's folder.
 import { shout } from js."./helpers.js"

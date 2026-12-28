@@ -159,7 +159,7 @@ fn way_in(b: &EngineBlock, name: &str, found: Held) -> String {
         }
         // A func of the file: what DOCS 6.2 shows for functions (round 16).
         Held::Func => {
-            format!("'{name}' is a V2 function, and blocks don't see V2's names: import it in the block, @import {{ {name} }} from v2, or pass it in, @{tag}({name}) {{ ... }}")
+            format!("'{name}' is a V2 function, and blocks don't see V2's names: import it in the block, @import {name} from v2, or pass it in, @{tag}({name}) {{ ... }}")
         }
         // A native pointer goes only to extern functions (16.6): a block can't have it.
         Held::Native => {
@@ -614,7 +614,7 @@ impl Interp {
         };
         // A block without a label is reached as `from @py` (DOCS 6.2).
         let from = b.label.as_ref().map_or_else(|| format!("@{lang}"), |l| l.text.to_string());
-        format!("@export lists '{missing}' ({points}), which Python reads as '{read}': export {read}, and import it with import {{ {read} as {missing} }} from {from}")
+        format!("@export lists '{missing}' ({points}), which Python reads as '{read}': export {read}, and import it with import {read} as {missing} from {from}")
     }
 
     /// The session of `e`'s engine, started at its first use (8.2, 8.3); a ts block starts the

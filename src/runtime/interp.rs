@@ -2681,7 +2681,7 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         "True" | "False" => Some(format!("V2 writes {}", name.to_lowercase())),
         "None" | "undefined" | "nil" | "nul" | "NULL" => Some("V2 writes null".to_string()),
         "console" | "System" => Some("V2 prints with print(...)".to_string()),
-        "require" => Some("V2 imports a package with import { name } from js.package".to_string()),
+        "require" => Some("V2 imports from a package with import NAME from js.package".to_string()),
         "open" | "readFile" | "readFileSync" => Some("V2 reads a file with read_file(path) and writes one with write_file(path, text)".to_string()),
         "sorted" => Some("V2 sorts a list with xs.sort()".to_string()),
         "process" => Some("V2 gets the script's arguments with args() and prints without a newline with print(x, end: \"\")".to_string()),
@@ -2720,7 +2720,7 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         }
         "math" => Some("V2 has min, max, abs, round, sum and div(a, b) built in; for more, import py.math as math".to_string()),
         "sqrt" | "pi" | "pow" | "log" | "sin" | "cos" | "tan" | "exp" | "factorial" | "gcd" => {
-            Some(format!("Python's math has it: import {{ {name} }} from py.math"))
+            Some(format!("Python's math has it: import {name} from py.math"))
         }
         "datetime" | "date" | "Date" | "now" | "today" => {
             Some("V2's time() gives the seconds since 1970; dates come from Python: import py.datetime as dt, then dt.datetime.now()".to_string())

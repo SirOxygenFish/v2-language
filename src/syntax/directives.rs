@@ -99,12 +99,12 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
         let lead = lines[i].text.len() - t.len();
         if is_directive(t, "@export") || is_directive(t, "@import") {
             let mut p = DirParser::new(sm, file, &lines, i, lead);
-            // A line that doesn't parse may be the block's own code: a CSS @import in a template
-            // literal or a docstring (4.4). One with a list is V2's.
+            // A line that doesn't parse may be the block's own code: a decorator, or a CSS @import in a
+            // template literal or a docstring (4.4). One with a list is V2's.
             let listed = p.lists();
-            let (word, example) = if is_directive(t, "@export") { ("@export", "") } else { ("@import", " (a CSS @import in a string)") };
+            let (word, form, example) = if is_directive(t, "@export") { ("@export", "@export f", "") } else { ("@import", "@import f from @py", " (a CSS @import in a string)") };
             let escape = |d: Diag| match d.hint {
-                None if !listed => d.hint(format!("a line that starts with {word} is V2's; for code of the block's own language that starts with {word}{example}, write @{word}")),
+                None if !listed => d.hint(format!("a line that starts with {word} is V2's, as in {form}; for code of the block's own language that starts with {word}{example}, write @{word}")),
                 _ => d,
             };
             let last = p.directive(&mut directives, tag, compiled).map_err(escape)?;
@@ -117,7 +117,7 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
         if is_directive(t, "@@export") || is_directive(t, "@@import") {
             lines[i].text.remove(lead); // the escape loses one `@`
             escapes.push((i, lead));
-        } else if let Some((at, word)) = stray_directive(t).filter(|_| lines[i].in_code) {
+        } else if let Some((at, word)) = stray_directive(t, profile_for(tag) == Profile::Plain).filter(|_| lines[i].in_code) {
             // Indented with no-break spaces (code copied from a web page): name that character,
             // as the lexer does (3.2), rather than the directive's place.
             let before = &t[..at];
@@ -225,14 +225,21 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
     })
 }
 
-/// `@export {` or `@import {` after code on a line, where it would reach the other language as
+/// `@export {`, `@export f`, `@import {` or `@import f from` after code on a line, where it would reach the other language as
 /// code. Past a quote, a `#` or `/` that can start a comment or a regex, or a `\` (Zig's `\\`
-/// line strings), the text may not be code, so it is left alone (DOCS 6.1).
-fn stray_directive(t: &str) -> Option<(usize, &'static str)> {
+/// line strings), the text may not be code, so it is left alone (DOCS 6.1). `other`: a language V2 doesn't know, where
+/// `@export f` may be code (Ruby's `if @export then`).
+fn stray_directive(t: &str, other: bool) -> Option<(usize, &'static str)> {
     let code = &t[..t.find(['"', '\'', '`', '#', '/', '\\']).unwrap_or(t.len())];
+    let names = |word: &str, rest: &str| match rest.split_whitespace().collect::<Vec<_>>()[..] {
+        [name] => word == "@export" && !other && name.trim_end_matches(';').chars().all(|c| c == '_' || c.is_alphanumeric()),
+        [_, "from", ..] | [_, "as", _, "from", ..] => word == "@import",
+        _ => false,
+    };
     ["@export", "@import"].into_iter().find_map(|word| {
         let (at, _) = code.match_indices(word).find(|&(i, _)| {
-            i > 0 && code.as_bytes()[i - 1] != b'@' && code[i + word.len()..].trim_start().starts_with('{')
+            let rest = &code[i + word.len()..];
+            i > 0 && code.as_bytes()[i - 1] != b'@' && (rest.trim_start().starts_with('{') || is_directive(&code[i..], word) && names(word, rest))
         })?;
         Some((at, word))
     })
@@ -355,8 +362,14 @@ impl DirParser {
                         let opened = depth > 0 || toks.iter().any(|t| matches!(t.kind, Tok::LBrace(_)));
                         let after = &rest[len..];
                         let (shown, hint) = crate::syntax::lexer::shown_char(other);
+                        let whole = match toks.first().map(|t| &t.kind) {
+                            Some(Tok::DirExport) => toks.len() > 1,
+                            _ => toks.iter().any(|t| matches!(t.kind, Tok::Kw(Kw::From))),
+                        };
                         let hint = match other {
                             ';' | '\u{FF1B}' if depth > 0 => Some(COMMA_HINT.to_string()),
+                            // JavaScript's `export { f };`.
+                            ';' if whole && after.trim().is_empty() => Some("the line ends without ;".to_string()),
                             // `@export { f() }`, `{ f: g }`.
                             '!'..='~' if depth > 0 && other != '`' => {
                                 let import = matches!(toks.first().map(|t| &t.kind), Some(Tok::DirImport));
@@ -371,15 +384,16 @@ impl DirParser {
                             _ => None,
                         };
                         let d = Diag { hint, ..Diag::new(format!("unexpected character {shown} in a directive"), span(col, col + len)) };
-                        // JavaScript's `$x` in an `@import { }` or `@export { }` list goes in quotes.
+                        // JavaScript's `$x` as a directive's name goes in quotes.
                         let after_as = matches!(toks.last(), Some(DTok { kind: Tok::Kw(Kw::As), .. }));
+                        let named = other == '$' && (depth > 0 || toks.len() == 1);
                         let d = match toks.first().map(|t| &t.kind) {
-                            Some(Tok::DirImport) if other == '$' && depth > 0 => d.hint(crate::syntax::lexer::quote_import_hint(rest, after_as, false)),
+                            Some(Tok::DirImport) if named => d.hint(crate::syntax::lexer::quote_import_hint(rest, after_as, false)),
                             // `@export { show as $s }`: a rename, which @export can't do.
-                            Some(Tok::DirExport) if other == '$' && depth > 0 && after_as => d.hint(rename_hint(toks.len().checked_sub(2).map(|i| &toks[i].kind))),
-                            Some(Tok::DirExport) if other == '$' && depth > 0 => {
+                            Some(Tok::DirExport) if named && after_as => d.hint(rename_hint(toks.len().checked_sub(2).map(|i| &toks[i].kind))),
+                            Some(Tok::DirExport) if named => {
                                 let name: String = rest.chars().take_while(|c| *c == '$' || *c == '_' || c.is_alphanumeric()).collect();
-                                d.hint(format!("write a name that isn't a V2 name in quotes: @export {{ {name:?} }}"))
+                                d.hint(format!("write a name that isn't a V2 name in quotes: {name:?}"))
                             }
                             _ => d,
                         };
@@ -446,41 +460,37 @@ impl DirParser {
             }
         }
         if !matches!(self.peek(), Tok::Newline) {
-            return Err(Diag::new("unexpected text after the directive", self.span())
-                .hint("only a comment (# or //) may follow a directive on its line"));
+            let renames = matches!(self.peek(), Tok::Kw(Kw::As)) && out.imports.last().is_some_and(|i| i.span.line == start.line);
+            let hint = if renames { "a new name comes right after the old one, as in @import f as g from …" } else { "only a comment (# or //) may follow a directive on its line" };
+            return Err(Diag::new("unexpected text after the directive", self.span()).hint(hint));
         }
         Ok(self.toks[self.pos].line)
     }
 
+    /// `@export f`, `@export { f, g }`, `@export { * }`.
     fn export_list(&mut self, exports: &mut Exports, compiled: bool) -> Result<(), Diag> {
         if !matches!(self.peek(), Tok::LBrace(_)) {
-            // A Python decorator named `export` (`@export.something`) is the language's own line.
-            return Err(Diag::new("expected { after @export", self.span()).hint("a line that starts with @export is V2's; for code of the block's own language that starts with @export, write @@export"));
+            if matches!(self.peek(), Tok::Newline) {
+                // (A Python decorator named `export`, on a line of its own.)
+                return Err(Diag::new("expected a name after @export", self.span()));
+            }
+            let item = self.export_item(exports, compiled)?;
+            return match self.peek() {
+                Tok::Newline => Ok(()),
+                Tok::Op(Op::Comma) => Err(Diag::new("expected the end of the line after @export's name, found `,`", self.span()).hint("several names go in braces: @export { f, g }")),
+                Tok::Kw(Kw::As) => Err(Diag::new("expected the end of the line after @export's name, found keyword `as`", self.span()).hint(rename_hint(Some(&item)))),
+                other => Err(Diag::new(format!("expected the end of the line after @export's name, found {other}"), self.span())),
+            };
         }
         let open = self.bump().span;
         if matches!(self.peek(), Tok::RBrace) {
-            return Err(Diag::new("an @export list can't be empty", open).hint("name what the block gives, as in @export { f }, or write @export { * } for every function it defines"));
+            return Err(Diag::new("an @export list can't be empty", open).hint("name what the block gives, as in @export f, or write @export * for every function it defines"));
         }
         loop {
-            let t = self.bump();
-            let span = t.span;
-            let item = t.kind.clone();
-            match item.clone() {
-                Tok::Op(Op::Star) => {
-                    exports.star.get_or_insert(span);
-                }
-                // Keywords are accepted bare here: they name foreign functions (4.4).
-                Tok::Ident(n) => push_export(exports, n, span)?,
-                Tok::Kw(k) => push_export(exports, k.as_str().into(), span)?,
-                // Compiled blocks export functions by name (15.2).
-                Tok::Str(_) if compiled => {
-                    return Err(Diag::new("compiled blocks export functions by name", span)
-                        .hint("export a wrapper function with a plain signature"))
-                }
-                Tok::Str(s) => push_export(exports, s, span)?,
-                Tok::Newline => return Err(Diag::new("unterminated @export list", open).hint(UNCLOSED_LIST_HINT)),
-                other => return Err(Diag::new(format!("expected a name in the @export list, found {other}"), span).hint(EXPORT_LIST_HINT)),
+            if matches!(self.peek(), Tok::Newline) {
+                return Err(Diag::new("unterminated @export list", open).hint(UNCLOSED_LIST_HINT));
             }
+            let item = self.export_item(exports, compiled)?;
             match self.peek().clone() {
                 Tok::Op(Op::Comma) => {
                     self.bump();
@@ -503,66 +513,97 @@ impl DirParser {
         }
     }
 
+    /// One thing an `@export` names.
+    fn export_item(&mut self, exports: &mut Exports, compiled: bool) -> Result<Tok, Diag> {
+        let t = self.bump();
+        let (item, span) = (t.kind.clone(), t.span);
+        match item.clone() {
+            Tok::Op(Op::Star) => {
+                exports.star.get_or_insert(span);
+            }
+            // Keywords are accepted bare here: they name foreign functions (4.4).
+            Tok::Ident(n) => push_export(exports, n, span)?,
+            Tok::Kw(k) => push_export(exports, k.as_str().into(), span)?,
+            // Compiled blocks export functions by name (15.2).
+            Tok::Str(_) if compiled => {
+                return Err(Diag::new("compiled blocks export functions by name", span)
+                    .hint("export a wrapper function with a plain signature"))
+            }
+            Tok::Str(s) => push_export(exports, s, span)?,
+            other => return Err(Diag::new(format!("expected a name in the @export list, found {other}"), span).hint(EXPORT_LIST_HINT)),
+        }
+        Ok(item)
+    }
+
+    /// `@import f from SELECTOR`, `@import { f, g as h } from SELECTOR`.
     fn import(&mut self, start: Span, tag: &str) -> Result<EngineImport, Diag> {
+        let mut items = Vec::new();
         if matches!(self.peek(), Tok::LBrace(_)) {
             let open = self.bump().span;
             if matches!(self.peek(), Tok::Op(Op::Star) | Tok::RBrace) {
-                return Err(Diag::new("@import needs a list of names", self.span()).hint("list the names: @import { mean } from …"));
+                return Err(Diag::new("@import needs a list of names", self.span()).hint("list the names: @import { mean, median } from …"));
             }
-            let items = {
-                let mut items = Vec::new();
-                loop {
-                    let t = self.bump();
-                    let span = t.span;
-                    let name = match t.kind.clone() {
-                        Tok::Ident(n) | Tok::Str(n) => n,
-                        Tok::Kw(k) => {
-                            let k = k.as_str();
-                            return Err(Diag::new(format!("expected a name in the @import list, found keyword `{k}`"), span)
-                                .hint(format!("quote a name that is a V2 keyword: \"{k}\"")))
-                        }
-                        Tok::Newline => return Err(Diag::new("unterminated @import list", open).hint(UNCLOSED_LIST_HINT)),
-                        other => return Err(Diag::new(format!("expected a name in the @import list, found {other}"), span).hint(IMPORT_LIST_HINT)),
-                    };
-                    let alias = if matches!(self.peek(), Tok::Kw(Kw::As)) {
-                        self.bump();
-                        Some(self.name("a name after `as`")?)
-                    } else {
-                        None
-                    };
-                    items.push(ImportItem { name, alias, span });
-                    match self.peek().clone() {
-                        Tok::Op(Op::Comma) => {
-                            self.bump();
-                            if matches!(self.peek(), Tok::RBrace) {
-                                break;
-                            }
-                        }
-                        Tok::RBrace => break,
-                        Tok::Newline => return Err(Diag::new("unterminated @import list", open).hint(UNCLOSED_LIST_HINT)),
-                        other => return Err(Diag::new(format!("expected `,` or `}}` in the @import list, found {other}"), self.span()).hint(after_item_hint(&other, IMPORT_LIST_HINT))),
-                    }
+            loop {
+                if matches!(self.peek(), Tok::Newline) {
+                    return Err(Diag::new("unterminated @import list", open).hint(UNCLOSED_LIST_HINT));
                 }
-                ImportItems::Names(items)
-            };
+                items.push(self.import_item()?);
+                match self.peek().clone() {
+                    Tok::Op(Op::Comma) => {
+                        self.bump();
+                        if matches!(self.peek(), Tok::RBrace) {
+                            break;
+                        }
+                    }
+                    Tok::RBrace => break,
+                    Tok::Newline => return Err(Diag::new("unterminated @import list", open).hint(UNCLOSED_LIST_HINT)),
+                    other => return Err(Diag::new(format!("expected `,` or `}}` in the @import list, found {other}"), self.span()).hint(after_item_hint(&other, IMPORT_LIST_HINT))),
+                }
+            }
             self.bump();
             if !matches!(self.peek(), Tok::Kw(Kw::From)) {
                 return Err(Diag::new("expected `from` after the @import list", self.span()).hint("say where the names come from: from @py, from a block's label, or from py.module"));
             }
-            self.bump();
-            let selector = self.selector()?;
-            Ok(EngineImport { items, selector, span: start.to(self.toks[self.pos.saturating_sub(1)].span) })
+        } else if matches!(self.peek(), Tok::Str(_) | Tok::Newline) || self.toks.iter().skip(2).any(|t| matches!(t.kind, Tok::Kw(Kw::From))) {
+            // (A string alone is a stylesheet's `@import "a.css"`.)
+            items.push(self.import_item()?);
+            match self.peek() {
+                Tok::Kw(Kw::From) => {}
+                Tok::Op(Op::Comma) => return Err(Diag::new("expected `from` after @import's name, found `,`", self.span()).hint("several names go in braces: @import { f, g } from …")),
+                other => return Err(Diag::new(format!("expected `from` after @import's name, found {other}"), self.span())),
+            }
         } else {
             // Inside a block a whole module comes from the language's own import (13.7).
             let hint = self.whole_module_hint(tag);
-            Err(Diag::new("the whole-module form, import PACKAGE as NAME, is only valid in V2 code", start).hint(hint))
+            return Err(Diag::new("the whole-module form, import PACKAGE as NAME, is only valid in V2 code", start).hint(hint));
         }
+        self.bump();
+        let selector = self.selector()?;
+        Ok(EngineImport { items: ImportItems::Names(items), selector, span: start.to(self.toks[self.pos.saturating_sub(1)].span) })
+    }
+
+    /// `f`, `f as g`, `"$x" as x`, `from`: a V2 keyword is a name here, as in `@export`.
+    fn import_item(&mut self) -> Result<ImportItem, Diag> {
+        let t = self.bump();
+        let span = t.span;
+        let name = match t.kind.clone() {
+            Tok::Ident(n) | Tok::Str(n) => n,
+            Tok::Kw(k) => k.as_str().into(),
+            Tok::Newline => return Err(Diag::new("expected a name after @import", span)),
+            other => return Err(Diag::new(format!("expected a name in the @import list, found {other}"), span).hint(IMPORT_LIST_HINT)),
+        };
+        let mut alias = None;
+        if matches!(self.peek(), Tok::Kw(Kw::As)) {
+            self.bump();
+            alias = Some(self.name("a name after `as`")?);
+        }
+        Ok(ImportItem { name, alias, span })
     }
 
     /// For `@import SEL as NAME` in a block: the block language's own import of that module,
     /// else the names form.
     fn whole_module_hint(&mut self, tag: &str) -> String {
-        let names = "import names instead: @import { … } from …".to_string();
+        let names = "import names instead: @import NAME from …".to_string();
         let Ok(Selector::Module { lang, path }) = self.selector() else { return names };
         if !matches!(self.peek(), Tok::Kw(Kw::As)) {
             return names;
@@ -683,17 +724,15 @@ fn after_item_hint(found: &Tok, list: &'static str) -> &'static str {
     }
 }
 
-/// JavaScript's `export { show as pyshow }`: the hint, with the item as each list writes it: a
-/// quoted name keeps its quotes (`"$x"`), and a V2 keyword, bare in @export, is quoted in import
-/// (DOCS 6.1, 6.2).
+/// JavaScript's `export { show as pyshow }`: the hint, with the item as it is written: a quoted name keeps its quotes (`"$x"`).
 fn rename_hint(item: Option<&Tok>) -> String {
-    let (exported, imported) = match item {
-        Some(Tok::Ident(n)) => (n.to_string(), n.to_string()),
-        Some(Tok::Kw(k)) => (k.as_str().to_string(), format!("{:?}", k.as_str())),
-        Some(Tok::Str(n)) => (format!("{:?}", &**n), format!("{:?}", &**n)),
-        _ => ("name".to_string(), "name".to_string()),
+    let name = match item {
+        Some(Tok::Ident(n)) => n.to_string(),
+        Some(Tok::Kw(k)) => k.as_str().to_string(),
+        Some(Tok::Str(n)) => format!("{:?}", &**n),
+        _ => "name".to_string(),
     };
-    format!("@export can't rename: export {exported} and rename it where it is imported, as in import {{ {imported} as other }} from …")
+    format!("@export can't rename: export {name} and rename it where it is imported, as in import {name} as other from …")
 }
 
 fn push_export(exports: &mut Exports, text: Rc<str>, span: Span) -> Result<(), Diag> {
@@ -966,9 +1005,9 @@ mod tests {
         assert_eq!(err("@js {\n  @export { b\"x\" }\n}"), "unknown string prefix `b` in a directive");
         // Tags start with a letter or `_`.
         assert_eq!(err("@js {\n  @import { a } from @1py\n}"), "expected a language tag after @");
-        // Keywords: bare in @export lists only; quoted elsewhere; after `.` they are names.
+        // Keywords are names to a directive, and after a `.`; not as an alias.
         assert_eq!(exported("@py {\n  @export { for }\n}"), vec!["for"]);
-        assert_eq!(err("@js {\n  @import { from } from @py\n}"), "expected a name in the @import list, found keyword `from`");
+        assert!(run("@js {\n  @import { from, in as within } from @py\n}").is_ok());
         assert_eq!(err("@js {\n  @import { a } from for\n}"), "expected a selector (@py, a block label, or py.module), found keyword `for`");
         assert_eq!(err("@js {\n  @import { a as for } from @py\n}"), "expected a name after `as`, found keyword `for`");
         assert!(run("@js {\n  @import { a } from py.import\n}").is_ok());
@@ -989,10 +1028,10 @@ mod tests {
             ("@py {\n  @import py.os as os\n}", "use import os inside @py blocks"),
             ("@js {\n  @import js.\"date-fns\" as dfns\n}", "use const dfns = require(\"date-fns\") inside @js blocks"),
             ("@ts {\n  @import ts.lodash as _\n}", "use const _ = require(\"lodash\") inside @ts blocks"),
-            ("@js {\n  @import py.numpy as np\n}", "import names instead: @import { … } from …"),
-            ("@c {\n  @import py.numpy as np\n}", "import names instead: @import { … } from …"),
-            ("@py {\n  @import calc as c\n}", "import names instead: @import { … } from …"),
-            ("@py {\n  @import py.numpy\n}", "import names instead: @import { … } from …"),
+            ("@js {\n  @import py.numpy as np\n}", "import names instead: @import NAME from …"),
+            ("@c {\n  @import py.numpy as np\n}", "import names instead: @import NAME from …"),
+            ("@py {\n  @import calc as c\n}", "import names instead: @import NAME from …"),
+            ("@py {\n  @import py.numpy\n}", "import names instead: @import NAME from …"),
         ] {
             let d = diag(src);
             assert_eq!((d.message.as_str(), d.hint.as_deref()), ("the whole-module form, import PACKAGE as NAME, is only valid in V2 code", Some(hint)), "{src}");
@@ -1019,12 +1058,12 @@ mod tests {
             ("@export { f; g }", "unexpected character ';' in a directive", Some(comma)),
             ("@export { f", "unterminated @export list", Some(unclosed)),
             ("@export { f,", "unterminated @export list", Some(unclosed)),
-            ("@export { }", "an @export list can't be empty", Some("name what the block gives, as in @export { f }, or write @export { * } for every function it defines")),
+            ("@export { }", "an @export list can't be empty", Some("name what the block gives, as in @export f, or write @export * for every function it defines")),
             ("@import { f g } from calc", "expected `,` or `}` in the @import list, found name `g`", Some(comma)),
             ("@import { f() } from calc", "unexpected character '(' in a directive", Some(names)),
             ("@import { f, * } from calc", "expected a name in the @import list, found `*`", Some(names)),
             ("@import { f", "unterminated @import list", Some(unclosed)),
-            ("@import { } from calc", "@import needs a list of names", Some("list the names: @import { mean } from …")),
+            ("@import { } from calc", "@import needs a list of names", Some("list the names: @import { mean, median } from …")),
             ("@import { f }", "expected `from` after the @import list", Some(from)),
             ("@import { f } form calc", "expected `from` after the @import list", Some(from)),
             ("@import { f as for } from calc", "expected a name after `as`, found keyword `for`", None),
@@ -1062,13 +1101,13 @@ mod tests {
     fn a_directive_line_that_doesnt_parse_says_how_to_escape_it() {
         // 4.4: a CSS @import in a template literal or a docstring is read as V2's line; the
         // error says how to write the block's own.
-        let hint = "a line that starts with @import is V2's; for code of the block's own language that starts with @import (a CSS @import in a string), write @@import";
+        let hint = "a line that starts with @import is V2's, as in @import f from @py; for code of the block's own language that starts with @import (a CSS @import in a string), write @@import";
         for src in ["@js {\n  const css = `\n@import url(\"theme.css\");\n`\n}", "@py {\n  s = '''\n@import \"theme.css\";\n'''\n}"] {
             assert_eq!(diag(src).hint.as_deref(), Some(hint), "{src}");
         }
         assert_eq!(
             diag("@py {\n  def show(): pass\n  @export { show as pyshow }\n}").hint.as_deref(),
-            Some("@export can't rename: export show and rename it where it is imported, as in import { show as other } from …")
+            Some("@export can't rename: export show and rename it where it is imported, as in import show as other from …")
         );
         // The line escaped is the block's own.
         let (p, _) = run("@js {\n  const css = `\n@@import url(\"theme.css\");\n`\n}").unwrap();
@@ -1089,7 +1128,7 @@ mod tests {
         assert_eq!(both("@js {\n  @import { `a` } from @py\n}").1, hint);
         // Any other character, or one outside the list, keeps it: a docstring's line is the
         // block's own text, and `｀` or `～` typed as ASCII is no better.
-        let export = "a line that starts with @export is V2's; for code of the block's own language that starts with @export, write @@export";
+        let export = "a line that starts with @export is V2's, as in @export f; for code of the block's own language that starts with @export, write @@export";
         let doc = "@py {\n    def f():\n        \"\"\"Shown.\n        @export \u{2013} marks it\n        \"\"\"\n}";
         assert_eq!(both(doc), ("unexpected character '\u{2013}' (a dash) in a directive".into(), export.into()));
         for c in ['\u{2013}', '\u{D7}', '\u{F7}', '\u{FF40}', '\u{FF5E}'] {
@@ -1163,15 +1202,19 @@ mod tests {
         // 4.4, round 17: the rename hint keeps the item as each list writes it, so its import
         // works when copied, and a bare `$x` in a list gets the list's quoted form.
         let hint = |src: &str| diag(src).hint.unwrap_or_else(|| panic!("no hint for {src:?}"));
-        let rename = |exported: &str, imported: &str| format!("@export can't rename: export {exported} and rename it where it is imported, as in import {{ {imported} as other }} from …");
-        assert_eq!(hint("@js d {\n  const $x = 1\n  @export { \"$x\" as dx }\n}"), rename("\"$x\"", "\"$x\""));
-        assert_eq!(hint("@js d {\n  @export { from as f }\n}"), rename("from", "\"from\""));
-        assert_eq!(hint("@js d {\n  @export { show as $s }\n}"), rename("show", "show"));
-        assert_eq!(hint("@js d {\n  @export { $x }\n}"), "write a name that isn't a V2 name in quotes: @export { \"$x\" }");
+        let rename = |name: &str| format!("@export can't rename: export {name} and rename it where it is imported, as in import {name} as other from …");
+        assert_eq!(hint("@js d {\n  const $x = 1\n  @export { \"$x\" as dx }\n}"), rename("\"$x\""));
+        assert_eq!(hint("@js d {\n  @export \"$x\" as dx\n}"), rename("\"$x\""));
+        assert_eq!(hint("@js d {\n  @export { from as f }\n}"), rename("from"));
+        assert_eq!(hint("@js d {\n  @export { show as $s }\n}"), rename("show"));
+        for list in ["{ $x }", "$x"] {
+            assert_eq!(hint(&format!("@js d {{\n  @export {list}\n}}")), "write a name that isn't a V2 name in quotes: \"$x\"", "{list}");
+        }
         // A block's own list gets the alias form, which Python needs (it binds an imported name
         // only as a Python name): the alias written, else the name without its `$` when that is
         // a V2 and a Python name, else `other`. After `as` goes a plain name.
-        let quoted = |item: &str| format!("write a name that isn't a V2 name in quotes, with a plain name after as: @import {{ {item} }} from …");
+        let quoted = |item: &str| format!("write a name that isn't a V2 name in quotes, with a plain name after as: {item}");
+        assert_eq!(hint("@py u {\n  @import $x from d\n}"), quoted("\"$x\" as x"));
         for (tag, list, item) in [
             ("py", "$x", "\"$x\" as x"),
             ("js", "$x", "\"$x\" as x"),
@@ -1192,6 +1235,86 @@ mod tests {
         }
         assert_eq!(hint("@py u {\n  @import { show as $s } from d\n}"), "after as goes a plain name, without $: as s");
         assert_eq!(hint("@py u {\n  @import { show as $class } from d\n}"), "after as goes a plain name, without $: as other");
+    }
+
+    #[test]
+    fn one_name_needs_no_braces() {
+        // 4.4: `@export f`, `@import f from SELECTOR` are the lists of one.
+        let (p, _) = run("@js {\n  @import mean from py.statistics // the mean\n  @import \"$x\" as dx from @js.d\n  @import from as start from @py\n  @export trim\n  @export \"$y\"   # and this\n  @export default\n  @export *\n}").unwrap();
+        let imports: Vec<(String, u32)> = p.directives.imports.iter().flat_map(|i| i.names().into_iter().map(|(n, at)| (n.to_string(), at.line))).collect();
+        assert_eq!(imports, [("mean".to_string(), 2), ("dx".to_string(), 3), ("start".to_string(), 4)]);
+        assert!(matches!(&p.directives.imports[0].selector, Selector::Module { lang, .. } if &*lang.text == "py"));
+        let ex = p.directives.exports.unwrap();
+        assert_eq!(ex.items.iter().map(|i| &*i.text).collect::<Vec<_>>(), ["trim", "$y", "default"]);
+        assert!(ex.star.is_some());
+        assert_eq!(&*p.body, "", "each line is V2's");
+        // What isn't one name says what it is.
+        let (one, several) = ("expected the end of the line after @export's name, found `,`", "several names go in braces: @export { f, g }");
+        for (line, message, hint) in [
+            ("@export f, g", one, several),
+            ("@import f, g from @py", "expected `from` after @import's name, found `,`", "several names go in braces: @import { f, g } from …"),
+            ("@export f as g", "expected the end of the line after @export's name, found keyword `as`", "@export can't rename: export f and rename it where it is imported, as in import f as other from …"),
+            ("@import calc as c", "the whole-module form, import PACKAGE as NAME, is only valid in V2 code", "import names instead: @import NAME from …"),
+            ("@import f from @py as g", "unexpected text after the directive", "a new name comes right after the old one, as in @import f as g from …"),
+            ("@export f;", "unexpected character ';' in a directive", "the line ends without ;"),
+            ("@export { f, g };", "unexpected character ';' in a directive", "the line ends without ;"),
+            ("@import f from @py;", "unexpected character ';' in a directive", "the line ends without ;"),
+        ] {
+            let d = diag(&format!("@py {{\n  {line}\n}}"));
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), (message, Some(hint)), "{line}");
+        }
+        assert_eq!(err("@py {\n  @export f\n  @export { f }\n}"), "'f' is exported twice");
+        assert_eq!(err("@c {\n  @export \"f\"\n}"), "compiled blocks export functions by name");
+    }
+
+    #[test]
+    fn the_blocks_own_at_lines_are_told_from_v2s() {
+        // DOCS 4.1: what a language writes with `@import` and `@export` is its own code, or an error that names `@@`; never a
+        // directive nobody asked for.
+        for (tag, code) in [
+            ("zig", "const std = @import(\"std\");"),
+            ("zig", "@export(&f, .{ .name = \"f\" });"),
+            ("py", "@export(\"f\")\ndef f(): pass"),
+            ("py", "@export.route\ndef f(): pass"),
+            ("py", "m = a @exported"),
+            ("ruby", "puts @export if @import"),
+            ("ruby", "if @export then\n  puts 1\nend"),
+            ("ruby", "x = @export"),
+            ("objc", "x = @import_table"),
+        ] {
+            let (p, _) = run(&format!("@{tag} {{\n{code}\n}}")).unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert!(p.directives.exports.is_none() && p.directives.imports.is_empty(), "{code}");
+            assert_eq!(&*p.body, format!("{code}\n"));
+        }
+        for (tag, code) in [
+            ("py", "@export\ndef f(): pass"),
+            ("js", "const css = `\n@import 'a.css';\n`"),
+            ("js", "const css = `\n@import 'a.css'\n`"),
+            ("js", "const css = `\n@import url(a.css);\n`"),
+            ("ts", "@export class A {}"),
+            ("js", "@export function f() {}"),
+            ("py", "@export def f(): pass"),
+            ("ruby", "@export = 5"),
+            ("ruby", "@import << 5"),
+            ("ruby", "@export if x"),
+            ("objc", "@import Foundation;"),
+        ] {
+            let d = diag(&format!("@{tag} {{\n{code}\n}}"));
+            let word = if code.contains("@export") { "@@export" } else { "@@import" };
+            assert!(d.hint.as_deref().is_some_and(|h| h.ends_with(&format!("write {word}"))), "{code}: {} {:?}", d.message, d.hint);
+        }
+        // After code on its line it is V2's in a place it can't be in.
+        for (tag, code) in [
+            ("js", "const f = (x) => x * 2; @export f"),
+            ("js", "const f = (x) => x * 2; @export f;"),
+            ("py", "x = 1; @export x"),
+            ("py", "x = 1; @import f from @js"),
+            ("js", "let x = 1; @import f as g from calc"),
+            ("ruby", "x = 1; @import f from @js"),
+        ] {
+            let word = if code.contains("@export") { "@export" } else { "@import" };
+            assert_eq!(err(&format!("@{tag} {{ {code} }}")), format!("{word} goes on a line of its own"), "{code}");
+        }
     }
 
     #[test]

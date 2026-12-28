@@ -17,6 +17,7 @@ use crate::runtime::value::{Callable, Func, Value};
 use crate::syntax::scan::canonical_tag;
 use crate::syntax::ast::*;
 use crate::syntax::directives::compiled_tag;
+use crate::syntax::lexer::{name_text, names_text};
 use crate::syntax::span::{absolute_clean, FileId, SourceMap, Span};
 
 /// The blocks a waiting `@import`'s statement saw, for what it finds later (12.7).
@@ -130,7 +131,7 @@ impl FileScope {
         let bodies = || self.bodies.iter().filter(|b| user.is_none_or(|u| u.unit_id != b.unit_id));
         let exporter = bodies().find(|b| b.directives.exports.as_ref().is_some_and(|x| x.items.iter().any(|i| &*i.text == name)));
         if exporter.is_none() && bodies().any(|b| b.label.as_ref().is_some_and(|l| &*l.text == name)) {
-            return Some(format!("it is a block's label: bring the block's names in with {import} {{ … }} from {name}{here}"));
+            return Some(format!("it is a block's label: bring its names in with {import} NAME from {name}{here}"));
         }
         // `@py { def double(x): ... }`, then `double(4)`: defined at a block's top level, so V2
         // can have it once the block exports it.
@@ -147,12 +148,12 @@ impl FileScope {
             Some(u) if !compiled_tag(canonical_tag(&b.tag.text)) && matches!(what, None | Some(Top::Value)) => {
                 ("", format!("import it in V2 and pass it in, @{}({name}) {{ ... }}", super::units::tag_shown(u)))
             }
-            _ => ("add ", format!("{import} {{ {name} }} from {from}{here}")),
+            _ => ("add ", format!("{import} {name} from {from}{here}")),
         };
         Some(if exporter.is_some() || star {
             format!("{} exports it: {add}{way}", block_name(sm, b))
         } else {
-            format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then {way}", block_name(sm, b))
+            format!("{} defines it without exporting it: add @export {name} inside it, then {way}", block_name(sm, b))
         })
     }
 }
@@ -357,18 +358,31 @@ fn find<'e>(exports: &'e [Export], name: &str) -> Option<&'e Export> {
 /// The import list's (name, local name, span).
 type Item = (Rc<str>, Rc<str>, Span);
 
-/// `'chunk' is not exported by 'js."lodash/chunk"'`: and when the name is the package's own last
-/// part, the form for a module that is one function (`module.exports = function`) (13.5).
-fn not_exported(name: &str, text: &str, names: &[Rc<str>]) -> String {
+/// `'chunk' is not exported by 'js."lodash/chunk"'`: and when the name is the package's own last part, or stands without braces,
+/// as JavaScript imports a default export, how that or the module itself is imported (13.5), as `local`. `import`: the statement
+/// as written, if no hint says why the name isn't there.
+fn not_exported(name: &str, local: &str, text: &str, names: &[Rc<str>], import: Option<&str>) -> String {
     let base = format!("'{name}' is not exported by '{text}'");
     // `meen` for `mean`: the module's own names, which its worker sent (13.5).
     if let Some(near) = did_you_mean(name, names.iter().map(|n| &**n)) {
         return format!("{base} — did you mean '{near}'?");
     }
+    let Some(import) = import else { return base };
+    let in_block = import.starts_with('@'); // where only names are imported
     let package = text.strip_prefix("js.").or_else(|| text.strip_prefix("ts.")).map(|p| p.trim_matches('"'));
     let stem = |last: &str| [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"].iter().find_map(|e| last.strip_suffix(e)).unwrap_or(last).to_string();
     match package.and_then(|p| p.rsplit('/').next()).map(stem) {
-        Some(last) if last == name => format!("{base}; a module that is one function is imported with import {{ \"default\" as {name} }} from {text}"),
+        Some(last) if last == name || !import.contains('{') => {
+            if names.iter().any(|n| &**n == "default") {
+                format!("{base}; its default export is imported with {}import default as {local} from {text}", if in_block { "@" } else { "" })
+            } else if in_block {
+                format!("{base}; a module that is one function is imported with @import default as {local} from {text}")
+            } else {
+                format!("{base}; the module itself is imported with import {text} as {local}")
+            }
+        }
+        // `import math from py.math`.
+        None if text.rsplit('.').next() == Some(name) && !in_block => format!("{base}; the module itself is imported with import {text} as {local}"),
         _ => base,
     }
 }
@@ -418,15 +432,16 @@ struct Have {
 
 /// 13.3 step 6: `name` isn't among what the block exports, with the closest of those names.
 /// `listed`: `exported` is the blocks' `@export` lists as written, where the typo may be. `star`:
-/// the block's tag, when it has `@export { * }`, which leaves some names out (DOCS 6.1).
+/// the block's tag, when it has `@export *`, which leaves some names out (DOCS 6.1).
 fn not_exported_by_block<'a>(name: &str, text: &str, exported: impl IntoIterator<Item = &'a str>, listed: bool, star: Option<&str>) -> String {
+    let by_name = name_text(name);
     match (did_you_mean(name, exported), star) {
         (Some(near), _) if listed => format!("'{name}' is not exported by '{text}' — did you mean '{near}'? (or should its @export say '{name}'?)"),
         (Some(near), _) => format!("'{name}' is not exported by '{text}' — did you mean '{near}'?"),
-        (None, Some("py")) => format!("'{name}' is not exported by '{text}' (its @export {{ * }} exports only the functions and classes it defines, and no name that starts with _: list others by name, as in @export {{ {name} }})"),
-        (None, Some("js" | "ts")) => format!("'{name}' is not exported by '{text}' (its @export {{ * }} exports only functions, and no name that starts with _: list a const, let or class by name, as in @export {{ {name} }})"),
+        (None, Some("py")) => format!("'{name}' is not exported by '{text}' (its @export * takes only the functions and classes it defines, and no name that starts with _: name others, as in @export {by_name})"),
+        (None, Some("js" | "ts")) => format!("'{name}' is not exported by '{text}' (its @export * takes only functions, and no name that starts with _: name a const, let or class, as in @export {by_name})"),
         // A custom engine's adapter decides what `*` takes (17.5).
-        (None, Some(_)) => format!("'{name}' is not exported by '{text}' (its @export {{ * }} didn't take it: list it by name, as in @export {{ {name} }})"),
+        (None, Some(_)) => format!("'{name}' is not exported by '{text}' (its @export * didn't take it: name it, as in @export {by_name})"),
         (None, None) => format!("'{name}' is not exported by '{text}' (did the block @export it?)"),
     }
 }
@@ -482,7 +497,7 @@ fn value_of(after: &str) -> Top {
     }
 }
 
-/// The tag of a block with `@export { * }`.
+/// The tag of a block with `@export *`.
 fn star_tag(b: &EngineBlock) -> Option<&str> {
     b.directives.exports.as_ref().filter(|x| x.star.is_some()).map(|_| canonical_tag(&b.tag.text))
 }
@@ -612,7 +627,7 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
         let at = parts.iter().rposition(|c| c == "node_modules")?;
         let package = parts[at + 1..parts.len().saturating_sub(1)].join("/");
         return Some(format!(
-            "'{package}' can be loaded only with import(), which a @js block can do: async function load() {{ return await import(\"{package}\") }}, then @export {{ load }} and call load()"
+            "'{package}' can be loaded only with import(), which a @js block can do: async function load() {{ return await import(\"{package}\") }}, then @export load and call load()"
         ));
     }
     let quoted = |after: &str| message.split(after).nth(1).and_then(|r| r.split('\'').next()).map(str::to_string);
@@ -757,7 +772,7 @@ fn npm_hint(name: &str, dir: &Path, call: Option<&str>) -> String {
         Some(call) => format!("{call}(\"{path}\")"),
         None => format!("{}.\"{path}\"", file_lang(path)),
     };
-    let (loaded, statement) = if call.is_some() { ("loaded", "") } else { ("imported", "import { … } from ") };
+    let (loaded, statement) = if call.is_some() { ("loaded", "") } else { ("imported", "import NAME from ") };
     let unnamed = format!("{}, without ./, names an npm package", if call.is_some() { format!("\"{name}\"") } else { written(name) });
     // `js.helpers` for the script's own helpers.js, `lib/math` for lib/math.ts: a file is imported
     // by its path (its folders kept), and `npm install helpers` would fetch whatever package has
@@ -1167,9 +1182,9 @@ fn plain_json(text: &str) -> String {
     out
 }
 
-/// The imported names as an `@export { … }` list would write them.
-fn names_text(list: &[ImportItem]) -> String {
-    list.iter().map(|i| i.name.to_string()).collect::<Vec<_>>().join(", ")
+/// The imported names as an `@export` would write them.
+fn exported_text(list: &[ImportItem]) -> String {
+    names_text(&list.iter().map(|i| name_text(&i.name)).collect::<Vec<_>>())
 }
 
 fn named_items(items: &[ImportItem]) -> Vec<Item> {
@@ -1212,7 +1227,7 @@ impl Interp {
             bodies.iter().any(|b| b.directives.exports.is_none() && b.label.as_ref().is_some_and(|n| &n.text == *l) && same_engine(b))
         });
         if let Some(l) = action {
-            return format!("block '{l}' exports nothing: add @export {{ {} }} inside it", name.unwrap_or("…"));
+            return format!("block '{l}' exports nothing: add @export {} inside it", name.unwrap_or("NAME"));
         }
         let Some(l) = label else {
             // `@py`: no block of that engine has an @export.
@@ -1328,10 +1343,10 @@ impl Interp {
             let hint = if block {
                 // A block's code reaches V2's names only through `from v2` (13.7).
                 let name = first.as_deref().unwrap_or("name");
-                format!("{module}: a block gets its names through V2, as in let {name} = {a}.{name} at the file's top level, then @import {{ {name} }} from v2 in the block")
+                format!("{module}: a block gets its names through V2, as in let {name} = {a}.{name} at the file's top level, then @import {name} from v2 in the block")
             } else {
                 let what = first.map_or_else(|| a.to_string(), |n| format!("{a}.{n}"));
-                format!("{module}: use {what} directly; import {{ … }} from … brings in names from other languages' blocks and packages")
+                format!("{module}: use {what} directly; import NAME from … brings in names from other languages' blocks and packages")
             };
             let _ = e.hint.set(hint.into());
         }
@@ -1469,7 +1484,7 @@ impl Interp {
         })
     }
 
-    /// 15.2: no export named `name`, and a candidate is a loaded compiled block with `@export { * }`:
+    /// 15.2: no export named `name`, and a candidate is a loaded compiled block with `@export *`:
     /// the first such block says why `*` left it out, or that it has no such function.
     fn star_miss(&self, blocks: &[Rc<EngineBlock>], name: &str) -> Option<String> {
         let b = blocks.iter().find(|b| {
@@ -1477,7 +1492,7 @@ impl Interp {
         })?;
         let block = self.block_name(b);
         Some(match self.compiled.skipped.get(&b.unit_id).and_then(|s| s.iter().find(|(n, _)| n == name)) {
-            Some((_, why)) => format!("'{name}' was left out of @export {{ * }} in {block}: {why}"),
+            Some((_, why)) => format!("'{name}' was left out of @export * in {block}: {why}"),
             None => format!("{block} has no top-level function '{name}'"),
         })
     }
@@ -1598,7 +1613,7 @@ impl Interp {
                         for (name, alias, span) in named_items(list) {
                             match find(&exports, &name) {
                                 Some(e) if !missing.contains(&name) => bound.push((alias, e.value.clone())),
-                                _ => return Err(self.raise(self.not_exported_error(file, &name, &imp.selector, &have), span)),
+                                _ => return Err(self.raise(self.not_exported_error(file, &name, imp, &have), span)),
                             }
                         }
                     }
@@ -1607,7 +1622,7 @@ impl Interp {
             (sel, ImportItems::Names(list)) => {
                 // A name nothing can provide, or whose block can't have loaded by then, needs no
                 // language to find that out (13.3).
-                self.check_selector(file, sel, &names_text(list))?;
+                self.check_selector(file, sel, &exported_text(list))?;
                 for (name, _, span) in named_items(list) {
                     self.provider(file, sel, &name, seen).map_err(|f| self.raise(f, span))?;
                     if let Some(b) = self.certain_failure(file, sel, &name, seen) {
@@ -1769,14 +1784,20 @@ impl Interp {
 
     /// 13.5's not-exported error, with a hint: a file of the script's own has that name, the
     /// name is a TypeScript type, or the worker's (a dual package's), unless a name is near.
-    fn not_exported_error(&self, file: FileId, name: &str, sel: &Selector, have: &Have) -> Flow {
+    fn not_exported_error(&self, file: FileId, name: &str, imp: &EngineImport, have: &Have) -> Flow {
+        let sel = &imp.selector;
         let text = self.selector_text(sel);
         let dir = self.sm.folder(file);
         let Selector::Module { path, .. } = sel else { unreachable!("a module selector") };
         let module = path.iter().map(|n| &*n.text).collect::<Vec<_>>().join(".");
         let worker = || have.hint.as_ref().filter(|_| did_you_mean(name, have.names.iter().map(|n| &**n)).is_none()).map(|h| h.to_string());
         let hint = shadowed_hint(&text, &dir).or_else(|| ts_type_hint(name, &module, &dir)).or_else(worker);
-        import_error(not_exported(name, &text, &have.names)).hint(hint)
+        let local = match &imp.items {
+            ImportItems::Names(items) => items.iter().find(|i| &*i.name == name).and_then(|i| i.alias.as_ref()).map_or(name, |a| &a.text),
+            ImportItems::Module(_) => name,
+        };
+        let written = &self.sm.file(file).text[imp.span.lo as usize..imp.span.hi as usize];
+        import_error(not_exported(name, local, &text, &have.names, hint.is_none().then_some(written))).hint(hint)
     }
 
     /// The route for one item of an inner `@import`; a later load of the importer resets it (13.6).
@@ -1844,7 +1865,7 @@ impl Interp {
                     for (name, alias, span) in named_items(list) {
                         let found = find(&exports, &name).filter(|_| !missing.contains(&name));
                         let Some(e) = found else {
-                            return Err(self.raise(self.not_exported_error(file, &name, &imp.selector, &have), span));
+                            return Err(self.raise(self.not_exported_error(file, &name, imp, &have), span));
                         };
                         if !e.func {
                             // A package's object (zod's `z`): the block's language imports it itself.
@@ -1864,7 +1885,7 @@ impl Interp {
                 }
                 sel => {
                     let ImportItems::Names(list) = &imp.items else { unreachable!("a static error in blocks") };
-                    self.check_selector(file, sel, &names_text(list)).map_err(|f| self.alias_hint(imp, f, true))?;
+                    self.check_selector(file, sel, &exported_text(list)).map_err(|f| self.alias_hint(imp, f, true))?;
                     for (name, alias, span) in named_items(list) {
                         let hit = self.provider(file, sel, &name, None).map_err(|f| self.raise(f, span))?;
                         match self.units.get(&hit.unit_id) {
@@ -1938,7 +1959,7 @@ impl Interp {
             return match find(&exports, name) {
                 Some(e) if !missing.contains(name) && e.func => Ok(e.value.clone()),
                 Some(_) if !missing.contains(name) => Err(constant_error(name)),
-                _ => Err(self.not_exported_error(file, name, &imp.selector, &have)),
+                _ => Err(self.not_exported_error(file, name, imp, &have)),
             };
         }
         // What can only fail starts nothing (13.3).
@@ -2048,13 +2069,13 @@ mod tests {
         assert_eq!(hint("Cannot find module './nope.js'", &d), "a local file is found from the .v2 file's folder: check the path");
         // The script's own file, named like a package: never npm install it.
         std::fs::write(js.join("helpers.js"), "").unwrap();
-        let own = "your own helpers.js is imported by its path from the .v2 file's folder: import { … } from js.\"./helpers.js\" (js.helpers, without ./, names an npm package)";
+        let own = "your own helpers.js is imported by its path from the .v2 file's folder: import NAME from js.\"./helpers.js\" (js.helpers, without ./, names an npm package)";
         // Round 18: a .jsx or .tsx file of the script's own, named bare, is no npm package either.
         std::fs::write(d.join("comp.jsx"), "").unwrap();
         std::fs::write(d.join("view.tsx"), "").unwrap();
         assert_eq!(
             missing_package_hint("Cannot find module 'comp.jsx'", &site(&d), None).as_deref(),
-            Some("your own comp.jsx is imported by its path from the .v2 file's folder: import { … } from js.\"./comp.jsx\" (js.\"comp.jsx\", without ./, names an npm package)")
+            Some("your own comp.jsx is imported by its path from the .v2 file's folder: import NAME from js.\"./comp.jsx\" (js.\"comp.jsx\", without ./, names an npm package)")
         );
         assert!(missing_package_hint("Cannot find module 'view.tsx'", &site(&d), None).unwrap().contains("from ts.\"./view.tsx\""));
         assert_eq!(hint("Cannot find module 'helpers'", &js), own);
@@ -2080,7 +2101,7 @@ mod tests {
         let m = format!("No \"exports\" main defined in {}", d.join("node_modules").join("@scope").join("esm-only").join("package.json").display());
         assert_eq!(
             hint(&m, &d),
-            "'@scope/esm-only' can be loaded only with import(), which a @js block can do: async function load() { return await import(\"@scope/esm-only\") }, then @export { load } and call load()"
+            "'@scope/esm-only' can be loaded only with import(), which a @js block can do: async function load() { return await import(\"@scope/esm-only\") }, then @export load and call load()"
         );
     }
 
@@ -2505,8 +2526,8 @@ mod tests {
         std::fs::create_dir_all(d.join("lib")).unwrap();
         std::fs::write(d.join("lib").join("math.ts"), "").unwrap();
         let import = |spec: &str| missing_package_hint(&format!("Cannot find module '{spec}'"), &site(&d), None).unwrap();
-        assert_eq!(import("lib/math"), "your own lib/math.ts is imported by its path from the .v2 file's folder: import { … } from ts.\"./lib/math.ts\" (js.\"lib/math\", without ./, names an npm package)");
-        assert_eq!(import("lib/math.ts"), "your own lib/math.ts is imported by its path from the .v2 file's folder: import { … } from ts.\"./lib/math.ts\" (js.\"lib/math.ts\", without ./, names an npm package)");
+        assert_eq!(import("lib/math"), "your own lib/math.ts is imported by its path from the .v2 file's folder: import NAME from ts.\"./lib/math.ts\" (js.\"lib/math\", without ./, names an npm package)");
+        assert_eq!(import("lib/math.ts"), "your own lib/math.ts is imported by its path from the .v2 file's folder: import NAME from ts.\"./lib/math.ts\" (js.\"lib/math.ts\", without ./, names an npm package)");
         assert_eq!(import("lib/mathh"), "lib is a folder of your own, whose files are imported by their paths from the .v2 file's folder, as in js.\"./lib/mathh\" (js.\"lib/mathh\", without ./, names an npm package)");
         assert_eq!(import("lib"), "lib is a folder of your own, whose files are imported by their paths from the .v2 file's folder, as in js.\"./lib/…\" (js.lib, without ./, names an npm package)");
         assert_eq!(import("lib/x.js"), "a file of your own is imported by its path from the .v2 file's folder, as in js.\"./lib/x.js\": check its name (js.\"lib/x.js\", without ./, names an npm package)");

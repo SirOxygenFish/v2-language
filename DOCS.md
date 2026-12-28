@@ -1119,7 +1119,7 @@ What this means for you:
 - Found as `node`. Override with `[lang.js] program`.
 - Blocks run as scripts with `require` available; `import` *statements* are not allowed inside
   blocks — use `require(...)`, `await import(...)` in an exported async function, or
-  `@import { x } from js.package` ([chapter 7](#7-importing-foreign-packages)).
+  `@import x from js.package` ([chapter 7](#7-importing-foreign-packages)).
 - `require` finds packages the way Node does ([chapter 7](#7-importing-foreign-packages)).
 - If a function returns a Promise, V2 waits for it.
 - JavaScript has no keyword arguments: calling a JS function with named arguments is an
@@ -1277,35 +1277,35 @@ print(area(2), circ(2))
 Inside a block, on its own line:
 
 ```text
+@export name
 @export { name1, name2 }
-@export { * }
+@export *
 ```
 
-- The list may span several lines.
-- `@export { * }` exports every function (and, in Python, class) the block **defines**. In `py`,
-  `js`, `ts` and `lua` blocks it skips names starting with `_`; in Python it also leaves out names the
-  block imported. In `js` and `ts` blocks it exports the top-level `function` declarations and
+- One name needs no braces, several do. The list in braces may span several lines.
+- `@export *` (or `@export { * }`) exports every function (and, in Python, class) the block **defines**.
+  In `py`, `js`, `ts` and `lua` blocks it skips names starting with `_`; in Python it also leaves out
+  names the block imported. In `js` and `ts` blocks it exports the top-level `function` declarations and
   every top-level `var` holding a function, including one set from `require(...)` (names from the
   block's `@import` lines are not included); list `const`, `let` and `class` names explicitly. In
   `lua` blocks it exports the block's global functions, not its args or imported names; list a
   table (an object, a module) explicitly. In
   compiled blocks it exports every non-`static`, non-`inline` function except `main` whose
   signature V2 can convert; the others are left out, and an import of one says why.
-- In `py`, `js`, `ts` and `lua` blocks you may also export a constant, e.g. `@export { VERSION }`; V2
+- In `py`, `js`, `ts` and `lua` blocks you may also export a constant, e.g. `@export VERSION`; V2
   copies its value when the block loads (a Lua table holding functions, like `Point` in
   [Lua](#lua--lua), comes as a handle). Compiled blocks export functions only.
 - Exporting a class (Python) or constructor (JS) gives you a function that returns handles, and its
   own members work too, from a block or a package: `Temp.unit`, `Temp.parse("3")`, `Temp.unit = "F"`,
-  `Path.cwd()` after `import { Path } from py.pathlib`. So do a function's own properties
-  (`dayjs.extend` after `import { "default" as dayjs } from js.dayjs`). They belong to the object
+  `Path.cwd()` after `import Path from py.pathlib`. So do a function's own properties
+  (`dayjs.extend` after `import default as dayjs from js.dayjs`). They belong to the object
   the name had when its first member was used: a block that binds the name to something else later
   changes what a call reaches, not what its members are.
 - A listed name that isn't a variable of the block is taken from the table a `lua` block returns
   (`return M`, as a module's file ends), or from `module.exports` in a `js` or `ts` block.
 - Every exported name is checked when the block loads; a missing name is an `ImportError`.
-- A name that isn't a valid V2 name (JavaScript's `$x`) can be written in quotes: `@export { "$x" }`,
-  and V2 code imports it in quotes too, with a V2 name after `as`: `import { "$x" as dx } from …`.
-  Compiled blocks export functions by plain name; a quoted item there is a `SyntaxError`.
+- A name that isn't a valid V2 name (JavaScript's `$x`) goes in quotes: `@export "$x"`. Compiled
+  blocks export functions by plain name; a quoted name there is a `SyntaxError`.
 - If your foreign code has a line that really starts with `@export` or `@import` (a CSS `@import` line
   in a template literal, say), write `@@export` / `@@import` and V2 passes it through with a single
   `@`.
@@ -1313,13 +1313,19 @@ Inside a block, on its own line:
 ### 6.2 `import`
 
 ```text
-import { name [as alias], ... } from SELECTOR       // V2 code
-import MODULE_SELECTOR as alias                     // V2 code
-@import { name [as alias], ... } from SELECTOR      // inside a block, on its own line
+import name [as alias] from SELECTOR                // V2 code
+import { name [as alias], ... } from SELECTOR       // V2 code, several names
+import MODULE_SELECTOR as alias                     // V2 code, a whole module
+@import name [as alias] from SELECTOR               // inside a block, on its own line
+@import { name [as alias], ... } from SELECTOR      // the same, several names
 ```
 
-V2 code has one `import`: with a path it loads another V2 file ([3.10](#310-modules)), with a
-list or a package selector it imports from blocks and packages. `@import` is only for blocks.
+V2 code has one `import`: with a path it loads another V2 file ([3.10](#310-modules)), with
+names or a package selector it imports from blocks and packages. `@import` is only for blocks.
+
+Names are written as they are. Only one that V2 can't write (JavaScript's `$x`) goes in quotes. In V2
+code that one needs a V2 name after `as`, and so does a V2 keyword:
+`import { "$x" as dx, from as rx_from } from js.pkg`.
 
 The **selector** says where to look:
 
@@ -1360,9 +1366,9 @@ ImportError: Import of 'mean' from '@py' is ambiguous (exported by blocks 'stats
 ```
 
 - It doesn't matter which blocks have run: a block counts as soon as its `@export` list names the
-  name, and a block with `@export { * }` counts once it has run.
+  name, and a block with `@export *` counts once it has run.
 - Naming a specific block (`stats` or `@py.stats`) always resolves the ambiguity.
-- A block exported with `@export { * }` can still be imported selectively.
+- A block exported with `@export *` can still be imported selectively.
 
 ### Errors
 
@@ -1370,9 +1376,9 @@ ImportError: Import of 'mean' from '@py' is ambiguous (exported by blocks 'stats
 | -------------------------------------- | ----------------------------------------------------------- |
 | name not exported                      | `'sprad' is not exported by 'stats' — did you mean 'spread'? (or should its @export say 'sprad'?)` |
 | no block has that label                | `no block in this file is labeled 'stat' — did you mean 'stats'?` |
-| the selector starts with a V2 module's name (`import "./lib.v2" as lib`) | the hint says to use `lib.total` directly, or in a block, to give it a name first (`let total = lib.total`) and `@import { total } from v2` |
-| the block has no `@export`             | `block 'stats' exports nothing: add @export { mean } inside it` |
-| the same, and it is a `@c`, `@cpp`, `@zig` or `@go` block | at the block, which would be a program: `block 'stats' defines functions but no main: add @export { mean } to call them from V2, or write main to run the block as a program` |
+| the selector starts with a V2 module's name (`import "./lib.v2" as lib`) | the hint says to use `lib.total` directly, or in a block, to give it a name first (`let total = lib.total`) and `@import total from v2` |
+| the block has no `@export`             | `block 'stats' exports nothing: add @export mean inside it` |
+| the same, and it is a `@c`, `@cpp`, `@zig` or `@go` block | at the block, which would be a program: `block 'stats' defines functions but no main: add @export mean to call them from V2, or write main to run the block as a program` |
 | block not loaded yet (V2 code)         | `block 'stats' has not run yet — move this import below it` |
 | block not loaded yet when a block calls `x` | `block 'stats' has not run yet — 'x' can't be called before it loads` |
 | block failed to load                   | `block 'stats' failed to load: <the original error>`        |
@@ -1399,8 +1405,8 @@ print(chunk([1, 2, 3, 4, 5], 2))    // [[1, 2], [3, 4], [5]]
   beautifulsoup4 `py.bs4`, Pillow `py.PIL`.
 - `js.name` imports an npm package, or a Node built-in (`js.fs`, `js.path`). Names with other
   characters are quoted: `import { format } from js."date-fns"`, `import { z } from js."@scope/pkg"`.
-- A default export is imported by name: `import { "default" as dayjs } from js.dayjs`. So are names that
-  are V2 keywords: `import { "from" as rx_from } from js.rxjs`.
+- A JavaScript default export has the name `default`: `import default as dayjs from js.dayjs`. (Without
+  `default as`, V2 looks for an export named `dayjs`.)
 - `lua.name` is Lua's `require("name")`, dots included (`lua.socket.http`).
 - **Whole module as a handle:** `import py.numpy as np` (or `lua.string as s`) gives you the module
   itself. If a JavaScript package *is* a function (`module.exports = function …`), the handle can be
@@ -2989,10 +2995,12 @@ return      = "return" [ expr ]
 throw       = "throw" expr
 try         = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]
               (with a catch, a finally or both; the NAME isn't a built-in error type, 3.9)
-import      = "import" ( STRING "as" NAME | "{" items "}" "from" selector | package "as" NAME )
-              (inside a block, its own line "@import" "{" items "}" "from" selector imports;
+import      = "import" ( STRING "as" NAME | names "from" selector | package "as" NAME )
+              (inside a block, its own line "@import" names "from" selector imports;
               "@import" in V2 code is a SyntaxError)
-items       = item { "," item } [ "," ]           item = ( NAME | STRING ) [ "as" NAME ]
+names       = item | "{" item { "," item } [ "," ] "}"
+item        = ( NAME | KEYWORD | STRING ) [ "as" NAME ]     (a KEYWORD, and a STRING that is no
+              NAME, need the "as" in V2 code, 6.2)
 selector    = "@" TAG [ "." NAME ] | NAME | package | "v2"
 package     = LANG "." segment { "." segment }     segment = NAME | STRING
 extern      = "extern" STRING [ "as" NAME ] "{" C-declarations "}"
@@ -3017,7 +3025,7 @@ lambda      = ( NAME | "(" params ")" ) "=>" ( body | expr )
 `let` `const` `func` `return` `if` `elif` `else` `while` `for` `in` `not` `break`
 `continue` `try` `catch` `finally` `throw` `import` `as` `from` `extern` `true` `false` `null`
 
-Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in import lists.
+Keywords may still be used after a `.` (`h.from`, `result.in`) and as names to import ([6.2](#62-import)).
 `lang` is no keyword: it starts a statement only as `lang NAME {` (13.3), and is a name anywhere
 else.
 
@@ -3111,7 +3119,7 @@ V2 found, and where.
 
 **`NameError: name 'x' is not defined` from a block** (Python), or `x is not defined`
 (JavaScript). Blocks don't see V2's variables, or each other's: pass `x` in, `@py(x) { ... }`, or
-bring a function in from the block that has it, `@import { x } from label` ([6.2](#62-import)).
+bring a function in from the block that has it, `@import x from label` ([6.2](#62-import)).
 
 **`SyntaxError: file is not valid UTF-8`.** Save the file as UTF-8 (an editor's "save with
 encoding", or `iconv -f latin1 -t utf-8 old.v2 > new.v2`).

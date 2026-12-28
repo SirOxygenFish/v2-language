@@ -125,11 +125,7 @@ pub fn quote_import_hint(rest: &str, after_as: bool, v2: bool) -> String {
     let after = rest[name.len()..].trim_start_matches([' ', '\t']);
     let written = after.strip_prefix("as").filter(|r| r.starts_with([' ', '\t'])).map(|r| word(r.trim_start_matches([' ', '\t'])));
     let alias = written.filter(|a| is_plain_name(a)).or(bare).unwrap_or_else(|| "other".into());
-    if v2 {
-        format!("write a name that isn't a V2 name in quotes, with a V2 name after as: import {{ {name:?} as {alias} }} from …")
-    } else {
-        format!("write a name that isn't a V2 name in quotes, with a plain name after as: @import {{ {name:?} as {alias} }} from …")
-    }
+    format!("write a name that isn't a V2 name in quotes, with a {} name after as: {name:?} as {alias}", if v2 { "V2" } else { "plain" })
 }
 
 /// Past this many nested `${…}`, lexing stops with `nested too deeply` (4.1).
@@ -376,6 +372,23 @@ fn folded(text: &str) -> Option<String> {
 pub fn is_plain_name(s: &str) -> bool {
     let mut cs = s.chars();
     cs.next().is_some_and(is_ident_start) && cs.all(is_ident_continue) && Kw::from_text(s).is_none()
+}
+
+/// `name` as an import or an `@export` writes it: in quotes only where V2 has no such word (`"$x"`).
+pub(crate) fn name_text(name: &str) -> String {
+    if is_plain_name(name) || Kw::from_text(name).is_some() {
+        name.to_string()
+    } else {
+        format!("{name:?}")
+    }
+}
+
+/// What an import or an `@export` has for `names`: one stands alone, several go in braces.
+pub(crate) fn names_text(names: &[String]) -> String {
+    match names {
+        [one] => one.clone(),
+        _ => format!("{{ {} }}", names.join(", ")),
+    }
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -858,11 +871,15 @@ impl<'a> Lexer<'a> {
         line.split_once('|').is_some_and(|(params, body)| names(params) && body.trim_start().starts_with(|c| is_ident_continue(c) || "\"'([{!".contains(c)))
     }
 
-    /// Inside the `{ }` of a V2-level `import { … }` (or `@import { … }`, refused by the parser).
+    /// Right after a V2-level `import`, or inside the `{ }` of `import { … }` (or of an `@import`, refused by the parser).
     fn in_import_list(&self) -> bool {
+        let import = |i: Option<usize>| i.is_some_and(|i| matches!(self.toks[i].tok, Tok::Kw(Kw::Import) | Tok::DirImport));
+        if import(self.toks.len().checked_sub(1)) {
+            return true;
+        }
         let Some(&(Open::Dict, open)) = self.stack.last() else { return false };
         let brace = self.toks.iter().rposition(|t| t.span.lo == open.lo && matches!(t.tok, Tok::LBrace(_)));
-        brace.and_then(|j| j.checked_sub(1)).is_some_and(|j| matches!(self.toks[j].tok, Tok::Kw(Kw::Import) | Tok::DirImport))
+        import(brace.and_then(|j| j.checked_sub(1)))
     }
 
     // -- words: identifiers, keywords, string prefixes ----------------------------------------
@@ -2786,11 +2803,12 @@ let n = names
         for src in ["let n = |x|", "if |x| > 1 {\n}", "f(| 1)"] {
             assert_eq!(diag(src).hint, None, "{src}");
         }
-        let quote = "write a name that isn't a V2 name in quotes, with a V2 name after as: import";
+        let quote = "write a name that isn't a V2 name in quotes, with a V2 name after as:";
         for (src, hint) in [
-            ("import { $x as dx } from d", format!("{quote} {{ \"$x\" as dx }} from …")),
-            ("import { $x } from d", format!("{quote} {{ \"$x\" as x }} from …")),
-            ("import { a,\n    $ } from d", format!("{quote} {{ \"$\" as other }} from …")),
+            ("import { $x as dx } from d", format!("{quote} \"$x\" as dx")),
+            ("import $x as dx from d", format!("{quote} \"$x\" as dx")),
+            ("import { $x } from d", format!("{quote} \"$x\" as x")),
+            ("import { a,\n    $ } from d", format!("{quote} \"$\" as other")),
             ("import { show as $s } from d", "after as goes a plain name, without $: as s".to_string()),
         ] {
             let d = diag(src);

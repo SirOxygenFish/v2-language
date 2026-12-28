@@ -11,7 +11,7 @@ ConvertError: argument 1 ('xs', &Vec<String>) of 'letters': expected a list, got
 ConvertError: argument 1 ('xs', &Vec<String>) of 'letters': expected a list, got str
 ConvertError: argument 1 ('xs', &[String]) of 'join': item 1: expected a str, got bytes
 ConvertError: argument 1 ('xs', &[String]) of 'join': item 0: expected a str, got list
-ImportError: 'sort' was left out of @export { * } in block 'no': parameter 1 has unsupported type &mut [String]
-ImportError: 'keep' was left out of @export { * } in block 'no': parameter 1 has type &[&'static str], but V2's list lives only during the call: take &[&str]
-ImportError: 'each' was left out of @export { * } in block 'no': parameter 1: a callback's parameter type &str isn't a number, bool or #[repr(C)] struct
+ImportError: 'sort' was left out of @export * in block 'no': parameter 1 has unsupported type &mut [String]
+ImportError: 'keep' was left out of @export * in block 'no': parameter 1 has type &[&'static str], but V2's list lives only during the call: take &[&str]
+ImportError: 'each' was left out of @export * in block 'no': parameter 1: a callback's parameter type &str isn't a number, bool or #[repr(C)] struct
 0

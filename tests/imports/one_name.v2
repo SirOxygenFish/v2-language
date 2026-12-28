@@ -1,0 +1,91 @@
+// requires: py js ts lua c cpp rust zig go
+// timeout: 120
+// One name needs no braces (DOCS 6.1, 6.2), in V2 code and in a block of any language; several do.
+func shout(s) { return s.upper() + "!" }
+
+@py sums {
+    @import shout from v2
+    def double(n):
+        return n * 2
+    def loud(s):
+        return shout(s)
+    @export double
+    @export loud
+}
+@js words {
+    const from = (s) => "from " + s;
+    const $mark = "$";
+    function first(s) { return s[0]; }
+    @export from        // a V2 keyword
+    @export "$mark"     # no V2 name
+    @export *
+}
+@ts typed {
+    @import double as twice from sums
+    function quad(n: number): number { return twice(twice(n)); }
+    @export quad
+}
+@lua turned {
+    @import from as start from words
+    function back(s) return start(s):reverse() end
+    @export back
+}
+@c in_c {
+    #include <stdlib.h>
+    #include <stdio.h>
+    @import double as py_double from sums
+    int c_six(int n) {
+        char args[32];
+        snprintf(args, sizeof args, "[%d]", n);
+        const char *reply = py_double(args);
+        return (reply ? atoi(reply) : 0) + n;
+    }
+    @export c_six
+}
+@cpp {
+    int cpp_sq(int n) { return n * n; }
+    @export cpp_sq
+}
+@rust {
+    fn rust_inc(n: i64) -> i64 { n + 1 }
+    @export *
+}
+@zig in_zig {
+    const std = @import("std");
+    pub fn zig_max(a: i64, b: i64) i64 { return @max(a, b); }
+    @export zig_max
+}
+@go {
+    func goDec(n int) int { return n - 1 }
+    @export goDec
+}
+
+import double from sums
+import loud as louder from @py.sums
+import from as start from words
+import "$mark" as mark from words
+import { first, from as begin } from @js
+import quad from @ts
+import back from turned
+import c_six from in_c
+import cpp_sq from @cpp
+import rust_inc from @rust
+import zig_max from in_zig
+import goDec as dec from @go
+import mean from py.statistics
+import default as path from js.path
+import upper from lua.string; print(upper("one line"))
+
+print(double(21), louder("hi"), start("here"), mark, first("abc"), begin("b"))
+print(quad(3), back("x"))
+print(c_six(4), cpp_sq(5), rust_inc(6), zig_max(7, 8), dec(9))
+print(mean([1, 2, 6]), path.basename("a/b.txt"))
+
+// In a list no line break ends the statement; the body's } does.
+let loads = [
+    () => { import median from py.statistics
+        return median([3, 1, 2]) },
+    () => { import "./fixtures/one_name_lib.v2" as lib
+        return lib.half(9) },
+]
+for load in loads { print(load()) }

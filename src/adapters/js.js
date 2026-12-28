@@ -1284,7 +1284,7 @@ function checkName(k, what = 'block arg', lang = 'js') {
   if (IDENT.test(k) && !RESERVED.has(k) && !PROVIDED.has(k)) return k;
   const other = (name) => (what === 'block arg'
     ? `pass it under another name, as in @${lang}(${name}: …)`
-    : `import it under another name, as in @import { … as ${name} } from …`);
+    : `import it under another name, as in @import … as ${name} from …`);
   if (PROVIDED.has(k) || STRICT.has(k)) throw new Fail('ValueError', `${what} '${k}' is reserved in @${lang} blocks: ${other(k.replace(/^_+|_+$/g, '') + '_')}`);
   throw new Fail('ValueError', `${what} '${k}' is not a valid JavaScript name: ${other(IDENT.test(k) ? k + '_' : 'name')}`);
 }
@@ -1350,8 +1350,8 @@ function blockRequire(file) {
 
 const NO_RETURN = (m) => 'return works only inside a function' + (m.kind === 'action' ? " — a block's value is its last expression: write it on the last line, without return" : '');
 const EXPLAIN = [
-  ['Cannot use import statement outside a module', ({ lang }) => `import statements are not allowed in @${lang} blocks — use require(...), await import(...) inside an async function, or @import { x } from js.<package>`],
-  ["Unexpected token 'export'", ({ lang }) => `export statements are not allowed in @${lang} blocks — use @export { name }`],
+  ['Cannot use import statement outside a module', ({ lang }) => `import statements are not allowed in @${lang} blocks — use require(...), await import(...) inside an async function, or @import x from js.<package>`],
+  ["Unexpected token 'export'", ({ lang }) => `export statements are not allowed in @${lang} blocks — use @export name`],
   ['await is only valid in async functions', ({ lang }) => `top-level await is not allowed in @${lang} blocks — end the block with a Promise (it is awaited) or export an async function`],
   ['Illegal return statement', NO_RETURN],
   ['Return statement is not allowed here', NO_RETURN], // TypeScript's stripper
@@ -1484,7 +1484,7 @@ const MODULE_FORMS = {
   cjs: ['const x = require("…")', 'module.exports = x'],
   esm: ['import x from "…"', 'export default x'],
   ts: ['const x = require("…") in CommonJS, or import x from "…" in an ES module', 'module.exports = x in CommonJS, or export default x in an ES module'],
-  block: ['const x = require("…")', '@export { x }'],
+  block: ['const x = require("…")', '@export x'],
 };
 const STRIP_HINTS = [
   [/\benum\b/, () => STRIPPED + 'an enum is code: use a const object, as in const Color = { Red: 0, Green: 1 } as const'],
@@ -1867,7 +1867,7 @@ function moduleReply(unit, names) {
     esm = importBuild(unit.spec, unit.file);
   } catch {} // a package.json that can't be read gives no hint
   if (esm) {
-    reply.hint = wellFormed(`V2 loaded ${unit.file}, the package's "require" build, as require() does; its "import" build, ${esm}, is loaded with import(), which a @js block can do: async function load() { return await import(${JSON.stringify(unit.spec)}) }, then @export { load } and call load()`);
+    reply.hint = wellFormed(`V2 loaded ${unit.file}, the package's "require" build, as require() does; its "import" build, ${esm}, is loaded with import(), which a @js block can do: async function load() { return await import(${JSON.stringify(unit.spec)}) }, then @export load and call load()`);
   }
   return reply;
 }
@@ -2023,7 +2023,7 @@ function builtinMember(name) {
   if (v === undefined) return new Fail('ImportError', `'${head}' is Node's built-in module, and has no '${last}'`);
   const fail = new Fail('ImportError', `'${name}' is ${typeof v === 'function' ? 'a function' : 'a value'} in Node's module ${head}, not a module`);
   const ident = /^[A-Za-z_]\w*$/;
-  if (ident.test(last)) errorHints.set(fail, `import { ${last} } from js.${ident.test(head) ? head : JSON.stringify(head)}`);
+  if (ident.test(last)) errorHints.set(fail, `import ${last} from js.${ident.test(head) ? head : JSON.stringify(head)}`);
   return fail;
 }
 
@@ -2116,10 +2116,10 @@ const isNamespace = (o) => o !== null && typeof o === 'object' && Object.prototy
 function notAFunction(obj, name) {
   const d = isNamespace(obj) ? obj.default : undefined;
   if (name === undefined && typeof d === 'function') {
-    return new TypeError("the module is not a function, but its default export is: call it through .default, as in m.default(…), or import it with import { \"default\" as f }");
+    return new TypeError("the module is not a function, but its default export is: call it through .default, as in m.default(…), or import it with import default as f");
   }
   if (name !== undefined && d !== null && (typeof d === 'object' || typeof d === 'function') && typeof d[name] === 'function') {
-    return new TypeError(`${name} is not a function of the module itself, but of its default export: write m.default.${name}(…), or import the default export with import { "default" as m }`);
+    return new TypeError(`${name} is not a function of the module itself, but of its default export: write m.default.${name}(…), or import the default export with import default as m`);
   }
   return new TypeError(`${name === undefined ? typeName(obj) : name} is not a function`);
 }

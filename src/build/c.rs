@@ -233,7 +233,7 @@ pub fn lower(mut sig: Sig, rich: bool) -> Result<Sig, String> {
     Ok(sig)
 }
 
-/// Why `@export { * }` leaves a function out, or `None` when it exports it (15.2).
+/// Why `@export *` leaves a function out, or `None` when it exports it (15.2).
 pub fn star_skip(defs: &[&Def]) -> Option<String> {
     let first = defs[0];
     if first.name == "main" {

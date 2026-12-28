@@ -17,14 +17,14 @@ ConvertError: the result of 'odd': item 0: the text
 ConvertError: the result of 'large': item 1: 18446744073709551615 does not fit in a V2 int
 ForeignError: no list
 3
-ImportError: 'f1' was left out of @export { * } in block 'no': V2's texts can't change: take it as const, and return the new one
-ImportError: 'f2' was left out of @export { * } in block 'no': std::vector<std::vector<int>> is not supported: only one of numbers, bool, pointers, std::string and structs that V2 can read
-ImportError: 'f3' was left out of @export { * } in block 'no': type 'std::map' is not supported
-ImportError: 'f4' was left out of @export { * } in block 'no': the result: its text may be gone by then: return a std::string
-ImportError: 'f5' was left out of @export { * } in block 'no': V2 can't see which type auto is: write it out
-ImportError: 'f6' was left out of @export { * } in block 'no': P is refused: it has private fields: pass a pointer to it
-ImportError: 'f7' was left out of @export { * } in block 'no': V is refused: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
-ImportError: 'f8' was left out of @export { * } in block 'no': a callback can't take a const std::string&: give it a const char*
-ImportError: 'f9' was left out of @export { * } in block 'no': cannot read this declaration
-ImportError: 'f10' was left out of @export { * } in block 'no': take the std::function as const
-ImportError: 'f11' was left out of @export { * } in block 'no': it has several definitions
+ImportError: 'f1' was left out of @export * in block 'no': V2's texts can't change: take it as const, and return the new one
+ImportError: 'f2' was left out of @export * in block 'no': std::vector<std::vector<int>> is not supported: only one of numbers, bool, pointers, std::string and structs that V2 can read
+ImportError: 'f3' was left out of @export * in block 'no': type 'std::map' is not supported
+ImportError: 'f4' was left out of @export * in block 'no': the result: its text may be gone by then: return a std::string
+ImportError: 'f5' was left out of @export * in block 'no': V2 can't see which type auto is: write it out
+ImportError: 'f6' was left out of @export * in block 'no': P is refused: it has private fields: pass a pointer to it
+ImportError: 'f7' was left out of @export * in block 'no': V is refused: for the compiler it is another type than V2 reads here (a macro, an #if or a header changes it)
+ImportError: 'f8' was left out of @export * in block 'no': a callback can't take a const std::string&: give it a const char*
+ImportError: 'f9' was left out of @export * in block 'no': cannot read this declaration
+ImportError: 'f10' was left out of @export * in block 'no': take the std::function as const
+ImportError: 'f11' was left out of @export * in block 'no': it has several definitions

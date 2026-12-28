@@ -6,5 +6,5 @@ try {
 } catch e {
     print(e.message)
 }
-import { "default" as cjs_fn } from js."./fixtures/cjs_fn.js"
+import default as cjs_fn from js."./fixtures/cjs_fn.js"
 print(cjs_fn([1]))

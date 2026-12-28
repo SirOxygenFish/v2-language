@@ -1,9 +1,9 @@
 2
-'adds_one' was left out of @export { * } in block 'a': in its generated
-'home' was left out of @export { * } in block 'a': in its generated
+'adds_one' was left out of @export * in block 'a': in its generated
+'home' was left out of @export * in block 'a': in its generated
 4 6
-'one' was left out of @export { * } in block 'b': in its generated
-'one' was left out of @export { * } in block 'c': in its generated
+'one' was left out of @export * in block 'b': in its generated
+'one' was left out of @export * in block 'c': in its generated
 null null 3 ["w", "w"]
 4
-'old' was left out of @export { * } in block 'strict': in its generated
+'old' was left out of @export * in block 'strict': in its generated

@@ -1,0 +1,5 @@
+@js {
+    const half = (n) => n / 2;
+    @export half
+}
+import half from @js

@@ -107,10 +107,10 @@ fails(() => {
     module.exports = { escape: () => "not this one", unescape: () => "not this one" };
     @export { escape, unescape, parseInt }
 }
-import { "print" as show, "error" as raise, f, swap } from words
+import { print as show, error as raise, f, swap } from words
 import { use } from words2
 import { bump, escape, toString, fetch } from html
-import { "escape" as escape2, unescape, parseInt } from names
+import { escape as escape2, unescape, parseInt } from names
 show("a")
 try { raise("mine") } catch e { print(e.message) }
 swap()

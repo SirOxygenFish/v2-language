@@ -1,9 +1,9 @@
 {"level": 3} 5 false ["one", "two"] [1, 0] 3
 [{"id": 1, "v": 11}, {"id": 2, "v": 21}]
-'given' was left out of @export { * } in block 'a': in its generated
-'call' was left out of @export { * } in block 'a': in its generated
-'all' was left out of @export { * } in block 'a': in its generated
-'adder' was left out of @export { * } in block 'a': the result: a std::function is not supported
+'given' was left out of @export * in block 'a': in its generated
+'call' was left out of @export * in block 'a': in its generated
+'all' was left out of @export * in block 'a': in its generated
+'adder' was left out of @export * in block 'a': the result: a std::function is not supported
 true
 3
 ConvertError argument 1 ('v', const std::vector<std::string>&) of 'letters': item 1: expected a str, got null

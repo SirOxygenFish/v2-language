@@ -808,7 +808,7 @@ fn cross_language_mistakes_say_what_to_do() {
         // A block in a closure, its outer scope over: the closure keeps the names in reach (5.6).
         ("closure.v2", "func make() {\n    let n = 5\n    return () => {\n        @py { print(n) }\n    }\n}\nmake()()\n", "  hint: 'n' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(n) { ... }\n"),
         // Round 16: a V2 func, and a name the file imported, each get the way in that fits.
-        ("func.v2", "func helper() {\n    return 1\n}\nprint(@py { helper() })\n", "  hint: 'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import { helper } from v2, or pass it in, @py(helper) { ... }\n"),
+        ("func.v2", "func helper() {\n    return 1\n}\nprint(@py { helper() })\n", "  hint: 'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import helper from v2, or pass it in, @py(helper) { ... }\n"),
         ("imported.v2", "import { mean } from py.statistics\nprint(@js { mean([1, 2]) })\n", "  hint: 'mean' is a name V2 imported, and blocks don't see V2's names: import it in the block, as its language does, or pass it in, @js(mean) { ... }\n"),
         (
             "nomod.v2",
@@ -816,7 +816,7 @@ fn cross_language_mistakes_say_what_to_do() {
             "  hint: if 'no_such_module_xyz' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is your own, put no_such_module_xyz.py (or the folder no_such_module_xyz) next to nomod.v2\n",
         ),
         ("nonpm.v2", "import { chunk } from js.no_such_package_xyz\nprint(chunk([1], 1))\n", "  hint: if 'no_such_package_xyz' isn't misspelled, install it with npm install no_such_package_xyz in "),
-        ("noexport.v2", "@py tools {\n    def a():\n        return 1\n}\nimport { a } from tools\nprint(a())\n", "ImportError: block 'tools' exports nothing: add @export { a } inside it\n"),
+        ("noexport.v2", "@py tools {\n    def a():\n        return 1\n}\nimport { a } from tools\nprint(a())\n", "ImportError: block 'tools' exports nothing: add @export a inside it\n"),
         ("big.v2", "let b = @py { 2 ** 100 }\nprint(b + 1)\n", "this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block\n"),
         // V2's builtin in a block gets the block's language's way; a name the script declared
         // over a builtin (`env`, 11.4) is the script's variable.
@@ -3790,7 +3790,7 @@ let later_name = 5
         "main.v2:15:11: NameError: 'True' is not declared — V2 writes true",
         "main.v2:19:11: NameError: 'summe' is not declared here: its let on line 17 is inside the for loop, so it exists only there — declare it with let before the for loop, and change it inside with summe = …",
         "main.v2:20:5: NameError: 'totl' is not declared — did you mean 'total'? (or declare it with let)",
-        "main.v2:21:11: NameError: 'first' is not declared — block 'tools' exports it: add import { first } from tools",
+        "main.v2:21:11: NameError: 'first' is not declared — block 'tools' exports it: add import first from tools",
         // At the top level, a name declared after the use is further on.
         "main.v2:22:11: NameError: 'later_nam' is not declared — did you mean 'later_name'? (its let is on line 25, further on)",
     ];
@@ -5110,7 +5110,7 @@ fn an_error_report_escapes_the_terminals_control_characters() {
     for (args, want) in [
         (&["key.v2"][..], "key.v2:1:10: SyntaxError: unknown key 'a\\u{1b}[31mb' in lang r\n"),
         (&["check", "key.v2"], "key.v2:1:10: SyntaxError: unknown key 'a\\u{1b}[31mb' in lang r\n"),
-        (&["from.v2"], "\n  hint: V2 imports a JavaScript default export with import { \"default\" as x } from js.\"a\\u{1b}[31mb\"\n"),
+        (&["from.v2"], "\n  hint: V2 imports a JavaScript default export with import default as x from js.\"a\\u{1b}[31mb\"\n"),
     ] {
         let (_, _, err) = run_in_home(&home.0, args, &[]);
         assert!(err.contains(want) && !err.contains('\u{1b}'), "{err:?}");
@@ -5858,7 +5858,7 @@ fn a_member_of_a_deprecated_builtin_named_as_a_module_prints_no_warning() {
     needs!("js");
     let src = "try {\n    import { x } from js.punycode.encode\n} catch e {\n    print(e.message, \"|\", e.hint)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("p.v2", src)], &["p.v2"]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "'punycode.encode' is a function in Node's module punycode, not a module | import { encode } from js.punycode\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (Some(0), "'punycode.encode' is a function in Node's module punycode, not a module | import encode from js.punycode\n"), "{stderr}");
     assert!(!stderr.contains("Warning"), "{stderr}");
 }
 

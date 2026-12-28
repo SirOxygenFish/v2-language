@@ -26,7 +26,7 @@ cannot find module 'lib.js' (looked for lib.js) | no hint
 cannot find module 'py.v2' (looked for py.v2) | no hint
 cannot find module 'js.d/util.v2' (looked for js.d/util.v2) | no hint
 cannot find module 'py.' (looked for py.) | no hint
-no block in this file is labeled 'basics' | basics.v2 is a V2 file (write import "./basics.v2" as basics): use basics.f directly; import { … } from … brings in names from other languages' blocks and packages
-no block in this file is labeled 'basics' | basics.v2 is a V2 file (write import "./basics.v2" as basics): use basics.f directly; import { … } from … brings in names from other languages' blocks and packages
+no block in this file is labeled 'basics' | basics.v2 is a V2 file (write import "./basics.v2" as basics): use basics.f directly; import NAME from … brings in names from other languages' blocks and packages
+no block in this file is labeled 'basics' | basics.v2 is a V2 file (write import "./basics.v2" as basics): use basics.f directly; import NAME from … brings in names from other languages' blocks and packages
 no block in this file is labeled 'no_file': a Python module is imported with py.no_file, an npm package with js.no_file | no hint
 no block in this file is labeled 'errors': a Python module is imported with py.errors, an npm package with js.errors | no hint

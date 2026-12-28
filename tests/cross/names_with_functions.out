@@ -1,5 +1,5 @@
 name 'total' is not defined | block 'stats' exports it: import it in V2 and pass it in, @py user(total) { ... }
 name 'title' is not defined | block 'stats' exports it: import it in V2 and pass it in, @py user(title) { ... }
-name 'twice' is not defined | block 'stats' exports it: add @import { twice } from stats in this block
+name 'twice' is not defined | block 'stats' exports it: add @import twice from stats in this block
 name 'Box' is not defined | null
-name 'Ring' is not defined | block 'shapes' exports it: add @import { Ring } from shapes in this block
+name 'Ring' is not defined | block 'shapes' exports it: add @import Ring from shapes in this block

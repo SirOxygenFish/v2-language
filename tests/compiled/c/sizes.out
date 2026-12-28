@@ -2,4 +2,4 @@
 21
 yes no n = 1 n = 22 null
 heap 999
-'square' was left out of @export { * } in block 'm': an array's size must be a number
+'square' was left out of @export * in block 'm': an array's size must be a number

@@ -1,0 +1,42 @@
+// requires: py js lua
+// A module's own name is no name in it (DOCS 7): the error says how the module itself is imported.
+func tries(f) { try { print(f()) } catch e { print(e.type + ": " + e.message) } }
+
+tries(() => {
+    import math from py.math
+    return math
+})
+tries(() => {
+    import path from py.os.path
+    return path
+})
+tries(() => {
+    import path from js.path
+    return path
+})
+tries(() => {
+    import string from lua.string
+    return string
+})
+// In a block, which imports names only.
+@py own {
+    @import path from js.path
+    def f(): return path("a")
+    @export f
+}
+@js {
+    @import math from py.math
+    function g() { return math(9); }
+    @export g
+}
+import f from own
+import g from @js
+tries(f)
+tries(g)
+
+// What the messages name works.
+import py.math as math
+import js.path as node_path
+import default as dpath from js.path
+import lua.string as lstring
+print(math.sqrt(9), node_path.basename("a/b"), dpath.basename("a/c"), lstring.upper("d"))

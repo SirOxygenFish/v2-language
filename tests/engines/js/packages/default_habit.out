@@ -1,0 +1,8 @@
+'hello' is not exported by 'js."v2-test-esm"'; its default export is imported with import default as hello from js."v2-test-esm"
+'hello' is not exported by 'js."v2-test-esm"'
+'hello' is not exported by 'js."v2-test-esm"'; its default export is imported with import default as hi from js."v2-test-esm"
+'tripel' is not exported by 'js."v2-test-esm"' — did you mean 'triple'?
+'slug' is not exported by 'js."v2-test-fn"'; the module itself is imported with import js."v2-test-fn" as slug
+'slug' is not exported by 'js."v2-test-fn"'; a module that is one function is imported with @import default as slug from js."v2-test-fn"
+'hello' is not exported by 'js."v2-test-esm"'; its default export is imported with @import default as hello from js."v2-test-esm"
+hello Ada hello-world a-b

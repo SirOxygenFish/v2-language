@@ -1,7 +1,7 @@
 5 8
-ImportError: 'add_win' was left out of @export { * } in block 'names': in its generated
+ImportError: 'add_win' was left out of @export * in block 'names': in its generated
 7
 9
 {"v": 7}
-ImportError: 'next' was left out of @export { * } in block 'heads': it has several definitions
-ImportError: 'run' was left out of @export { * } in block 'heads': unknown type 'DWORD' — declare it with a typedef, or remove macros from copied declarations
+ImportError: 'next' was left out of @export * in block 'heads': it has several definitions
+ImportError: 'run' was left out of @export * in block 'heads': unknown type 'DWORD' — declare it with a typedef, or remove macros from copied declarations
