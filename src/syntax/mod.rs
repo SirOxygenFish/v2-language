@@ -7,6 +7,7 @@ pub mod lexer;
 pub mod parser;
 pub mod resolve;
 pub mod scan;
+pub mod setters;
 pub mod span;
 pub mod token;
 

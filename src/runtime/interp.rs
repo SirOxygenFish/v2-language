@@ -2614,7 +2614,7 @@ impl Interp {
 const NO_VALUE: &str = "a function without return gives null, and so does input() when the input has ended";
 
 /// Where the null that `e` gave came from, as far as its code says (5.3): a call, input(), a list
-/// method, a block, or the `let` of a name; `None` for anything else, such as an item or a member.
+/// method, a block, or what a variable was set from; `None` for anything else, such as an item or a member.
 /// `v2 build` writes it into the program (23.2).
 pub(crate) fn null_source(sm: &SourceMap, e: &Expr) -> Option<String> {
     if reads_input(e) {
@@ -2645,13 +2645,12 @@ pub(crate) fn null_source(sm: &SourceMap, e: &Expr) -> Option<String> {
         },
         ExprKind::Block(_) => format!("the block gave null: a block's value is its last line, which {LAST_LINE}"),
         ExprKind::Name(n, _) => {
-            // Its `let` on an earlier line of this file, as written.
-            let found = (1..=e.span.line).rev().find_map(|line| {
-                let text = sm.line_text(e.span.file, line).trim_start();
-                let rest = text.strip_prefix("let ")?.trim_start().strip_prefix(&**n)?.trim_start();
-                rest.strip_prefix('=').filter(|r| !r.starts_with('=')).map(str::to_string)
-            });
-            found.and_then(|v| null_from(n, &v)).unwrap_or_else(|| format!("'{n}' is null here: {NO_VALUE}"))
+            // What each value that it can have says, where they say the same.
+            let text = &sm.file(e.span.file).text;
+            let values = sm.setters(e.span.file).values(n, e.span.lo).unwrap_or_default();
+            let mut said = values.iter().map(|v| null_from(n, &text[v.lo as usize..v.hi as usize]));
+            let first = said.next().flatten().filter(|f| said.all(|s| s.as_ref() == Some(f)));
+            first.unwrap_or_else(|| format!("'{n}' is null here: {NO_VALUE}"))
         }
         _ => return None,
     })

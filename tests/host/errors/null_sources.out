@@ -21,3 +21,19 @@ unsupported operand types for +: 'null' and 'str'
 a
 unsupported operand types for +: 'null' and 'int'
   hint: print() gives null: it does its work and has no value to use
+unsupported operand types for +: 'null' and 'str'
+  hint: 'line' is null here: a function without return gives null, and so does input() when the input has ended
+unsupported operand types for +: 'null' and 'str'
+  hint: 'line' is null here: a function without return gives null, and so does input() when the input has ended
+unsupported operand types for +: 'null' and 'str'
+  hint: 'line' is null: it was set from input(), which gives null when the input has ended
+unsupported operand types for +: 'null' and 'str'
+  hint: 'line' is null here: a function without return gives null, and so does input() when the input has ended
+unsupported operand types for +: 'null' and 'int'
+  hint: 'sum' is null: it was set from nothing(…), which can give null: check for null first, or, if nothing is a V2 function without return, end it with return …
+unsupported operand types for +: 'null' and 'int'
+  hint: 'sum' is null: it was set from nothing(…), which can give null: check for null first, or, if nothing is a V2 function without return, end it with return …
+unsupported operand types for +: 'null' and 'int'
+  hint: 'late' is null: it was set from nothing(…), which can give null: check for null first, or, if nothing is a V2 function without return, end it with return …
+unsupported operand types for +: 'null' and 'int'
+  hint: 'n' is null: it was set from nothing(…), which can give null: check for null first, or, if nothing is a V2 function without return, end it with return …

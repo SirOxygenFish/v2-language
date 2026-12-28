@@ -24,3 +24,50 @@ try_it(() => "found: " + found)
 let home = env("NO_SUCH_V2_VAR_X")
 try_it(() => home + "/x")
 try_it(() => print("a") + 1)
+// Which variable it is, by V2's scopes, and every value it can have: where they don't say the same,
+// or are given by a caller or a loop, the hint is the general one.
+func nothing() { }
+func reads_a_line() {
+    let line = input()
+    return line
+}
+func of_a_caller(line) { return line + "!" }
+try_it(() => of_a_caller(null))
+func set_again() {
+    let line = input()
+    line = nothing()
+    return line + "!"
+}
+try_it(set_again)
+func set_the_same() {
+    let line = input()
+    while line != null { line = input() }
+    return line + "!"
+}
+try_it(set_the_same)
+for line in [null] { try_it(() => line + "!") }
+// The one value that can be null, though a number was there first.
+func counted() {
+    let sum = 0
+    sum = nothing()
+    sum += 1
+}
+try_it(counted)
+func outside() {
+    let sum = nothing()
+    if true {
+        let sum = str(sum + 1)
+        return sum
+    }
+}
+try_it(outside)
+func below() { return late + 1 }
+let late = nothing()
+try_it(below)
+// A block's own names are not V2's.
+func with_block() {
+    let n = nothing()
+    @py { n = input }
+    return n + 1
+}
+try_it(with_block)

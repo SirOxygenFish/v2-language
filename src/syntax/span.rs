@@ -69,6 +69,7 @@ pub struct SourceFile {
     pub text: Rc<str>,
     /// Byte offset of each line start.
     pub line_starts: Vec<u32>,
+    setters: std::cell::OnceCell<super::setters::Setters>,
 }
 
 /// Why a file could not be loaded.
@@ -252,8 +253,16 @@ impl SourceMap {
         }
         let id = FileId(self.files.len() as u32);
         self.by_path.insert(path.clone(), id);
-        self.files.push(SourceFile { path, display, text: text.into(), line_starts });
+        self.files.push(SourceFile { path, display, text: text.into(), line_starts, setters: Default::default() });
         id
+    }
+
+    /// What gives the variables of a file that was run their values.
+    pub fn setters(&self, id: FileId) -> &super::setters::Setters {
+        self.file(id).setters.get_or_init(|| {
+            let parsed = super::lexer::lex(self, id).and_then(|toks| super::parser::parse_program(self, toks));
+            super::setters::Setters::new(&parsed.unwrap_or_default())
+        })
     }
 
     /// Every file loaded, in the order they were.
