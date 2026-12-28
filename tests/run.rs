@@ -7359,6 +7359,29 @@ fn remove_file_removes_a_link_not_the_folder_it_points_to() {
     assert_eq!(std::fs::read_to_string(d.join("target").join("keep.txt")).unwrap(), "kept");
 }
 
+/// 6.4: a name in a path's place that node_modules has is an npm package's: the hint says only how
+/// that one is imported, also for a file of it, and following it works.
+#[test]
+fn an_import_of_a_package_as_a_file_says_how_npms_is_imported() {
+    needs!("js");
+    let text = "for f in [() => { import \"tiny\" as tiny }, () => { import \"tiny/part\" as part }] {\n    try { f() } catch e { print(e.message, \"|\", e.hint) }\n}\n";
+    let follow = "import js.tiny as tiny\nimport js.\"tiny/part\" as part\nprint(tiny.name, part.name)\n";
+    let home = home_with(&[
+        ("app/t.v2", text),
+        ("app/follow.v2", follow),
+        ("node_modules/tiny/index.js", "exports.name = 'whole';\n"),
+        ("node_modules/tiny/part/index.js", "exports.name = 'part';\n"),
+    ]);
+    let (stdout, _) = ok(run_in_home(&home.0, &["app/t.v2"], &[]));
+    assert_eq!(
+        stdout,
+        "cannot find module 'tiny' (looked for app/tiny) | an npm package is imported with import js.tiny as tiny\n\
+         cannot find module 'tiny/part' (looked for app/tiny/part) | an npm package is imported with import js.\"tiny/part\" as part\n"
+    );
+    let (stdout, _) = ok(run_in_home(&home.0, &["app/follow.v2"], &[]));
+    assert_eq!(stdout, "whole part\n");
+}
+
 /// Takes away reading `dir` (its mode), until the guard is dropped.
 struct Unreadable(PathBuf);
 

@@ -530,7 +530,7 @@ fn dashed_name(text: &str, lo: usize) -> String {
 /// `js."date-fns"` (a name V2 can't read bare goes in quotes), and a quoted name, JavaScript's
 /// `from "dayjs"` or a selector quoted whole, as `js.dayjs`; `None` for anything else (a block
 /// label, `@py`).
-fn package_selector(text: &str) -> Option<String> {
+pub(crate) fn package_selector(text: &str) -> Option<String> {
     let inner = text.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
     let (lang, rest) = match (inner, inner.unwrap_or(text).split_once('.')) {
         (_, Some((lang @ ("py" | "js" | "ts"), rest))) if !rest.is_empty() => (lang, rest),
@@ -578,10 +578,10 @@ fn python_module_hint(module: &str, alias: &str) -> String {
 }
 
 /// A name for `import js."date-fns" as …`: the package's last part, with other characters as `_`.
-fn alias_for(package: &str) -> String {
+pub(crate) fn alias_for(package: &str) -> String {
     let last = package.rsplit('/').next().unwrap_or(package);
     let alias: String = last.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    if alias.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+    if super::lexer::is_plain_name(&alias) {
         alias
     } else {
         format!("m_{alias}")

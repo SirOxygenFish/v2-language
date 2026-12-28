@@ -10,3 +10,12 @@ true
 ImportError: circular import: errors.v2 -> errors.v2
 ImportError: circular import: fixtures/cyc_a.v2 -> fixtures/cyc_b.v2 -> fixtures/cyc_a.v2
 ImportError: circular import: fixtures/cyc_a.v2 -> fixtures/cyc_b.v2 -> fixtures/cyc_a.v2
+cannot find module 'numpy' (looked for numpy) | a Python module is imported with import py.numpy as numpy, an npm package with import js.numpy as numpy
+cannot find module 'date-fns' (looked for date-fns) | an npm package is imported with import js."date-fns" as date_fns
+cannot find module '@scope/tool' (looked for @scope/tool) | an npm package is imported with import js."@scope/tool" as tool
+cannot find module 'node:fs' (looked for node:fs) | a Node.js module is imported with import js."node:fs" as fs
+cannot find module 'from' (looked for from) | an npm package is imported with import js."from" as m_from
+cannot find module 'errors' (looked for errors) | a Python module is imported with import py.errors as errors, an npm package with import js.errors as errors
+cannot find module 'helpers/text' (looked for helpers/text) | no hint
+cannot find module 'nope.v2' (looked for nope.v2) | no hint
+cannot find module './numpy' (looked for numpy) | no hint

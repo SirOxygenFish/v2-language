@@ -205,12 +205,15 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
                 let why = if is_link_loop(&e) { "it is a link in a loop".to_string() } else { os_message(&e) };
                 return Err((format!("cannot import '{spec}': {why}"), None));
             }
-            // `import "./util" as util` for util.v2.
+            // `import "./util" as util` for util.v2 (not in util.v2: a file can't import itself).
             let with = target.with_file_name(format!("{}.v2", target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-            let hint = if spec.ends_with(".v2") || !with.is_file() { String::new() } else { format!(" — did you mean '{}.v2'?", trim_separators(spec)) };
+            let own = canonical(&with).is_some_and(|w| w == sm.file(importer).path);
+            let hint = if spec.ends_with(".v2") || own || !with.is_file() { String::new() } else { format!(" — did you mean '{}.v2'?", trim_separators(spec)) };
             // Else a file of that folder it probably meant (`./util.v2` for Util.v2 on Linux).
             let (near, twin) = if hint.is_empty() { nearby_module(&target, spec) } else { (String::new(), None) };
-            return Err((format!("cannot find module '{spec}' (looked for {}){hint}{near}", shown(&target)), twin));
+            let said = twin.is_some() || !hint.is_empty() || !near.is_empty();
+            let next = if said { twin } else { package_hint(&sm.folder(importer), spec) };
+            return Err((format!("cannot find module '{spec}' (looked for {}){hint}{near}", shown(&target)), next));
         }
     };
     // A folder: one of its .v2 files is what to write.
@@ -252,6 +255,34 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
         _ => format!("read a data file with read_file({})", beside_script(rel)),
     };
     Err((format!("cannot import '{spec}': import loads .v2 files; {next}"), None))
+}
+
+/// `import "lodash" as x`, a package's name where a file's path goes: how a package is imported
+/// (DOCS 3.10). `None` for what may name a file: a path with a `.`, and one with a `/`, unless
+/// that is how npm names it (`@scope/pkg`) or node_modules has the package (`lodash/fp`).
+fn package_hint(folder: &Path, spec: &str) -> Option<String> {
+    use crate::engines::imports::{npm_has, py_dotted};
+    use crate::syntax::parser::{alias_for, package_selector};
+    let name = spec.strip_prefix("node:").unwrap_or(spec);
+    let scope = name.strip_prefix('@');
+    let parts: Vec<&str> = scope.unwrap_or(name).split('/').collect();
+    let word = |s: &&str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !parts.iter().all(word) || (scope.is_some() && parts.len() == 1) {
+        return None;
+    }
+    let import = |selector: &str| Some(format!("import {} as {}", package_selector(&format!("\"{selector}\""))?, alias_for(name)));
+    if name != spec {
+        return Some(format!("a Node.js module is imported with {}", import(spec)?));
+    }
+    if scope.is_none() && !npm_has(folder, parts[0]) {
+        if parts.len() > 1 {
+            return None;
+        }
+        if py_dotted(Path::new(name)).is_some() {
+            return Some(format!("a Python module is imported with {}, an npm package with {}", import(&format!("py.{name}"))?, import(name)?));
+        }
+    }
+    Some(format!("an npm package is imported with {}", import(name)?))
 }
 
 /// The path of a file next to the script, as V2 writes it: `"${script_dir()}/data.csv"`.

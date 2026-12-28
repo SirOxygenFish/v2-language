@@ -31,3 +31,17 @@ show(() => {
 show(() => {
     import "./fixtures/cyc_b.v2" as b
 })
+// A package's name where a file's path goes: how a package is imported. What may name a file gets no such hint.
+for f in [
+    () => { import "numpy" as np },
+    () => { import "date-fns" as dates },
+    () => { import "@scope/tool" as tool },
+    () => { import "node:fs" as fs },
+    () => { import "from" as source },
+    () => { import "errors" as errors },
+    () => { import "helpers/text" as text },
+    () => { import "nope.v2" as nope },
+    () => { import "./numpy" as np },
+] {
+    try { f() } catch e { print(e.message, "|", e.hint ?? "no hint") }
+}

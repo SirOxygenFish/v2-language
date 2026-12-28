@@ -40,6 +40,9 @@ func in_data(x) {
     return [1, error("E", "m", [0, {f: len}])]
 }
 try { parallel([0], in_data) } catch e { print(e.message) }
+// An error whose data or cause can't come back comes without both.
+func with_func(x) { throw error("ApiError", "kept", {n: 5, retry: () => 1}) }
+try { parallel([1], with_func) } catch e { print(e.type, e.message, e.data, e.cause) }
 // A failure ends the call at once, also when another copy is only just starting: a built program
 // waited half a second for such a copy, so these took it ten.
 let began = time()

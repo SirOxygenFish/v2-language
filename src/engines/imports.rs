@@ -325,6 +325,11 @@ fn pip_style(name: &str) -> bool {
     name.contains('-') && py_part(&name.replace('-', "_"))
 }
 
+/// Whether Node finds the package `name` from `folder`: in its node_modules, or one of a folder above.
+pub(crate) fn npm_has(folder: &Path, name: &str) -> bool {
+    folder.ancestors().any(|d| d.join("node_modules").join(name).is_dir())
+}
+
 /// `lib.sub` for the relative folder `lib/sub`, when each folder's name is a `py_part`.
 pub(crate) fn py_dotted(rel: &Path) -> Option<String> {
     let parts: Vec<String> = rel.iter().map(|c| c.to_string_lossy().into_owned()).collect();
@@ -1233,9 +1238,7 @@ impl Interp {
             return what;
         }
         // A package written without its language: npm's when node_modules has it.
-        let dir = self.sm.folder(file);
-        let npm = dir.ancestors().any(|d| d.join("node_modules").join(&**l).is_dir());
-        if npm {
+        if npm_has(&self.sm.folder(file), l) {
             format!("{what}: an npm package is imported with js.{l}")
         } else {
             format!("{what}: a Python module is imported with py.{l}, an npm package with js.{l}")

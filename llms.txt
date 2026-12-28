@@ -193,7 +193,8 @@ results in the items' order, each item's output printed in that order, and the f
 error (or `exit`), as a loop calling `f` on each item would give. A copy sees every name as it was
 at the call, but what it changes stays in the copy (the caller never sees it; a later item in the
 same copy may, by chance), so return what you need; a module first imported inside `f` runs once per
-copy (import it before `parallel`); results must be data (no functions or handles); a copy reads no
+copy (import it before `parallel`); results must be data (no functions or handles; an error whose
+`data` or `cause` holds one comes back with both null); a copy reads no
 stdin and can't run a block or call into Python/JS/TS/Lua or a `@go` function (an `Error`). `extern`
 functions work in a copy, and so do the functions of a `@c`, `@cpp`, `@rust` or `@zig` block once
 one of them was called before `parallel`. Starting a copy costs about a millisecond.

@@ -21,8 +21,12 @@ pub fn in_copy() -> bool {
 
 /// The error for `what` (a block, a call into a worker) in a copy, placed by the caller.
 pub fn refused(what: &str) -> Flow {
-    flow("Error", format!("parallel(): a copy of the program can't {what}"))
-        .hint(Some("do that part before or after parallel(): a copy can't run blocks or reach another language's process"))
+    refused_with(what, "do that part before or after parallel(): a copy can't run blocks or reach another language's process")
+}
+
+/// `refused`, with what to do about it.
+pub fn refused_with(what: &str, hint: &str) -> Flow {
+    flow("Error", format!("parallel(): a copy of the program can't {what}")).hint(Some(hint))
 }
 
 /// A result nested deeper than this doesn't come back, as `to_json` stops there (10.1).

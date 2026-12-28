@@ -793,7 +793,8 @@ the same order, the same error. What differs:
 - `workers` says how many copies there are (by default one per core, and never more than items). Each
   takes the next item no copy has taken yet, so long items and short ones share out.
 - What `f` returns comes back as a copy: it must be data, nested 1,000 levels at most. A function or a
-  handle is a `TypeError`.
+  handle is a `TypeError`. An error from `f` whose `data` or `cause` holds one comes back with both
+  `null`.
 - An error from `f` (or an `exit()`) ends `parallel` as it ends the loop: the first item, in the items'
   order, whose call fails decides it. Copies busy with later items are stopped and what they printed is
   dropped, but what they did to files stays done. A copy that dies is an `Error` naming its item.

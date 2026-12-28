@@ -1,0 +1,49 @@
+// requires: c cpp rust go zig
+// timeout: 120
+// DOCS 3.11: a copy of the program can't build and load a compiled block. Its functions work there once one was
+// called before parallel(), which the hint says, except Go's, whose threads aren't copied.
+func show(f) {
+    try { print(f()) } catch e { print(e.message, "|", e.hint) }
+}
+@c fast_c {
+    int sq_c(int n) { return n * n; }
+    int cube_c(int n) { return n * n * n; }
+    @export { sq_c, cube_c }
+}
+@cpp fast_cpp {
+    int sq_cpp(int n) { return n * n; }
+    @export { sq_cpp }
+}
+@rust fast_rust {
+    fn sq_rust(n: i64) -> i64 { n * n }
+    @export { sq_rust }
+}
+@zig fast_zig {
+    fn sq_zig(n: i64) i64 { return n * n; }
+    @export { sq_zig }
+}
+@go fast_go {
+    func sq_go(n int) int { return n * n }
+    @export { sq_go }
+}
+import { sq_c, cube_c } from fast_c
+import { sq_cpp } from fast_cpp
+import { sq_rust } from fast_rust
+import { sq_zig } from fast_zig
+import { sq_go } from fast_go
+let all = [n => sq_c(n), n => sq_cpp(n), n => sq_rust(n), n => sq_zig(n), n => sq_go(n)]
+for f in all { show(() => parallel([1, 2, 3], f)) }
+// A block without @export is a program of its own.
+func hello(n) {
+    @c { int main(void) { return 0; } }
+}
+show(() => parallel([1], hello))
+// One call, and every copy has all of the block's functions; the function itself as f is enough.
+print(cube_c(2), sq_cpp(2), sq_rust(2), sq_zig(2), sq_go(2))
+for f in all { show(() => parallel([1, 2, 3], f)) }
+@c {
+    int twice(int n) { return 2 * n; }
+    @export { twice }
+}
+import { twice } from @c
+show(() => parallel([1, 2, 3], twice))
