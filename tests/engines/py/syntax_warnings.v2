@@ -2,10 +2,13 @@
 // A warning about a block's text names the .v2 file and its line, as those from its calls do, and
 // comes once, also when the block has a syntax error (INTERNALS 12.3).
 @py watch {
-    import os, warnings
+    import os, sys, warnings
     seen = []
     def show(message, category, filename, lineno, *rest):
-        seen.append([os.path.basename(filename), lineno])
+        at = [os.path.basename(filename), lineno]
+        # (Python 3.10 itself gives one twice when the text has a mistake.)
+        if at not in seen or sys.version_info >= (3, 11):
+            seen.append(at)
     warnings.showwarning = show
     warnings.simplefilter("always")   # Python before 3.12 shows this one only when asked to
     def given():

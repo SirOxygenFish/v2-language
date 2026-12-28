@@ -4722,12 +4722,15 @@ let ways = {
     pushed: i => { names.push(str(i)); names.sort() },
 }
 let make = ways[way]
-// (From the first ones malloc learns the size.)
+// (From the first ones malloc learns the size. An older one's heap, glibc 2.35's, may grow once more after them, by where its holes lie.)
 for i in 0..20 { make(i) }
-let before = new_pages()
-for i in 20..50 { make(i) }
-let n = new_pages() - before
-print(n < 1500 ? "few" : n)
+let took = []
+while len(took) == 0 || took[-1] >= 1500 && len(took) < 3 {
+    let before = new_pages()
+    for i in 20..50 { make(i) }
+    took.push(new_pages() - before)
+}
+print(took[-1] < 1500 ? "few" : took)
 "#;
     let home = home_with(&[("anew.v2", src)]);
     ok(run_in_home(&home.0, &["build", "anew.v2"], &[]));
