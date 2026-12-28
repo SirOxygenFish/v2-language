@@ -8,10 +8,10 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 14: all of it is done but the release |
-| **Next task** | 14.5, the 0.3.0 release |
-| **Released** | v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
-| **Last update** | 2026-12-27 |
+| **Current phase** | None: Phases 0 to 14 are done |
+| **Next task** | Undecided: what 0.3.1 or 0.4.0 takes from "Open" and "Plans" |
+| **Released** | v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
+| **Last update** | 2026-12-28 |
 
 ## What V2 is made of
 
@@ -280,7 +280,7 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
 - [x] **13.6** Start-up, and big data between languages, 1.5 to 4 times as fast. `@py` starts in 21
       ms (30 before), `@js` in 24 (25).
 
-## Phase 14: finish 0.3.0
+## Phase 14: finish 0.3.0 (done 2026-12-28)
 
 - [x] **14.1** A last check of everything:
   - fresh readers went through the code of Phase 13, of 14.3 and of the fixes that followed, and a
@@ -316,15 +316,20 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
   - less memory, disk and time: lists of numbers with 8 bytes an item in built programs (a sieve of
     20 million takes 22 MB, not 308), their texts read eight bytes at a time, files and what `exec`
     gives in memory once instead of twice, loops over a text's lines without a list of them, a first
-    run with much data or many functions in 15 to 40% less memory and about half of the time (a
-    million functions 380 MB, 640 before), big values made again and again without new memory from
-    the system each time (1.5 to 10 times as fast), memory that values of one size had free for
-    those of another, calls between languages on a single CPU in 13 to 16 µs (26 to 94 before); `v2`
-    itself 7.8 MB (8.9), a built `print("hi")` 160 KB (430), and a cache that drops what 60 days
-    didn't use. Its reviews found 63 problems in it: 52 are fixed, with a test wherever one can see
-    it, and the other 11 are narrow cases that cost some memory or time, or were there before;
+    run with many functions, rows of JSON or large dicts in 15 to 40% less memory and about half of
+    the time (a million functions 380 MB, 640 before), big values made again and again without new
+    memory from the system each time (1.5 to 10 times as fast), memory that values of one size had
+    free for those of another, calls between languages on a single CPU in 13 to 24 µs (26 to 120
+    before); `v2` itself 7.8 MB (8.9), a built `print("hi")` 160 KB (430), and a cache that drops
+    what 60 days didn't use. Its reviews found 63 problems in it: 52 are fixed, with a test wherever
+    one can see it, and the other 11 are narrow cases that cost some memory or time, or were there
+    before;
   - the `.v2` tests run several at a time, so a whole suite is one call.
-- [ ] **14.5** The 0.3.0 release.
+- [x] **14.5** v0.3.0 published 2026-12-28: the tag is on `831fe56`, its files were built from
+      that commit by release.yml. CI was green on it at the second attempt: in the first a test of
+      mine failed that wanted two threads to have a CPU each (`835c429`). Every sentence of the notes
+      was tried on alpha.2 and on this build: 82 of 116 claims held as they were, 32 were
+      made exact before it went out.
 
 ## Open
 
@@ -350,6 +355,15 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
   - a first run takes 2.1 times Node's time at the median, 25 at worst (closures);
   - a built program's call into a compiled block or an `extern` takes 1 µs when a list or dict goes
     with it, a run's 0.3, as those cross as bytes to the runtime that a program with blocks carries.
+- **Small things**, found while the notes of 0.3.0 were checked, most of them as old as alpha.2:
+  - `extern` can't read a callback that the newest man pages write `typeof(…) *` (`qsort`, `bsearch`,
+    `pthread_create`: 24 of the 1,637 prototypes in sections 2 and 3), nor the
+    types `long double`, `wint_t`, `pthread_t` and `va_list`;
+  - `range`'s step, `to_json`'s indent and `parallel`'s workers don't say `div(a, b)` for a float;
+  - a file of the build cache that kept its size but lost its second half to zeros isn't noticed, nor
+    a cut-short header that `extern` keeps;
+  - `umask 0777` leaves V2's temporary folder behind, and `~/.v2` with no rights;
+  - on PyPy a wrong name imported from a module that is built in gets a false hint.
 - **Undecided:** folding the walker into the VM.
 
 ## Plans
