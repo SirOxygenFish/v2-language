@@ -1,0 +1,25 @@
+// A language that V2 doesn't know takes one line: here the shell, for a pipeline.
+
+lang sh { run: "sh {file}" }
+
+let log = """
+    10.0.0.7 GET /
+    10.0.0.3 GET /about
+    10.0.0.7 GET /style.css
+    10.0.0.9 GET /
+    10.0.0.7 POST /login
+    10.0.0.3 GET /
+    """
+
+// What a block of such a language gets comes as V2_ARG_name, and what it prints is its value.
+let busiest = @sh(log) {
+    printf '%s\n' "$V2_ARG_log" | cut -d ' ' -f 1 | sort | uniq -c | sort -rn | head -n 2
+}
+for line in busiest.lines() {
+    let parts = line.split()
+    print("${parts[1]} asked ${parts[0]} times")
+}
+
+// $ v2 shell.v2
+// 10.0.0.7 asked 3 times
+// 10.0.0.3 asked 2 times

@@ -1,0 +1,19 @@
+// A C library without a wrapper: `extern` takes the prototypes from its header.
+// "c" is the C library that every Linux system has.
+
+extern "c" as c {
+    int fnmatch(const char* pattern, const char* name, int flags);
+    void qsort(int* items, size_t count, size_t size, int (*compare)(const int*, const int*));
+}
+
+let files = ["main.v2", "notes.txt", "sales-2024.csv", "sales-2025.csv", "sales-old.csv"]
+print(files.filter(f => c.fnmatch("sales-[0-9]*.csv", f, 0) == 0))
+
+// C sorts a V2 list, and calls a V2 function to compare two items.
+let numbers = [170, 45, 75, 802, 24]
+c.qsort(numbers, len(numbers), 4, (a, b) => b[0] - a[0])
+print(numbers)
+
+// $ v2 clib.v2
+// ["sales-2024.csv", "sales-2025.csv"]
+// [802, 170, 75, 45, 24]

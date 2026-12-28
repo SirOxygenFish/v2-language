@@ -2460,7 +2460,7 @@ The protocol is specified in
 checklist of messages an adapter must handle. V2's own Lua language is such an adapter:
 `src/adapters/lua.lua` in V2's repository is a complete example, in one file. To check yours, run
 `cargo run --example vep_check -- kit.json -- ruby adapters/v2_adapter.rb` in a clone of the
-repository (`examples/vep_check.rs` says what `kit.json` holds).
+repository (`tests/tools/vep_check.rs` says what `kit.json` holds).
 
 ### 13.3 Declaring a language in the script
 

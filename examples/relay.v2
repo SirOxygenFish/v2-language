@@ -1,0 +1,55 @@
+// One text goes through five languages: their functions sit in one V2 list, like any others.
+
+@py {
+    def title(text):
+        return text.title()
+    @export { title }
+}
+
+@js {
+    @import { title } from @py                 // a block can call another language's function too
+    function dashes(text) { return title(text).replaceAll(" ", "-"); }
+    @export { dashes }
+}
+
+@lua {
+    function reversed(text) return text:reverse() end
+    @export { reversed }
+}
+
+@c {
+    #include <ctype.h>
+    #include <stdlib.h>
+    #include <string.h>
+
+    char* rot13(const char* text) {
+        char* out = strdup(text);              // V2 frees what a function returns as char*
+        for (char* c = out; *c; c++) {
+            if (isalpha((unsigned char)*c)) *c += tolower(*c) < 'n' ? 13 : -13;
+        }
+        return out;
+    }
+    @export { rot13 }
+}
+
+@rust {
+    fn framed(text: &str) -> String { format!("[ {text} ]") }
+    @export { framed }
+}
+
+import { dashes } from @js
+import { reversed } from @lua
+import { rot13 } from @c
+import { framed } from @rust
+
+let text = "hello from five languages"
+for step in [dashes, reversed, rot13, framed] {
+    text = step(text)
+    print(text)
+}
+
+// $ v2 relay.v2
+// Hello-From-Five-Languages
+// segaugnaL-eviF-morF-olleH
+// frtnhtanY-rivS-zbeS-byyrU
+// [ frtnhtanY-rivS-zbeS-byyrU ]

@@ -408,7 +408,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
   compiles each block once (cached until its text or the command changes; a failure is
   `BuildError` with `.v2` lines) and runs the program as a run block; with `run` too, `v2 FILE`
   uses `run` and a built program `build`. An `adapter` is a program that speaks VEP/1
-  (INTERNALS.md ch. 9-10, 17; checked with `examples/vep_check.rs`) and supports
+  (INTERNALS.md ch. 9-10, 17; checked with `tests/tools/vep_check.rs`) and supports
   `@export`/`@import`. `lang` is a statement only as `lang NAME {`; elsewhere it is a name.
 
 ## Compiled blocks: C, C++, Rust, Zig and Go (`@c`, `@cpp`, `@rust`, `@zig`, `@go`)

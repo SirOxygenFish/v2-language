@@ -10,6 +10,15 @@ publish = false
 name = "v2"
 path = "src/main.rs"
 
+# Programs that the tests start; `cargo run --example vep_check` checks an adapter (DOCS 13.2).
+[[example]]
+name = "fake_adapter"
+path = "tests/tools/fake_adapter.rs"
+
+[[example]]
+name = "vep_check"
+path = "tests/tools/vep_check.rs"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

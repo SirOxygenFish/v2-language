@@ -1,0 +1,29 @@
+// V2 by itself: text, lists, dicts, functions, loops. No other language is needed.
+
+let name = "world"
+print("Hello, ${name}!")
+
+// A dict keeps the order of its keys.
+let moons = {Earth: 1, Mars: 2, Jupiter: 97}
+moons.Venus = 0
+for planet, count in moons {
+    print("${planet}: ${count}")
+}
+
+// Functions are values, and a short one is written `x => ...`.
+func most(dict) {
+    let names = dict.keys()
+    names.sort(key: n => dict[n], reverse: true)
+    return names[0]
+}
+print("most moons:", most(moons))
+print("none:", moons.keys().filter(p => moons[p] == 0))
+
+// $ v2 hello.v2
+// Hello, world!
+// Earth: 1
+// Mars: 2
+// Jupiter: 97
+// Venus: 0
+// most moons: Jupiter
+// none: ["Venus"]

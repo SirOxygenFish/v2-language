@@ -1,0 +1,39 @@
+// A report from a CSV file: Python reads the file, V2 adds up, JavaScript writes the amounts.
+
+@py files {
+    import csv
+
+    def rows(path):
+        with open(path, newline="") as f:
+            return list(csv.DictReader(f))
+
+    @export { rows }
+}
+
+@js money {
+    const dollars = new Intl.NumberFormat("en-US", {style: "currency", currency: "USD"});
+    function shown(amount) { return dollars.format(amount); }
+    @export { shown }
+}
+
+import { rows } from files
+import { shown } from money
+
+let totals = {}
+for row in rows("${script_dir()}/data/sales.csv") {
+    let amount = int(row.units) * float(row.price)
+    totals[row.region] = totals.get(row.region, 0) + amount
+}
+
+let regions = totals.keys()
+regions.sort(key: r => totals[r], reverse: true)
+for region in regions {
+    print(region, shown(totals[region]))
+}
+print("all", shown(sum(totals.values())))
+
+// $ v2 sales.v2
+// South $1,247.00
+// West $791.50
+// North $739.00
+// all $2,777.50

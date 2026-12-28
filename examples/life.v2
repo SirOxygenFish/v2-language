@@ -1,0 +1,58 @@
+// Conway's Game of Life in V2 alone: a glider moves over the board.
+
+const WIDTH = 8
+const HEIGHT = 6
+
+// The living cells, each as "x,y".
+let alive = {"1,0": true, "2,1": true, "0,2": true, "1,2": true, "2,2": true}
+
+func neighbours(x, y) {
+    let count = 0
+    for dx in -1..2 {
+        for dy in -1..2 {
+            if (dx != 0 || dy != 0) && "${x + dx},${y + dy}" in alive {
+                count += 1
+            }
+        }
+    }
+    return count
+}
+
+func step() {
+    let next = {}
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let n = neighbours(x, y)
+            if n == 3 || (n == 2 && "${x},${y}" in alive) {
+                next["${x},${y}"] = true
+            }
+        }
+    }
+    alive = next
+}
+
+func show() {
+    for y in 0..HEIGHT {
+        print(range(WIDTH).map(x => "${x},${y}" in alive ? "#" : ".").join(" "))
+    }
+}
+
+show()
+for i in 0..8 { step() }
+print("after 8 steps:")
+show()
+
+// $ v2 life.v2
+// . # . . . . . .
+// . . # . . . . .
+// # # # . . . . .
+// . . . . . . . .
+// . . . . . . . .
+// . . . . . . . .
+// after 8 steps:
+// . . . . . . . .
+// . . . . . . . .
+// . . . # . . . .
+// . . . . # . . .
+// . . # # # . . .
+// . . . . . . . .

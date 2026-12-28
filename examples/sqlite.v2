@@ -1,0 +1,26 @@
+// SQLite, which comes with Python. The database stays in Python; V2 works with it through a handle.
+
+import py.sqlite3 as sqlite
+
+let db = sqlite.connect(":memory:")
+db.execute("create table books (title text, author text, year int)")
+db.executemany("insert into books values (?, ?, ?)", [
+    ["Dune", "Frank Herbert", 1965],
+    ["Neuromancer", "William Gibson", 1984],
+    ["The Dispossessed", "Ursula K. Le Guin", 1974],
+    ["The Left Hand of Darkness", "Ursula K. Le Guin", 1969],
+])
+
+for row in db.execute("select author, count(*) from books group by author order by author") {
+    print("${row[0]}: ${row[1]}")
+}
+
+// SQL calls a V2 function here.
+db.create_function("decade", 1, year => "${div(year, 10) * 10}s")
+print(to_data(db.execute("select distinct decade(year) from books order by 1").fetchall()))
+
+// $ v2 sqlite.v2
+// Frank Herbert: 1
+// Ursula K. Le Guin: 2
+// William Gibson: 1
+// [["1960s"], ["1970s"], ["1980s"]]

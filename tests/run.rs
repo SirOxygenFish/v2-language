@@ -193,12 +193,12 @@ fn example(name: &str) -> PathBuf {
     dir.join(name)
 }
 
-/// `examples/fake_adapter.rs` (22.3).
+/// `tests/tools/fake_adapter.rs` (22.3).
 fn fake_adapter() -> PathBuf {
     example("fake_adapter")
 }
 
-/// The conformance kit (`examples/vep_check.rs`, 17.6) run against an adapter: its report when it
+/// The conformance kit (`tests/tools/vep_check.rs`, 17.6) run against an adapter: its report when it
 /// fails.
 fn kit_check(kit: &str, argv: &[&std::ffi::OsStr], env: &[(&str, &str)]) -> Result<(), String> {
     let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/custom/kit").join(kit);
@@ -7026,6 +7026,76 @@ fn doc_examples(text: &str, prefix: &str) -> Vec<(String, String)> {
     out
 }
 
+const EXAMPLE_TAGS: [&str; 9] = ["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua"];
+
+/// Whether this machine has every language that `code`, a program of the docs or of `examples/`, uses.
+fn runs_here(name: &str, code: &str, available: &HashMap<String, bool>) -> Result<bool, String> {
+    // `@c` (not `@cpp`): a tag is followed by a space, a `{`, a `(` or a `.`.
+    let tagged = |t: &str| code.match_indices(&format!("@{t}")).any(|(i, m)| code[i + m.len()..].starts_with([' ', '{', '(', '.']));
+    let Some(t) = EXAMPLE_TAGS.into_iter().find(|t| !available[*t] && (tagged(t) || code.contains(&format!(" {t}.")))) else { return Ok(true) };
+    if std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split(',').any(|r| r.trim() == t) {
+        return Err(format!("{name}: language {t} not available, and V2_TEST_REQUIRE requires it"));
+    }
+    let _ = writeln!(std::io::stderr(), "SKIP example {name} (language {t} not available)");
+    Ok(false)
+}
+
+/// Every program in `examples/` is listed in the README there and ends with runs of it: `// $ v2 NAME.v2 ARGS`, then what that
+/// prints, in comments. Each run prints just that (blanks at a line's end aside), or the program's that `v2 build` makes.
+fn examples_do_what_they_show(built: bool) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let index = std::fs::read_to_string(dir.join("README.md")).unwrap();
+    let available = engine_availability(&EXAMPLE_TAGS.map(String::from)).unwrap_or_else(|e| panic!("{e}"));
+    let mut failures = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(stem) = name.strip_suffix(".v2") else { continue };
+        assert!(index.contains(&format!("({name})")), "examples/README.md doesn't list {name}");
+        let code = std::fs::read_to_string(entry.path()).unwrap();
+        match runs_here(&name, &code, &available) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                failures.push(e);
+                continue;
+            }
+        }
+        let home = TempHome::new();
+        std::fs::write(home.0.join(&name), &code).unwrap();
+        std::fs::create_dir(home.0.join("data")).unwrap();
+        for file in std::fs::read_dir(dir.join("data")).unwrap().flatten() {
+            std::fs::copy(file.path(), home.0.join("data").join(file.file_name())).unwrap();
+        }
+        if built {
+            let (code, _, err) = finish(v2_command(&home.0).args(["build", &name]).current_dir(&home.0));
+            assert_eq!(code, Some(0), "{name}: {err}");
+        }
+        let (_, runs) = code.split_once("\n// $ ").unwrap_or_else(|| panic!("examples/{name} shows no run of itself at its end"));
+        for run in runs.split("\n// $ ") {
+            let mut lines = run.lines();
+            let args: Vec<&str> = lines.next().unwrap().split(' ').collect();
+            assert_eq!(args[..2], ["v2", &name]);
+            let want: Vec<&str> = lines.map(|l| l.strip_prefix("// ").unwrap_or("")).collect();
+            let mut cmd = if built { program_command(&home.0.join(stem), &home.0) } else { v2_command(&home.0) };
+            let (code, out, err) = finish(cmd.args(&args[if built { 2 } else { 1 }..]).current_dir(&home.0));
+            if code != Some(0) || !out.lines().map(str::trim_end).eq(want.iter().copied()) {
+                failures.push(format!("{}: exit {code:?}\n--- want\n{}\n--- got\n{out}--- stderr\n{err}", args.join(" "), want.join("\n")));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn examples_print_what_they_show() {
+    examples_do_what_they_show(false);
+}
+
+#[test]
+fn built_examples_print_what_they_show() {
+    examples_do_what_they_show(true);
+}
+
 #[test]
 fn docs_examples_run_as_documented() {
     // ROADMAP release gate: every runnable example of DOCS.md, README.md and llms.txt runs and
@@ -7043,8 +7113,7 @@ fn docs_examples_run_as_documented() {
     let code_of: HashMap<&str, &str> = examples.iter().map(|(k, c)| (k.as_str(), c.as_str())).collect();
     let skip_text = std::fs::read_to_string(dir.join("skip.txt")).unwrap();
     let skips: Vec<&str> = skip_text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();
-    let available = engine_availability(&["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua"].map(String::from)).unwrap_or_else(|e| panic!("{e}"));
-    let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default();
+    let available = engine_availability(&EXAMPLE_TAGS.map(String::from)).unwrap_or_else(|e| panic!("{e}"));
     let read = |name: String| std::fs::read_to_string(dir.join(name)).ok();
     let mut failures = Vec::new();
     let mut ran = 0;
@@ -7056,16 +7125,13 @@ fn docs_examples_run_as_documented() {
             failures.push(format!("{key}: no tests/docs/{key}.out (write it from the docs) and not in skip.txt"));
             continue;
         };
-        // `@c` (not `@cpp`): a tag is followed by a space, a `{`, a `(` or a `.`.
-        let tagged = |t: &str| code.match_indices(&format!("@{t}")).any(|(i, m)| code[i + m.len()..].starts_with([' ', '{', '(', '.']));
-        let needs: Vec<&str> = ["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
-        if let Some(t) = needs.iter().find(|t| !available[**t]) {
-            if required.split(',').any(|r| r.trim() == *t) {
-                failures.push(format!("{key}: language {t} not available, and V2_TEST_REQUIRE requires it"));
-            } else {
-                let _ = writeln!(std::io::stderr(), "SKIP docs example {key} (language {t} not available)");
+        match runs_here(key, code, &available) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                failures.push(e);
+                continue;
             }
-            continue;
         }
         let home = TempHome::new();
         std::fs::write(home.0.join("main.v2"), read(format!("{key}.before")).unwrap_or_default() + code).unwrap();

@@ -1,0 +1,44 @@
+// A to-do list for the command line, in V2 alone: arguments, files, JSON and exit codes.
+// The list is todo.json in the folder you are in.
+
+const FILE = "todo.json"
+let todos = exists(FILE) ? from_json(read_file(FILE)) : []
+
+func save() { write_file(FILE, to_json(todos, indent: 2)) }
+
+func numbered(text) {
+    for i, todo in todos {
+        if text == str(i + 1) { return todo }
+    }
+    print("no to-do has the number ${text}", stderr: true)
+    exit(1)
+}
+
+let words = args()
+if words.get(0) == "add" && len(words) > 1 {
+    todos.push({text: words[1:].join(" "), done: false})
+    save()
+} elif words.get(0) == "done" && len(words) == 2 {
+    numbered(words[1]).done = true
+    save()
+} elif words {
+    print("usage: v2 todo.v2 [add TEXT | done NUMBER]", stderr: true)
+    exit(2)
+}
+
+for i, todo in todos {
+    print("${i + 1}. [${todo.done ? "x" : " "}] ${todo.text}")
+}
+print("${len(todos.filter(t => !t.done))} left")
+
+// $ v2 todo.v2 add water the plants
+// 1. [ ] water the plants
+// 1 left
+// $ v2 todo.v2 add call Ada
+// 1. [ ] water the plants
+// 2. [ ] call Ada
+// 2 left
+// $ v2 todo.v2 done 1
+// 1. [x] water the plants
+// 2. [ ] call Ada
+// 1 left

@@ -919,7 +919,7 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 
 ### 22.1 Layout
 
-`tests/run.rs` (harness, CLI tests); `tests/{host, engines, cross, imports, sweep, docs, install, compiled, ffi, custom, build}`; `examples/{fake_adapter, vep_check}.rs`. The `.out` files in `sweep` are written from DOCS.md, never copied from what `v2` prints.
+`tests/run.rs` (harness, CLI tests); `tests/{host, engines, cross, imports, sweep, docs, install, compiled, ffi, custom, build}`; `tests/tools/{fake_adapter, vep_check}.rs`; `examples/` (V2 programs, each with its output at its end). The `.out` files in `sweep` are written from DOCS.md, never copied from what `v2` prints.
 
 ### 22.2 The `.v2` harness
 

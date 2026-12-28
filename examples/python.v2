@@ -1,0 +1,32 @@
+// Python's standard library from V2, and a block of Python for what is shorter in Python.
+
+import { mean, median } from py.statistics
+import { date } from py.datetime
+
+print("mean ${mean([3, 8, 1, 9, 4])}, median ${median([3, 8, 1, 9, 4])}")
+
+// What Python makes stays in Python; V2 holds a handle to it and calls its methods.
+let first_program = date(1843, 9, 1)
+print(first_program.strftime("%d %B %Y was a %A"))
+
+@py words {
+    import re
+    from collections import Counter
+
+    def top(text, n):
+        return Counter(re.findall(r"\w+", text.lower())).most_common(n)
+
+    @export { top }
+}
+import { top } from words
+
+let text = "The sea is deep, the sky is high, and the road is long."
+for pair in top(text, 2) {
+    print("${pair[0]}: ${pair[1]} times")
+}
+
+// $ v2 python.v2
+// mean 5, median 4
+// 01 September 1843 was a Friday
+// the: 3 times
+// is: 3 times

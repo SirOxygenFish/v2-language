@@ -62,7 +62,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 - **Phase 2, compiled blocks and native libraries:** `extern` (libffi), and C, C++ and Rust blocks
   with calls into other languages.
 - **Phase 3, custom engines:** `run` and `bridged` kinds, `define_engine`, the built-in run
-  engines, the conformance kit (`examples/vep_check.rs`). Pull request #2 by IgorCielniak built
+  engines, the conformance kit (`tests/tools/vep_check.rs`). Pull request #2 by IgorCielniak built
   the first version.
 - **Phase 4, compiled functions:** the bytecode VM, loop regions, and everything a function without
   a frame can hold.

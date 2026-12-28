@@ -1,0 +1,26 @@
+// parallel() calls a function for every item of a list, on all cores, and keeps the order.
+
+func primes_from(start) {
+    let count = 0
+    for n in start..start + 50_000 {
+        let prime = n > 1
+        let d = 2
+        while d * d <= n {
+            if n % d == 0 {
+                prime = false
+                break
+            }
+            d += 1
+        }
+        if prime { count += 1 }
+    }
+    return count
+}
+
+let counts = parallel(range(0, 400_000, 50_000), primes_from)
+print(counts)
+print("${sum(counts)} primes below 400,000")
+
+// $ v2 parallel.v2
+// [5133, 4459, 4256, 4136, 4060, 3953, 3980, 3883]
+// 33860 primes below 400,000
