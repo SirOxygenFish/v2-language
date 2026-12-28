@@ -335,7 +335,8 @@ make `#!/usr/bin/env v2` its first line, mark it once with `chmod +x hello.v2`, 
 `print({k: [1, "a", 2.0]})` shows `{"k": [1, "a", 2.0]}`, while `print("a")` shows `a`.
 
 **Truthiness.** `null`, `false`, `0`, `0.0`, `""`, `b""`, `[]` and `{}` are *falsy*. Everything
-else, including every handle, is *truthy*.
+else, including every handle, is *truthy*. A function written as the condition of an `if` or a
+`while` is a `SyntaxError`: `if x => 1 {` was meant as `x >= 1`.
 
 **Lists and dicts are shared, not copied.** Assigning or passing a list gives another name for the
 *same* list, like in Python and JavaScript. Use `.copy()` for a copy (a *shallow* one: lists

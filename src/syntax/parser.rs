@@ -231,6 +231,8 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
             let name = dashed_name(&sm.file(toks[i - 1].span.file).text, toks[i - 1].span.lo as usize);
             format!("a package name with - goes in quotes: {}.\"{name}\"", word(3).unwrap_or("js"))
         }
+        // `if len(x) => 1 {`
+        (_, _, Some(Op::FatArrow)) if opener.is_none() && matches!(toks[start].tok, Tok::Kw(Kw::If | Kw::While)) => "V2 compares with >=, as in if x >= 3 { ... }".into(),
         // `f(x) => …`: something other than parameters before `=>`.
         (_, _, Some(Op::FatArrow)) => "the parameters come before =>: x => x * 2, or (a, b) => a + b".into(),
         // Python's `xs[::2]`, `xs[1:5:2]`.
@@ -1220,7 +1222,13 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), Tok::LBrace(_)) {
             return Err(Diag::new(format!("{what} needs a condition before its {{"), self.span()).hint(format!("as in {what} x < 3 {{ ... }}")));
         }
-        self.expr()
+        let first = self.pos;
+        let cond = self.expr()?;
+        // `if x => 1 {`, meant as `>=`.
+        if let (ExprKind::Func(_), Some(arrow)) = (&cond.kind, self.toks[first..self.pos].iter().find(|t| matches!(t.tok, Tok::Op(Op::FatArrow)))) {
+            return Err(Diag::new("this condition is a function, which is always true", arrow.span).hint(format!("V2 compares with >=, as in {what} x >= 3 {{ ... }}")));
+        }
+        Ok(cond)
     }
 
     /// After a `{` that follows an operator, so that it reads as a dict's (3.3): that operator,
@@ -2731,9 +2739,17 @@ if x and x {
             ("if x = !y {\n}", equal),
             ("if x {\n} elif x = 1 {\n}", equal),
             ("if xs.any(x => x = 1) {\n}", equal),
+            ("if len(x) => 1 {\n}", "V2 compares with >=, as in if x >= 3 { ... }"),
         ] {
             assert_eq!(diag(src).hint.as_deref(), Some(hint), "{src}");
         }
+        // `=>` makes a function, which is always true.
+        for (src, col, what) in [("if x => 1 {\n}", 6, "if"), ("if a {\n} elif x => 1 {\n}", 10, "elif"), ("while (n => 1) {\n}", 10, "while")] {
+            let d = diag(src);
+            let hint = format!("V2 compares with >=, as in {what} x >= 3 {{ ... }}");
+            assert_eq!((&*d.message, d.span.col, d.hint), ("this condition is a function, which is always true", col, Some(hint)), "{src}");
+        }
+        assert!(parse_str("if xs.any(x => x > 1) {\n}").is_ok());
     }
 
     #[test]
