@@ -21,7 +21,7 @@ TypeError | int() can't convert null
 ValueError | invalid int: '1_000'
   hint: int() reads digits without _: int(x.replace("_", ""))
 ValueError | invalid int: '12 345'
-  hint: the text has spaces between thousands: int(x.replace(" ", ""))
+  hint: if the spaces are between thousands, int(x.replace(" ", "")) reads it; if they are between numbers, x.split().map(int) reads each
 ValueError | invalid int: '1.234,56'
   hint: the text has points between thousands and a decimal comma: float(x.replace(".", "").replace(",", "."))
 ValueError | invalid int: '15.655.924'
@@ -84,10 +84,10 @@ float() reads the digits 0 to 9 only: for other digits, convert in a block, as i
 float() reads the digits 0 to 9 only: for other digits, convert in a block, as in @py(x) { float(x) }
 int() reads the digits 0 to 9 only: for other digits, convert in a block, as in @py(x) { int(x.replace(",", "")) }
 int() reads the digits 0 to 9 only: for other digits, convert in a block, as in @py(x) { float(x.replace(",", "")) }
-int() reads digits without spaces between them: int(x.replace(" ", ""))
+the text has 2 numbers: x.split().map(int) reads each
 null
 null
-123
+[0, 123]
 float() reads the digits 0 to 9 only: for other digits, convert in a block, as in @py(x) { float(x) }
 float() reads the digits 0 to 9 only: for other digits, convert in a block, as in @py(x) { float(x) }
 float() reads the digits 0 to 9 only: for other digits, convert in a block, as in @py(x) { float(x) }
@@ -107,3 +107,26 @@ int() reads the digits 0 to 9 only: for other digits, convert in a block, as in 
 int() reads the digits 0 to 9 only: for other digits, convert in a block, as in @py(x) { float(x.replace("٬", "").replace("٫", ".")) }
 int() reads the digits 0 to 9 only: for other digits, convert in a block, as in @py(x) { float(x.replace("\u200e", "").replace(",", "")) }
 int() reads the digits 0 to 9 only: for other digits, convert in a block, as in @py(x) { int(x.replace("\u061c", "").replace(",", "")) }
+null
+null
+null
+null
+null
+the text has 2 numbers: x.split().map(float) reads each
+if the spaces are between thousands, float(x.replace(" ", "").replace(",", ".")) reads it; if they are between numbers, x.replace(",", ".").split().map(float) reads each
+if the spaces are between thousands, float(x.replace(" ", "")) reads it; if they are between numbers, x.split().map(float) reads each
+float() reads a number without spaces in it: float(x.replace(" ", ""))
+null
+the text has 2 numbers: x.split().map(int) reads each
+the text has 3 numbers: x.split().map(int) reads each
+the text has 2 numbers: x.split().map(float) reads each
+the text has 2 numbers: x.split().map(int) reads each
+the text has 3 numbers: x.split().map(int) reads each
+if the spaces are between thousands, int(x.replace(" ", "")) reads it; if they are between numbers, x.split().map(int) reads each
+if the spaces are between thousands, int(x.replace(" ", "")) reads it; if they are between numbers, x.split().map(int) reads each
+int() reads a number without spaces in it: int(x.replace(" ", ""))
+int() reads a number without spaces in it: float(x.replace(" ", ""))
+null
+null
+[1.5, 2.0] [3, 4, 5] [640, 480] [1.0, 234.5]
+-5 1000000 1234.5

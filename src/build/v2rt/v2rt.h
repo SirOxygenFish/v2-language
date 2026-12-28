@@ -669,6 +669,7 @@ size_t v2_utf8_valid(const uint8_t *p, size_t n, int *cut); /* io.c */
 int v2_is_space(uint32_t c);
 int v2_is_stand_in(uint32_t c);
 void v2_trim(const char **p, size_t *n); /* methods.c */
+int v2_parse_f64(const char *t, size_t n, double *x); /* builtins.c */
 
 void v2_float_text(Buf *b, double x);
 void v2_finite_text(Buf *b, double x, int json);

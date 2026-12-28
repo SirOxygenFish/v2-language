@@ -161,11 +161,12 @@ fn overflow<T>(op: &str) -> Exec<T> {
 fn unsupported<T>(op: &str, a: &Value, b: &Value) -> Exec<T> {
     let mut msg = format!("unsupported operand types for {op}: '{}' and '{}'", a.type_name(), b.type_name());
     let seq = |v: &Value| matches!(v, Value::Str(_) | Value::List(_) | Value::Bytes(_));
+    let numeral = |v: &Value| matches!(v, Value::Str(s) if crate::syntax::lexer::parse_float(s.trim()).is_ok());
     if is_handle(a) || is_handle(b) {
         msg.push_str(&operand_hint(a, b, &format!("h {op} 1")));
     } else if matches!(a, Value::Null) || matches!(b, Value::Null) {
         // Where the null came from is the interpreter's to say (5.3).
-    } else if op == "*" && ((seq(a) && matches!(b, Value::Float(_))) || (matches!(a, Value::Float(_)) && seq(b))) {
+    } else if op == "*" && ((seq(a) && matches!(b, Value::Float(_))) || (matches!(a, Value::Float(_)) && seq(b))) && !numeral(a) && !numeral(b) {
         msg.push_str(" — repeat with a whole number, as in \"ab\" * 2");
     } else if op == "+" && matches!(a, Value::List(_)) && !matches!(b, Value::List(_)) {
         msg.push_str(" — add an item with xs.push(x), or join lists with xs + [x]");

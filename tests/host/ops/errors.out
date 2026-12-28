@@ -18,3 +18,11 @@ TypeError: 'in' on a str needs a str, got int
 false true
 ValueError: repetition result too large: 18446744073709551614 bytes of text (1 GiB at most)
 ValueError: integer overflow in '+' 9223372036854775807
+TypeError: unsupported operand types for *: 'str' and 'float' — to count with text such as input() gives, convert it: int(x) or float(x)
+TypeError: unsupported operand types for *: 'float' and 'str' — to count with text such as input() gives, convert it: int(x) or float(x)
+TypeError: unsupported operand types for *: 'str' and 'float' — to count with text such as input() gives, convert it: int(x) or float(x)
+TypeError: unsupported operand types for /: 'str' and 'float' — to count with text such as input() gives, convert it: int(x) or float(x)
+TypeError: unsupported operand types for *: 'str' and 'float' — repeat with a whole number, as in "ab" * 2
+TypeError: unsupported operand types for *: 'float' and 'str' — repeat with a whole number, as in "ab" * 2
+TypeError: unsupported operand types for *: 'str' and 'float' — repeat with a whole number, as in "ab" * 2
+TypeError: unsupported operand types for *: 'list' and 'float' — repeat with a whole number, as in "ab" * 2

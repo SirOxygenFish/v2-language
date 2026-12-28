@@ -60,7 +60,7 @@ for t in ["\u{967},\u{968}\u{969}\u{96a}", "-\u{967},\u{968}\u{969}\u{96a}.\u{96
 hint_of(() => int("0 123"))
 hint_of(() => int("0\u{2019}123"))
 hint_of(() => float("0,123.5"))
-print(int("0 123".replace(" ", "")))
+print("0 123".split().map(int))
 // The fourth pass of round 20, as Node's toLocaleString writes them (locale_numbers.v2 follows
 // them): a decimal comma before three digits stays, after a zero of any script (de-DE-u-nu-deva,
 // fr-u-nu-beng, lo-LA-u-nu-laoo and km-KH-u-nu-khmr 0.123; the double-struck zero, right after
@@ -80,3 +80,13 @@ for t in ["\u{967}.\u{968}\u{969}\u{96a}", "\u{ed1}.\u{ed2}\u{ed3}\u{ed4}", "\u{
 // the first group is read past both, so the commas still go.
 hint_of(() => int("\u{200e}-\u{967},\u{968}\u{969}\u{96a}.\u{96b}"))
 hint_of(() => int("\u{61c}-\u{661},\u{662}\u{663}\u{664},\u{665}\u{666}\u{667}"))
+// Points and spaces are between thousands only where thousands can be, and a comma is a decimal one only before a digit: a
+// date, a version, an address, a place on a map and a list have none, and spaces are between numbers.
+for t in ["28.12.2026", "192.168.0.1", "1.2.3", "52.52,13", "10, 20", "1.5 2", "1 234,5", "1 234.5", "+ 2.5"] {
+    hint_of(() => float(t))
+}
+for t in ["28.12.2026", "3 4", "3\t4\n5", "3 4.5", "5 -300", "2026 12 28", "640 480", "1 000 000", "- 5", "- 5.5", "1 . 5", "3 and 4"] {
+    hint_of(() => int(t))
+}
+print("1.5 2".split().map(float), "3\t4\n5".split().map(int), "640 480".split().map(int), "1 234,5".replace(",", ".").split().map(float))
+print(int("- 5".replace(" ", "")), int("1 000 000".replace(" ", "")), float("1 234,5".replace(" ", "").replace(",", ".")))

@@ -1050,6 +1050,7 @@ fn number_hint(t: &str, int: bool) -> Option<String> {
     // The number the text starts with: digits, a sign, a point or a comma.
     let lead: String = t.chars().take_while(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | ',')).collect();
     let spaces = |c: char| matches!(c, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}');
+    let parts = || t.split_whitespace();
     if t.is_empty() {
         Some("the text is empty: an empty line from input() is \"\"".to_string())
     } else if t.starts_with("0x") || t.starts_with("0X") {
@@ -1080,17 +1081,18 @@ fn number_hint(t: &str, int: bool) -> Option<String> {
         Some(format!("the text has {has}: {g}(x{replaces})"))
     } else if let Some(h) = grouped_hint(t, int) {
         Some(h)
-    } else if t.chars().any(spaces) && number(&t.replace(spaces, "")) {
+    } else if parts().count() > 1 && parts().all(number) {
+        // `3 4`: without the space, another number.
+        let g = if parts().all(reads) { f } else { "float" };
+        Some(format!("the text has {} numbers: x.split().map({g}) reads each", parts().count()))
+    } else if t.chars().any(spaces) && number(&t.replace(spaces, "")) && parts().filter(|p| p.contains(|c: char| c.is_ascii_digit())).count() == 1 {
+        // `- 5`
+        let g = if reads(&t.replace(spaces, "")) { f } else { "float" };
         let mut seen: Vec<char> = t.chars().filter(|&c| spaces(c)).collect();
         seen.sort_unstable();
         seen.dedup();
         let removes: String = seen.iter().map(|&c| format!(".replace(\"{}\", \"\")", char_text(c))).collect();
-        Some(format!("{f}() reads digits without spaces between them: {f}(x{removes})"))
-    } else if t.contains('.') && t.contains(',') && t.rfind(',') > t.rfind('.') && t.replace('.', "").replace(',', ".").parse::<f64>().is_ok() {
-        // `1.234,56`: points between thousands and a decimal comma, as German and Turkish write.
-        Some("the text has points between thousands and a decimal comma: float(x.replace(\".\", \"\").replace(\",\", \".\"))".to_string())
-    } else if t.matches('.').count() > 1 && t.replace('.', "").parse::<i64>().is_ok() {
-        Some(format!("the text has points between thousands: {f}(x.replace(\".\", \"\"))"))
+        Some(format!("{f}() reads a number without spaces in it: {g}(x{removes})"))
     } else if let Some((mark, whole)) = thousands(t).filter(|_| int) {
         // `1.234`, `1,234`: a decimal to some, a thousand and more to others.
         let (what, decimal) = if mark == '.' {
@@ -1099,7 +1101,7 @@ fn number_hint(t: &str, int: bool) -> Option<String> {
             ("comma", "int(float(x.replace(\",\", \".\"))) drops what is after it")
         };
         Some(format!("if the {what} is between thousands, int(x.replace(\"{mark}\", \"\")) reads {whole}; if it is a decimal {what}, {decimal}"))
-    } else if lead.contains(',') && lead.replace(',', ".").parse::<f64>().is_ok() {
+    } else if lead.find(',').is_some_and(|k| k + 1 < lead.len()) && lead.replace(',', ".").parse::<f64>().is_ok() {
         Some("write the decimal point as a point, as in 3.7: x.replace(\",\", \".\") changes it".to_string())
     } else if int && lead.parse::<i64>().is_err() && lead.parse::<f64>().is_ok() {
         Some(format!("int() reads whole numbers, as in 13: for {lead}, use float(x), or int(float(x)) to drop what is after the point"))
@@ -1124,7 +1126,8 @@ fn number_hint(t: &str, int: bool) -> Option<String> {
 /// separator between them (a space, U+00A0, U+202F, U+2009, `'`, U+2019, a comma or a point),
 /// perhaps a decimal part, as a locale writes a number: what removes the separator (5.10). One
 /// point or comma before three digits and no more (`1.234`) may be a decimal one, and a first
-/// group that starts with 0 (`0.123`) is no locale's: `None`.
+/// group that starts with 0 (`0.123`) is no locale's: `None`. Plain spaces may also be between
+/// two numbers (`640 480`).
 fn grouped_hint(t: &str, int: bool) -> Option<String> {
     let body = t.strip_prefix(['+', '-']).unwrap_or(t);
     let first = body.bytes().take_while(u8::is_ascii_digit).count();
@@ -1150,8 +1153,10 @@ fn grouped_hint(t: &str, int: bool) -> Option<String> {
     if groups == 1 && decimal.is_none() && matches!(sep, '.' | ',') {
         return None;
     }
+    let (and, swap) = if decimal == Some(',') { (" and a decimal comma", ".replace(\",\", \".\")") } else { ("", "") };
+    let f = if int && decimal.is_none() { "int" } else { "float" };
     let name = match sep {
-        ' ' => "spaces",
+        ' ' => return Some(format!("if the spaces are between thousands, {f}(x.replace(\" \", \"\"){swap}) reads it; if they are between numbers, x{swap}.split().map({f}) reads each")),
         '\u{a0}' => "no-break spaces (U+00A0)",
         '\u{202f}' => "narrow no-break spaces (U+202F)",
         '\u{2009}' => "thin spaces (U+2009)",
@@ -1160,8 +1165,6 @@ fn grouped_hint(t: &str, int: bool) -> Option<String> {
         ',' => "commas",
         _ => "points",
     };
-    let (and, swap) = if decimal == Some(',') { (" and a decimal comma", ".replace(\",\", \".\")") } else { ("", "") };
-    let f = if int && decimal.is_none() { "int" } else { "float" };
     Some(format!("the text has {name} between thousands{and}: {f}(x.replace(\"{}\", \"\"){swap})", char_text(sep)))
 }
 

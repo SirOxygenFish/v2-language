@@ -145,6 +145,16 @@ int v2_order(V a, V b, const char *op, int *out) {
 
 static const char *OPS[] = {"+", "-", "*", "/", "%", "**", "==", "!=", "<", ">", "<=", ">=", "in", "not in"};
 
+/* Whether v is text that float() reads. */
+static int numeral(V v) {
+    if (v.t != T_STR) return 0;
+    const char *p = ((Str *)v.o)->p;
+    size_t n = ((Str *)v.o)->len;
+    double x;
+    v2_trim(&p, &n);
+    return v2_parse_f64(p, n, &x);
+}
+
 static int unsupported(const char *op, V a, V b) {
     const char *extra = "";
     int seq_a = a.t == T_STR || a.t == T_LIST || a.t == T_BYTES, seq_b = b.t == T_STR || b.t == T_LIST || b.t == T_BYTES;
@@ -155,7 +165,7 @@ static int unsupported(const char *op, V a, V b) {
     }
     if (a.t == T_NULL || b.t == T_NULL) {
         /* where the null came from is the caller's to say */
-    } else if (!strcmp(op, "*") && ((seq_a && b.t == T_FLOAT) || (a.t == T_FLOAT && seq_b))) {
+    } else if (!strcmp(op, "*") && ((seq_a && b.t == T_FLOAT) || (a.t == T_FLOAT && seq_b)) && !numeral(a) && !numeral(b)) {
         extra = " — repeat with a whole number, as in \"ab\" * 2";
     } else if (!strcmp(op, "+") && a.t == T_LIST && b.t != T_LIST) {
         extra = " — add an item with xs.push(x), or join lists with xs + [x]";

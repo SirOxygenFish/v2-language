@@ -5,7 +5,6 @@
 #include <stdio.h>
 
 int v2_numeric(uint32_t c);
-int v2_parse_f64(const char *t, size_t n, double *x);
 
 /* -- text helpers ------------------------------------------------------------------------------- */
 
@@ -39,10 +38,18 @@ static int has_cp(T t, uint32_t c) {
     return 0;
 }
 
-static size_t count_byte(T t, char c) {
-    size_t k = 0;
-    for (size_t i = 0; i < t.n; i++) k += t.p[i] == c;
-    return k;
+/* The next part of t between white space, from *i on; one of no bytes at the end. */
+static T next_part(T t, size_t *i) {
+    size_t from = *i, to = *i;
+    while (to < t.n) {
+        size_t k = to;
+        int space = v2_is_space(v2_utf8_next(t.p, t.n, &k));
+        if (space && to > from) break;
+        to = k;
+        if (space) from = to;
+    }
+    *i = to;
+    return (T){t.p + from, to - from};
 }
 
 /* t with each `from` (a code point) as `to` (text): into b, which is cleared first. */
@@ -116,13 +123,17 @@ static int grouped_hint(T t, int is_int, Buf *h) {
             return 0;
     }
     if (groups == 1 && !decimal && (sep == '.' || sep == ',')) return 0;
-    const char *name = sep == ' ' ? "spaces" : sep == 0xA0 ? "no-break spaces (U+00A0)" : sep == 0x202F ? "narrow no-break spaces (U+202F)"
+    const char *name = sep == 0xA0 ? "no-break spaces (U+00A0)" : sep == 0x202F ? "narrow no-break spaces (U+202F)"
                      : sep == 0x2009 ? "thin spaces (U+2009)" : sep == '\'' ? "apostrophes" : sep == 0x2019 ? "apostrophes (U+2019)"
                      : sep == ',' ? "commas" : "points";
-    const char *f = is_int && !decimal ? "int" : "float";
+    const char *f = is_int && !decimal ? "int" : "float", *swap = decimal == ',' ? ".replace(\",\", \".\")" : "";
+    if (sep == ' ') { /* `640 480`: one number, or two */
+        v2_buf_fmt(h, "if the spaces are between thousands, %s(x.replace(\" \", \"\")%s) reads it; if they are between numbers, x%s.split().map(%s) reads each", f, swap, swap, f);
+        return 1;
+    }
     v2_buf_fmt(h, "the text has %s between thousands%s: %s(x.replace(\"", name, decimal == ',' ? " and a decimal comma" : "", f);
     char_text(h, sep);
-    v2_buf_fmt(h, "\", \"\")%s)", decimal == ',' ? ".replace(\",\", \".\")" : "");
+    v2_buf_fmt(h, "\", \"\")%s)", swap);
     return 1;
 }
 
@@ -267,11 +278,19 @@ static int number_hint(T t, int is_int, Buf *h) {
             size_t at = i;
             if (!is_space(v2_utf8_next(t.p, t.n, &i))) v2_buf_add(&tmp, t.p + at, i - at);
         }
-        const char *lastc = memrchr(t.p, ',', t.n), *lastp = memrchr(t.p, '.', t.n);
+        int parts = 0, numbers = 0, ints = 0, digits = 0;
+        size_t next = 0;
+        for (T p; (p = next_part(t, &next)).n; parts++) {
+            numbers += number(p);
+            ints += parses_i64(p);
+            for (size_t k = 0, had = 0; k < p.n && !had; k++) digits += had = p.p[k] >= '0' && p.p[k] <= '9';
+        }
         char mark;
         Buf whole = {0};
-        if (tmp.len < t.n && number((T){tmp.p, tmp.len})) {
-            v2_buf_fmt(h, "%s() reads digits without spaces between them: %s(x", f, f);
+        if (parts > 1 && numbers == parts) {
+            v2_buf_fmt(h, "the text has %d numbers: x.split().map(%s) reads each", parts, ints == parts ? f : "float");
+        } else if (tmp.len < t.n && number((T){tmp.p, tmp.len}) && digits == 1) {
+            v2_buf_fmt(h, "%s() reads a number without spaces in it: %s(x", f, parses_i64((T){tmp.p, tmp.len}) ? f : "float");
             for (int k = 0; k < 4; k++)
                 if (has_cp(t, sp[k])) {
                     v2_buf_str(h, ".replace(\"");
@@ -279,16 +298,12 @@ static int number_hint(T t, int is_int, Buf *h) {
                     v2_buf_str(h, "\", \"\")");
                 }
             v2_buf_str(h, ")");
-        } else if (lastp && lastc && lastc > lastp && number(replaced(&tmp2, replaced(&tmp, t, '.', ""), ',', ".")))
-            v2_buf_str(h, "the text has points between thousands and a decimal comma: float(x.replace(\".\", \"\").replace(\",\", \".\"))");
-        else if (count_byte(t, '.') > 1 && parses_i64(replaced(&tmp, t, '.', "")))
-            v2_buf_fmt(h, "the text has points between thousands: %s(x.replace(\".\", \"\"))", f);
-        else if (is_int && thousands(t, &mark, &whole)) {
+        } else if (is_int && thousands(t, &mark, &whole)) {
             if (mark == '.')
                 v2_buf_fmt(h, "if the point is between thousands, int(x.replace(\".\", \"\")) reads %s; if it is a decimal point, use float(x), or int(float(x)) to drop what is after the point", whole.p);
             else
                 v2_buf_fmt(h, "if the comma is between thousands, int(x.replace(\",\", \"\")) reads %s; if it is a decimal comma, int(float(x.replace(\",\", \".\"))) drops what is after it", whole.p);
-        } else if (memchr(lead.p, ',', lead.n) && number(replaced(&tmp, lead, ',', ".")))
+        } else if (lead.n && memchr(lead.p, ',', lead.n - 1) && number(replaced(&tmp, lead, ',', ".")))
             v2_buf_str(h, "write the decimal point as a point, as in 3.7: x.replace(\",\", \".\") changes it");
         else if (is_int && !parses_i64(lead) && number(lead)) {
             v2_buf_str(h, "int() reads whole numbers, as in 13: for ");
