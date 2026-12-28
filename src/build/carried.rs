@@ -1409,7 +1409,8 @@ pub(crate) fn artifact(name: &str, library: bool) -> Exec<PathBuf> {
     let path = match kept {
         Some(p) => p,
         None => {
-            let p = crate::config::rundir::run_dir().map_err(|m| flow("IOError", m))?.join(name.replace('/', "-"));
+            // (A copy of the program (5.15) has the same folder.)
+            let p = crate::config::rundir::run_dir().map_err(|m| flow("IOError", m))?.join(format!("{}-{}", name.replace('/', "-"), std::process::id()));
             let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&p).and_then(|mut f| f.write_all(&bytes));
             written.map_err(|e| flow("IOError", format!("cannot write {}: {}", p.display(), crate::syntax::span::os_message(&e))))?;
             p
@@ -1426,8 +1427,8 @@ pub(crate) fn run_path(dir: &str) -> String {
 }
 
 /// `lib` by a link that stands beside one to `dir`, where that has libraries: `run_path` finds those that `lib` links
-/// there, and they find by their own place what stands beside them.
-pub(crate) fn beside_libraries(lib: PathBuf, dir: &std::path::Path) -> PathBuf {
+/// there, and they find by their own place what stands beside them. `file`: the .v2 file, whose folder `dir` is.
+pub(crate) fn beside_libraries(lib: PathBuf, dir: &std::path::Path, file: FileId) -> PathBuf {
     use std::os::unix::fs::symlink;
     let any = std::fs::read_dir(dir).is_ok_and(|all| all.flatten().any(|e| super::trial::is_library(&e.path())));
     // A trial run finds them in the folder of the sources, and packs them from there.
@@ -1435,8 +1436,11 @@ pub(crate) fn beside_libraries(lib: PathBuf, dir: &std::path::Path) -> PathBuf {
         return lib;
     }
     let Ok(run) = crate::config::rundir::run_dir() else { return lib };
-    let to = run.join(format!("libraries{}", lib.display().to_string().replace('/', "-")));
-    let made = std::fs::create_dir(&to).and_then(|()| symlink(dir, to.join("beside"))).and_then(|()| symlink(&lib, to.join("block")));
+    let to = run.join(format!("libraries-{}{}", file.0, lib.display().to_string().replace('/', "-")));
+    // Copies of the program (5.15) have the same folder: what another one made serves this one too, as the name says all that is
+    // in it, and /proc/self is the process that asks.
+    let there = |made: std::io::Result<()>| made.or_else(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) });
+    let made = there(std::fs::create_dir(&to)).and_then(|()| there(symlink(dir, to.join("beside")))).and_then(|()| there(symlink(&lib, to.join("block"))));
     made.map_or(lib, |()| to.join("block"))
 }
 

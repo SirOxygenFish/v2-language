@@ -443,7 +443,8 @@ pub(crate) fn given(v: &Value, to: &CTy) -> String {
 /// After the call (16.8): what C changed, from the copy at `at`, back into its list or dict. `done`: the
 /// copies already copied back during this call's write-back.
 pub(crate) fn copy_back(at: usize, keep: &Keep, done: &mut HashSet<usize>) -> Result<(), String> {
-    let m = &keep.made[&at];
+    // (It has every copy, but the call may have written over V2's memory: that is told as the C library's own finds are, 16.7.)
+    let Some(m) = keep.made.get(&at) else { std::process::abort() };
     done.insert(at);
     let noted = WRITTEN.with_borrow(|w| w.is_some());
     let note = |addr: usize, given: Given| WRITTEN.with_borrow_mut(|w| drop(w.as_mut().map(|w| w.insert(addr, given))));

@@ -10,6 +10,20 @@ use crate::sys;
 
 static RUN_DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
+/// Its path, if `parallel` copied the program (5.15) before anything needed it: the one that does first, a copy or the run,
+/// makes it for all of them.
+static FIXED: OnceLock<PathBuf> = OnceLock::new();
+
+/// Fix its path, unless it is made: the program is about to be copied. The run removes what its copies made there.
+pub fn fix() {
+    if RUN_DIR.get().is_none() && FIXED.get().is_none() {
+        if let Ok(dir) = new_path(&temp_folder()) {
+            crate::engines::process::set_run_dir(dir.clone());
+            let _ = FIXED.set(dir);
+        }
+    }
+}
+
 /// The run dir, created on first need: `v2-{pid}-{32 hex}` in the temp folder.
 pub fn run_dir() -> Result<&'static Path, String> {
     match RUN_DIR.get_or_init(create) {
@@ -20,7 +34,7 @@ pub fn run_dir() -> Result<&'static Path, String> {
 
 /// Remove it, if this run made one (6.5's orderly end; the interrupt path removes it too).
 pub fn remove() {
-    if let Some(Ok(dir)) = RUN_DIR.get() {
+    if let Some(dir) = RUN_DIR.get().and_then(|d| d.as_ref().ok()).or(FIXED.get()) {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -89,10 +103,13 @@ fn create() -> Result<PathBuf, String> {
         };
         format!("cannot create a private temp folder in {}{why}{next}", shown(&base))
     };
+    if let Some(dir) = FIXED.get() {
+        // (Another copy of the program may have made it.)
+        let made = make_private(dir).or_else(|e| if e.kind() == ErrorKind::AlreadyExists { check_private(dir) } else { Err(e) });
+        return made.map(|()| dir.clone()).map_err(|e| fail(Some(&e)));
+    }
     for _ in 0..8 {
-        let bytes = sys::random16().map_err(|e| fail(Some(&e)))?;
-        let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let dir = base.join(format!("v2-{}-{name}", std::process::id()));
+        let dir = new_path(&base).map_err(|e| fail(Some(&e)))?;
         match make_private(&dir) {
             Ok(()) => {
                 crate::engines::process::set_run_dir(dir.clone());
@@ -104,6 +121,12 @@ fn create() -> Result<PathBuf, String> {
         }
     }
     Err(fail(None))
+}
+
+/// A path for one in `base`, which nobody can know before it is made.
+fn new_path(base: &Path) -> std::io::Result<PathBuf> {
+    let name: String = sys::random16()?.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(base.join(format!("v2-{}-{name}", std::process::id())))
 }
 
 /// The run dirs that runs killed outright (SIGKILL) left in `base`: a real folder of this user's
@@ -160,19 +183,22 @@ const NOT_PRIVATE: &str = "its file system can't keep a folder private (a Window
 /// `lstat` must show a real directory of the effective user with exactly that mode (20.3). A
 /// folder that fails is removed again.
 fn make_private(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(dir)?;
-    let check = || -> std::io::Result<()> {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        let m = std::fs::symlink_metadata(dir)?;
-        if !m.is_dir() || !owned_by_me(&m) || m.permissions().mode() & 0o777 != 0o700 {
-            return Err(Error::other(NOT_PRIVATE));
-        }
-        Ok(())
-    };
-    check().inspect_err(|_| {
+    check_private(dir).inspect_err(|_| {
         let _ = std::fs::remove_dir(dir);
     })
+}
+
+/// `make_private`'s two steps after `mkdir`.
+fn check_private(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    let m = std::fs::symlink_metadata(dir)?;
+    if !m.is_dir() || !owned_by_me(&m) || m.permissions().mode() & 0o777 != 0o700 {
+        return Err(Error::other(NOT_PRIVATE));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

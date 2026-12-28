@@ -128,7 +128,7 @@ pub(crate) fn report(call: &Call, e: ErrorValue) {
         // (A copy has no threads of Go's.)
         let _ = e.hint.set(match f.and_then(|f| f.compiled.as_ref()).is_some_and(|c| c.tag == "go") {
             true => "this ends the program: `try` can't catch it".into(),
-            false => "this ends the program: `try` catches it only in a copy of the program, as in try { parallel([x], f) } catch e { … }".into(),
+            false => "this ends the program: to catch it, make the call in a copy of the program, as in try { parallel([x], f) } catch e { … }".into(),
         });
         crate::runtime::builtins::start_line();
         stderr!("{}", render_error(&it.sm, &e));

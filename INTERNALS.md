@@ -250,7 +250,7 @@ On Linux x86_64 compiled code runs as copy-and-patch machine code (`runtime/jit`
 `parallel(items, f, workers: null)` (`runtime/parallel.rs`; `v2rt/parallel.c` step for step) runs `f` over a list snapshot in `fork`ed copies and gives what a loop would: results, output in item order, the first failure in item order.
 - Before forking, output is flushed and the locks a helper thread could hold are taken (stderr's, and `fork_lock` in `process`, `builtins` and `build/carried`). The watchdog tracks copies (`copy_started`, `copy_reaped`) so Ctrl+Z stops them too.
 - A copy: `PR_SET_PDEATHSIG` SIGTERM, stdin `/dev/null`, output to memfds; it can't run blocks, reach workers or call `@go` functions, whose threads aren't copied (`in_copy()`); it ends with `_exit(0)`. Only data comes back. It loads a compiled block that waits (12.7) as the run does; of those that build one, the first holds a lock on the cache's folder and the others wait for it.
-- Native code that crashes, or a Zig panic, in a copy: the report's error is the item's (`died`), sent with what the item printed, and the copy ends with `_exit(0)`, without a core file. Where the report can't be made (16.7), its line is (`crashed`, without the heap): a ForeignError at the call of `parallel`. A copy that ends without a word is an Error.
+- Native code that crashes, or a Zig panic, in a copy: the report's error is the item's (`died`), sent with what the item printed, and the copy ends with `_exit(0)`, without a core file. Where the report can't be made (16.7), its line is (`crashed`, without the heap): a ForeignError at the call of `parallel`. A copy that ends without a word is an Error, and so is a host panic in one, whose memory native code may have written over.
 - The first failing item stops the rest (SIGTERM, SIGKILL after 500 ms).
 
 ---
@@ -852,7 +852,7 @@ Temp files are private and created new (`v2 build`'s staged program too: `put_in
 
 ### 20.3 The private run directory
 
-`<run>` = `v2-{pid}-{32 hex}` in `TMPDIR`'s folder (made absolute, also for the programs that V2 starts in another folder), or in `/tmp` when it is unset or empty; mode 0700, owner-checked. The adapters and run blocks written into it have their modes set too (folder 0700, file 0600), whatever the umask (`rundir::write_new`). Error: `cannot create a private temp folder in {base}`. V2 removes it at every exit that it makes itself (6.5). One left by a hard kill, a native crash, a library's `exit()` or running out of memory (21.2) is removed by the next run that makes its own, once it is 5 s old (`MARGIN`).
+`<run>` = `v2-{pid}-{32 hex}` in `TMPDIR`'s folder (made absolute, also for the programs that V2 starts in another folder), or in `/tmp` when it is unset or empty; mode 0700, owner-checked. The adapters and run blocks written into it have their modes set too (folder 0700, file 0600), whatever the umask (`rundir::write_new`). Error: `cannot create a private temp folder in {base}`. V2 removes it at every exit that it makes itself (6.5). `parallel` fixes its path before it forks (`rundir::fix`): the copies and the run have the one that the first of them to need it makes, and the run removes it. One left by a hard kill, a native crash, a library's `exit()` or running out of memory (21.2) is removed by the next run that makes its own, once it is 5 s old (`MARGIN`).
 
 ## 21. Failure-mode matrix
 
@@ -887,7 +887,7 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 | Bad or oversize frame, out-of-order reply | ProtocolError | 9.11 | killed; Dead |
 | Output below the language level | none | 9.9 | on stderr |
 | Panic or exception in an export | ForeignError (a Zig panic ends the run with 1: 15.9) | 15.4 | library stays |
-| Native crash, `abort()` | ForeignError, never caught | 16.7 | ended by the signal; run dir left |
+| Native crash, `abort()` | ForeignError, caught only around `parallel` (5.15) | 16.7 | ended by the signal; run dir left |
 | Native `exit()` | none | 16.7 | process gone; run dir left |
 | Run engine or program exits non-zero | ExitError | 17.3 | `data.stderr` tail |
 | Run engine or program over `call_timeout` | TimeoutError | 17.3 | tree killed |
@@ -914,10 +914,10 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 | `exit(code)` | none | 6.5 | no `finally`; `bye`, kill after 1 s |
 | Host panic | none | 6.5 | children killed; exit 101 |
 | `parallel` can't fork | Error if no copy | 5.15 | fewer copies |
-| A `parallel` copy is killed | Error | 5.15 | others stopped |
+| A `parallel` copy is killed, or hits a host panic | Error | 5.15 | others stopped |
 | Native code crashes in a `parallel` copy | ForeignError | 5.15 | the item's error |
 | `f` returns non-data, nests past 1,000 | TypeError, ValueError | 5.15 | names the item |
-| A block in a `parallel` copy | Error | 5.15 | workers untouched |
+| A block that runs, or a `@go` one, in a `parallel` copy | Error | 5.15 | workers untouched |
 
 ## 22. Testing and conformance
 

@@ -366,10 +366,6 @@ impl Interp {
         timeouts: Timeouts,
         at: Span,
     ) -> Exec<SessionId> {
-        if crate::runtime::parallel::in_copy() {
-            let what = format!("start {}'s worker", engine.spec.id);
-            return Err(self.raise(crate::runtime::parallel::refused(&what), at));
-        }
         self.check_depth(at)?;
         let key = engine.spec.session_of.clone().unwrap_or_else(|| engine.spec.id.clone());
         // For an adapter without `dup2`: the protocol on two pipes of its own (9.9).

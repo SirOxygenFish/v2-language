@@ -2782,18 +2782,20 @@ fn ctrl_z_stops_the_workers_with_v2() {
     assert_eq!(lines(), 40);
 }
 
-/// 5.15 (9.8's untested paths): a panic in a copy of the program is the run's internal error,
-/// one line and exit 101, as one in the run itself is (6.5).
+/// 5.15 (9.8's untested paths): a panic in a copy of the program, whose memory native code may have written over, is an error
+/// like any other end of a copy; the panic's own line (6.5) is there once.
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_PANIC_COPY trigger exists in debug builds only")]
-fn a_panic_in_a_parallel_copy_exits_101() {
-    let src = "print(\"before\")\nprint(parallel([1, 2, 3], x => { return x }))\nprint(\"after\")\n";
+fn a_panic_in_a_parallel_copy_is_an_error_of_the_call() {
+    let src = "print(\"before\")\ntry { print(parallel([1, 2, 3], x => { return x })) } catch e { print(e.type, e.message) }\nprint(\"after\")\n";
     let (code, out, err, _h) = run_with_files_env(&[("p.v2", src)], &["p.v2"], &[("V2_TEST_PANIC_COPY", "1")]);
-    assert_eq!((code, out.as_str()), (Some(101), "before\n"), "{err}");
+    let want = "before\nError parallel(): the copy of the program running items[0] ended without its result (exit code 101)\nafter\n";
+    assert_eq!((code, out.as_str()), (Some(0), want), "{err}");
     assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_COPY is set (") && err.lines().count() == 1, "{err:?}");
 }
 
-/// 5.15: copies that get to a compiled block together build it once; the others wait for that build.
+/// 5.15: copies that get to a compiled block together build it once; the others wait for that build. So they do in the run
+/// dir where there is no home folder for the cache, and nothing stays there (20.3).
 #[test]
 fn the_copies_of_parallel_build_a_block_once() {
     needs!("c");
@@ -2802,9 +2804,16 @@ fn the_copies_of_parallel_build_a_block_once() {
         ("main.v2", "@c fast {\n    int twice(int n) { return n * 2; }\n    @export { twice }\n}\nimport { twice } from fast\nprint(parallel(range(6), n => twice(n), workers: 6))\n"),
     ]);
     write_files(&home.0, &[("v2.toml", &format!("[lang.c]\nprogram = [\"sh\", \"{}\"]\n", home.0.join("cc.sh").display()))]);
-    let (code, out, err) = run_in_home(&home.0, &["main.v2"], &[]);
-    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "[0, 2, 4, 6, 8, 10]\n", ""));
-    assert_eq!(std::fs::read_to_string(home.0.join("builds")).unwrap(), "built\n");
+    let tmp = home.0.join("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    for env in [&[][..], &[("HOME", "/nonexistent".as_ref()), ("TMPDIR", tmp.as_os_str())]] {
+        let (code, out, err) = run_in_home(&home.0, &["main.v2"], env);
+        assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "[0, 2, 4, 6, 8, 10]\n", ""), "{env:?}");
+        let builds = home.0.join("builds");
+        assert_eq!(std::fs::read_to_string(&builds).unwrap(), "built\n", "{env:?}");
+        std::fs::remove_file(&builds).unwrap();
+    }
+    assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
 }
 
 /// 5.15, 6.5 (9.8's untested paths): Ctrl+Z (SIGTSTP) stops parallel's copies with v2, and
@@ -4189,7 +4198,7 @@ print(\"after\")
     // The line that has `text` first, and its number.
     let line = |text: &str| APP.lines().enumerate().find(|(_, l)| l.contains(text)).map(|(i, l)| (i + 1, l)).unwrap();
     let (top, _) = line("try { run() }");
-    let hint = "  hint: this ends the program: `try` catches it only in a copy of the program, as in try { parallel([x], f) } catch e { … }\n";
+    let hint = "  hint: this ends the program: to catch it, make the call in a copy of the program, as in try { parallel([x], f) } catch e { … }\n";
     let check = |program: &str| {
         let mut wrong = String::new();
         let (mut names, mut caught) = ("copies".to_string(), "before\n".to_string());
@@ -4250,6 +4259,9 @@ print(\"after\")
             caught += &format!("{what} {}\n", error.replace("{at}", &at.to_string()));
         }
         let (status, out, err) = crash(program, &names, &[]);
+        // (Now and then the damaged heap has what the whole report of this one needs: it is at the function's line then.)
+        let at_its_line = format!("frees_twice ForeignError SIGABRT {} ", line("frees_twice(").0);
+        let out = out.replace(&at_its_line, &format!("frees_twice ForeignError SIGABRT {at} "));
         let out: String = out.split_inclusive('\n').zip(caught.split_inclusive('\n')).map(|(l, want)| match (l.split_once("address 0x"), want.contains("0x…")) {
             (Some((a, b)), true) => format!("{a}address 0x…{}", b.trim_start_matches(|c: char| c.is_ascii_hexdigit())),
             _ => l.to_string(),
@@ -10737,7 +10749,9 @@ fn a_built_program_finds_the_library_that_a_block_links() {
     }
     let src = "@c n {\n    int twice(int n);\n    int eight(void) { return twice(4); }\n    @export { eight }\n}\nimport { eight } from n\nprint(eight())\n";
     let ext = "extern \"./libtwice.so\" { int twice(int n); }\nprint(twice(4))\n";
-    write_files(&at("project"), &[("app.v2", src), ("ext.v2", ext)]);
+    // The copies that `parallel` makes load the block each for itself (5.15).
+    let copies = src.replace("print(eight())", "print(parallel(range(6), _ => eight(), workers: 3)[5])");
+    write_files(&at("project"), &[("app.v2", src), ("ext.v2", ext), ("copies.v2", &copies)]);
     let other = TempHome::new();
     let works = |exe: PathBuf| assert_eq!(run_packed(&exe, Some(&other.0), &[], &[]), (Some(0), "8\n".into(), String::new()), "{}", exe.display());
     let (by_name, by_path) = ("\"-L./\", \"-ltwice\"", "\"./libtwice.so\"");
@@ -10745,6 +10759,7 @@ fn a_built_program_finds_the_library_that_a_block_links() {
     for (flags, args, to) in [
         (by_name, &["app.v2"][..], "plain/by_name"),
         (by_path, &["app.v2"], "plain/by_path"),
+        (by_name, &["copies.v2"], "plain/copies"),
         (by_name, &["--pack", "app.v2"], "packed/by_name"),
         (by_path, &["--pack", "app.v2"], "packed/by_path"),
         (by_name, &["--pack", "ext.v2"], "packed/ext"),
@@ -10765,6 +10780,10 @@ fn a_built_program_finds_the_library_that_a_block_links() {
     }
     std::fs::remove_dir_all(at("project")).unwrap();
     made.into_iter().for_each(works);
+    // Nothing that a copy needed there stays in the temp folder (20.3).
+    std::fs::create_dir(at("tmp")).unwrap();
+    assert_eq!(run_packed(&at("plain/copies"), Some(&other.0), &[], &[("TMPDIR", at("tmp").to_str().unwrap())]), (Some(0), "8\n".into(), String::new()));
+    assert_eq!(std::fs::read_dir(at("tmp")).unwrap().count(), 0);
     let fails = |env: &[(&str, &str)], says: &str| {
         let (code, out, err) = run_packed(&at("plain/by_name"), Some(&other.0), &[], env);
         assert!((code, out.as_str()) == (Some(1), "") && err.contains("LibraryError: cannot load the library of block 'n': libtwice.so: ") && err.contains(says), "{err}");

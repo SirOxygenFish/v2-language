@@ -24,7 +24,7 @@ int v2_same_stream(void);
 int v2_in_copy;
 
 #define MAX_DEPTH 1000
-enum { DONE, RAISED, EXITED, PANICKED, LOST };
+enum { DONE, RAISED, EXITED, LOST };
 #define HEAD (4 + 1 + 8 * 3)
 /* How long a stopped copy gets to end on its own before it is killed (6.5). */
 #define STOP_WAIT 0.5

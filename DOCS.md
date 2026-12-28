@@ -805,8 +805,8 @@ the same order, the same error. What differs:
 - An error from `f` (or an `exit()`) ends `parallel` as it ends the loop: the first item, in the items'
   order, whose call fails decides it. Copies busy with later items are stopped and what they printed is
   dropped, but what they did to files stays done. Native code that crashes in a copy is a
-  `ForeignError` there, which `try` catches ([11.7](#117-limits)); a copy that is killed is an `Error`
-  naming its item.
+  `ForeignError` that a `try` around `parallel` catches ([11.7](#117-limits)); a copy that is killed is
+  an `Error` naming its item.
 - A copy reads no standard input, and it can't run a block or call into a language that runs in a
   process of its own (Python, JavaScript, TypeScript, Lua), nor a `@go` function: that's an `Error`, so
   do that part before or after `parallel`. `extern` functions work there, and so do those of a `@c`,
@@ -2171,18 +2171,17 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
 - A crash in native code (a bad pointer, an integer divided by zero, `abort()`) ends the whole V2
   process: native code is not sandboxed. V2 prints it as an uncaught `ForeignError` with the function
   V2 had called, its line and what happened, and the process ends by the signal (exit status 139 in a
-  shell for a bad pointer); `try` can't catch it, except in a copy of the program (below). A crash on
-  a thread that the native code started ends the process without that report. Native code that calls
-  `exit()` ends V2 too.
+  shell for a bad pointer); only a `try` around `parallel` catches it (below). A crash on a thread that
+  the native code started ends the process without that report. Native code that calls `exit()` ends V2
+  too.
 - Exported functions run inside the V2 process, so `call_timeout` doesn't apply to them
   ([14](#14-project-file-v2toml)), and they share standard input with V2's `input()` — don't read
   stdin from them.
 - A Zig panic (an integer overflow, an index out of bounds, `unreachable`, `@panic`) ends the
   program: Zig can't unwind, so V2 prints it as an uncaught `ForeignError` (`foreign_type`
-  `"panic"`) at the call and exits with status 1, and `try` catches it only in a copy of the program
-  (below). Zig blocks build with
-  `-O ReleaseSafe`, which keeps those checks; `flags = ["-O", "ReleaseFast"]` in `[lang.zig]`
-  drops them.
+  `"panic"`) at the call and exits with status 1; only a `try` around `parallel` catches it (below).
+  Zig blocks build with `-O ReleaseSafe`, which keeps those checks; `flags = ["-O", "ReleaseFast"]` in
+  `[lang.zig]` drops them.
 - A Rust block is a release build, where an integer that overflows wraps without an error;
   `flags = ["-C", "overflow-checks=on"]` in `[lang.rust]` makes that a panic.
 - A Go panic in a goroutine of your own that nothing recovers ends the program (Go's rule), and
@@ -2199,7 +2198,7 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
 
 **Surviving a crash.** A crash ends the process it is in, and [`parallel`](#311-builtins) calls its
 function in a copy of the program, a process of its own. A call that may crash goes in there, and the
-crash is an error that `try` catches:
+crash is an error that a `try` around `parallel` catches:
 
 ```v2
 @c risky {
@@ -2227,10 +2226,21 @@ ForeignError SIGSEGV first() crashed: it read through a null pointer
 still here
 ```
 
-Such a call takes less than a millisecond longer, and a few milliseconds in a program that holds
-gigabytes. What it changes, in V2's variables or in the library's memory, stays in the copy: only its
-result comes back, and it must be data. `@go` functions don't run in a copy, and need none: Go's own
-crashes (a nil pointer, an index out of range) are panics, which `try` catches anyway.
+Such a call takes less than a millisecond longer, and up to about 10 ms more for each gigabyte that the
+program holds. What it changes, in V2's variables or in the library's memory, stays in the copy: only
+its result comes back, and it must be data.
+
+- A `try` inside the function that `parallel` calls doesn't see the crash, and its `finally` doesn't
+  run. The first crash ends the whole `parallel`: to keep the results of other items, call
+  `parallel([x], f)` for each, as above.
+- `f` gets one item. For any other call, write a function around it: `parallel([0], _ => add(a, b))[0]`.
+- Not every such mistake crashes. A write past the end of a list can go unnoticed, or leave the copy
+  running for ever.
+- A library that has started threads (OpenMP, a thread pool) can wait for ever in a copy, which has none
+  of them. Call it in copies only, never in the program itself.
+- `@go` functions don't run in a copy. A Go panic in the call itself (a nil pointer, an index out of
+  range) is an error that `try` catches anyway; one in a goroutine of its own, a stack overflow or
+  concurrent writes to a map end the program.
 
 ---
 

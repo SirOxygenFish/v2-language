@@ -632,6 +632,11 @@ impl Interp {
                     Some(owner) => self.registry.resolve_tag(owner).map_err(|f| self.raise(f, at))?,
                     None => e.clone(),
                 };
+                // The same: a copy has the run's own run dir (5.15, 20.3).
+                if crate::runtime::parallel::in_copy() {
+                    let what = format!("start {}'s worker", engine.spec.id);
+                    return Err(self.raise(crate::runtime::parallel::refused(&what), at));
+                }
                 // A custom bridged engine's command is its adapter (17.5): its argv as resolved,
                 // nothing written to the run dir, no variables added.
                 let (argv, env) = if engine.spec.is_bridged_custom() {

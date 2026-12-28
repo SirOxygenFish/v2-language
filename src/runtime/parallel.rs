@@ -280,13 +280,12 @@ mod copies {
     use crate::sys;
 
     /// What a copy says about an item: its result, the error it raised, the code it exited with,
-    /// the panic it hit, native code's crash; and here, a copy that ended without saying.
+    /// native code's crash, a panic of V2's; and here, that it ended without saying.
     const DONE: u8 = 0;
     const RAISED: u8 = 1;
     const EXITED: u8 = 2;
-    const PANICKED: u8 = 3;
-    const CRASHED: u8 = 4;
-    const LOST: u8 = 5;
+    const CRASHED: u8 = 3;
+    const LOST: u8 = 4;
 
     /// A frame's head: the item (u32), the kind, and the lengths of its body, its stdout and its
     /// stderr (u64 each).
@@ -458,6 +457,8 @@ mod copies {
         // away stops the run; another failure waits for the run's end); each copy drops what
         // the run still holds.
         it.out.flush_or_stop();
+        // A block that a copy loads may need the run dir: one for all of them, and the run removes it.
+        crate::config::rundir::fix();
         let board = match Board::new(w) {
             Ok(b) => b,
             Err(e) => return fail("Error", format!("parallel() cannot start its copies: {}", crate::syntax::span::os_message(&e))),
@@ -566,8 +567,6 @@ mod copies {
                 Err(Flow::Error(e))
             }
             EXITED => Err(Flow::Exit(i32::from_le_bytes(s.body[..4].try_into().unwrap()))),
-            // The copy's panic hook wrote its line, which went out with the item's stderr.
-            PANICKED => std::panic::resume_unwind(Box::new(String::from_utf8_lossy(&s.body).into_owned())),
             CRASHED => {
                 let text = String::from_utf8_lossy(&s.body);
                 let (signal, what) = text.split_once(": ").unwrap_or(("", &text));
@@ -752,10 +751,11 @@ mod copies {
                     }
                 },
                 Ok(Err(flow)) => raised(it, flow, at, &mut body),
-                Err(p) => {
-                    let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown panic".into());
-                    body.extend_from_slice(msg.as_bytes());
-                    PANICKED
+                // The panic's hook has said why, which goes with what the item printed. It is the copy's end and not the run's:
+                // native code there may have written over V2's memory.
+                Err(_) => {
+                    body = describe(Some(101 << 8)).into_bytes();
+                    LOST
                 }
             };
             let _ = it.out.flush();

@@ -918,7 +918,7 @@ impl Interp {
             let path = carried::artifact(&carried::unit_entry(b.unit_id), library).map_err(|f| self.raise(f, at))?;
             let exports = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
             // (A library is in memory: no entry of the cache.)
-            let (path, entry) = if library { (carried::beside_libraries(path, &dir), PathBuf::new()) } else { (path.clone(), folder_of(&path)) };
+            let (path, entry) = if library { (carried::beside_libraries(path, &dir, b.unit_id.file), PathBuf::new()) } else { (path.clone(), folder_of(&path)) };
             return Ok(Rc::new(Artifact { path, entry, cached: false, fresh: true, library, exports }));
         }
         // A Rust block's crates (15.7): built by cargo.
@@ -1574,7 +1574,8 @@ impl Interp {
         let dir = crate::config::rundir::run_dir().map_err(|m| self.raise(flow("IOError", m), at))?.join("reloaded");
         let _ = std::fs::create_dir_all(&dir);
         let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
-        let copy = dir.join(format!("{n}-{}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+        // (A copy of the program (5.15) has the same folder.)
+        let copy = dir.join(format!("{}-{n}-{}", std::process::id(), path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
         std::fs::copy(path, &copy).map_err(|e| self.raise(flow("IOError", format!("cannot copy {}: {}", path.display(), crate::syntax::span::os_message(&e))), at))?;
         Ok(copy)
     }
