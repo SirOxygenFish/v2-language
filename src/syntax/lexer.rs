@@ -247,11 +247,15 @@ pub fn lex(sm: &SourceMap, file: FileId) -> Result<Vec<Token>, Diag> {
     let (error, bar) = (lx.run().err(), lx.bar.take());
     // At a bracket that closes nothing: the mistake may be a missing one before it (`if x > 2`
     // without its `{`), which the parser finds (3.3). At a `|`, a type (`let x: str | null`).
-    let before = (bar.is_some() || error.as_ref().is_some_and(|d| d.message.starts_with("unmatched"))).then(|| {
+    let starts = |text: &str| error.as_ref().is_some_and(|d| d.message.starts_with(text));
+    // (A `}` that meets the `(` or `[` around such code: for that missing `{` only, as it names the open bracket itself.)
+    let meets = bar.is_none() && starts("found `}`");
+    let before = (bar.is_some() || meets || starts("unmatched")).then(|| {
         lx.toks.push(Token { tok: Tok::Eof, span: lx.span_here(1) });
         super::parser::error_before_end(sm, std::mem::take(&mut lx.toks), error.as_ref())
     });
-    [before.flatten(), error, bar].into_iter().flatten().min_by_key(|d| d.span.lo).map_or(Ok(lx.toks), Err)
+    let before = before.flatten().filter(|d| !meets || d.message.starts_with("expected {"));
+    [before, error, bar].into_iter().flatten().min_by_key(|d| d.span.lo).map_or(Ok(lx.toks), Err)
 }
 
 struct Lexer<'a> {
@@ -2371,6 +2375,18 @@ let n = names
             assert_eq!(told(src), ("unmatched `}`".into(), place, None), "{src}");
         }
         assert_eq!(err("if (x > 2)) {\n}"), "unmatched `)`");
+        // In a call's `( )` or a list's `[ ]` the `}` too many meets that bracket. It is told, unless a `{` is missing before it.
+        for (src, message, place) in [
+            ("let ys = xs.map(x => {\n    if x > 1\n        print(x)\n    }\n    return x\n})\n", line_end, (2, 13)),
+            ("parallel(names, name => {\n    for i in 0..3\n        print(i)\n    }\n}, workers: 2)\n", line_end, (2, 18)),
+            ("let fs = [\n    x => {\n        while x > 2\n            x -= 1\n        }\n    }\n]\n", line_end, (3, 20)),
+            ("xs.map(x => {\n    print(x\n    let y = 2\n})\n", "found `}` but `(` opened at 2:10 is still open", (4, 1)),
+            ("xs.map(x => {\n    let 5\n    print(x\n})\n", "found `}` but `(` opened at 3:10 is still open", (4, 1)),
+            ("print(max(1, 2}\n", "found `}` but `(` opened at 1:10 is still open", (1, 15)),
+        ] {
+            let (m, at, _) = told(src);
+            assert_eq!((m.as_str(), at), (message, place), "{src}");
+        }
         // A block that a missing or extra brace of its own ended early: where that was.
         let early = |src: &str| diag(src).notes.into_iter().map(|(text, at)| (text, at.line, at.col)).collect::<Vec<_>>();
         assert_eq!(early("@js m {\n    function f() {\n        return 1\n    }\n    }\n    @export { f }\n}\n"), [("the @js block ended here".to_string(), 5, 5), ("this `}` closes nothing".to_string(), 7, 1)]);
