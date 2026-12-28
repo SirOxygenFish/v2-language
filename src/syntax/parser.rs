@@ -340,7 +340,7 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         }
         // `if len(x) => 1 {`, `else => {`, `catch e => {`.
         (_, _, Some(Op::FatArrow)) if opener.is_none() && matches!(toks[start].tok, Tok::Kw(Kw::If | Kw::Elif | Kw::Else | Kw::While | Kw::For | Kw::Try | Kw::Catch | Kw::Finally)) => {
-            arrow_hint(toks, i, sm, "if")
+            arrow_hint(toks, i, "if")
         }
         // `f(x) => …`: something other than parameters before `=>`.
         (_, _, Some(Op::FatArrow)) => "the parameters come before =>: x => x * 2, or (a, b) => a + b".into(),
@@ -808,8 +808,8 @@ fn anonymous_function_before(toks: &[Token], i: usize) -> bool {
 
 /// Where the head that goes on after `toks[i]` with a type or a value ends: at the body's `{`, on that
 /// line or below it, or at Python's `:`. (After the `>` of `list<int>` the lexer takes the `{` for a
-/// dict's, and it stops at the `|` of `int | str {`.)
-fn head_end(toks: &[Token], i: usize, sm: &SourceMap) -> Option<usize> {
+/// dict's.)
+fn head_end(toks: &[Token], i: usize) -> Option<usize> {
     let line = toks[i].span.line;
     // (The `{` of `: if a {` and of `=> f() else {` is another head's.)
     let goes_on = |&k: &usize| match toks[k].tok {
@@ -819,18 +819,14 @@ fn head_end(toks: &[Token], i: usize, sm: &SourceMap) -> Option<usize> {
     (i + 1..toks.len()).take_while(goes_on).find(|&k| match toks[k].tok {
         Tok::LBrace(kind) => (kind == BraceKind::Body || matches!(toks[k - 1].tok, Tok::Op(Op::Gt) | Tok::Newline)) && around(toks, k).0.is_none(),
         Tok::Op(Op::Colon) => toks.get(k + 1).is_none_or(|t| matches!(t.tok, Tok::Eof) || t.span.line > line),
-        Tok::Eof => {
-            let rest = sm.file(toks[k].span.file).text[toks[k].span.lo as usize..].lines().next().unwrap_or_default();
-            rest.contains('{') || rest.trim_end().ends_with(':')
-        }
         _ => false,
     })
 }
 
 /// For the `=>` at `toks[i]` in a body's head: `if x == 1 => {`; `if len(x) => 1 {`, a comparison;
 /// `if x == 1 => print(1)`, which could be either.
-fn arrow_hint(toks: &[Token], i: usize, sm: &SourceMap, what: &str) -> String {
-    match head_end(toks, i, sm) {
+fn arrow_hint(toks: &[Token], i: usize, what: &str) -> String {
+    match head_end(toks, i) {
         Some(end) if end == i + 1 => "leave out the =>: a body starts with {".into(),
         Some(_) => format!("V2 compares with >=, as in {what} x >= 3 {{ ... }}"),
         None => "a body starts with {, not with =>".into(),
@@ -1435,7 +1431,7 @@ impl<'a> Parser<'a> {
         // `if x => 1 {`, meant as `>=`; `if x => {`.
         if let (ExprKind::Func(_), Some(arrow)) = (&cond.kind, (first..self.pos).find(|&k| matches!(self.toks[k].tok, Tok::Op(Op::FatArrow)))) {
             let d = Diag::new("this condition is a function, which is always true", self.toks[arrow].span);
-            return Err(d.hint(arrow_hint(&self.toks, arrow, self.sm, what)));
+            return Err(d.hint(arrow_hint(&self.toks, arrow, what)));
         }
         Ok(cond)
     }
@@ -1496,7 +1492,7 @@ impl<'a> Parser<'a> {
         // After a type (`: number {`, `-> int:`) the head ends, but not after `: return a` or `-> a + 1`;
         // Go's `int {` looks like Java's `throws {`.
         let form = |why: &str| Some(format!("{why}: write func {}({}) {{ … }}", name.text, as_written(self)));
-        let typed = head_end(&self.toks, self.pos, self.sm).is_some();
+        let typed = head_end(&self.toks, self.pos).is_some();
         let hint = match (self.peek(), self.peek_at(1), self.peek_at(2)) {
             (Tok::Op(Op::Colon), Tok::LBrace(_), _) | (Tok::Op(Op::Minus), Tok::Op(Op::Gt), Tok::LBrace(_)) => form(NOTHING_BETWEEN),
             (Tok::Op(Op::Colon), ..) if !typed => Some(COLON_HINT.into()),
