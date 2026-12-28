@@ -22,3 +22,6 @@ exit(3) | {"exit_code": 3}
 exit(0) | {"exit_code": 0}
 exit(1) | {"exit_code": 1}
 exit(1) | {"exit_code": 1}
+exit(5) | {"exit_code": 5}
+exit(-2147483648) | {"exit_code": -2147483648}
+exit(-1) | {"exit_code": -1}

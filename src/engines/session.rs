@@ -865,7 +865,7 @@ impl Interp {
                         self.out.discard();
                         self.out.lost.get_or_insert(lost.message.clone());
                     }
-                    return Err(match self.foreign_error_at(s, &e, 0, Some(at)) {
+                    return Err(match self.foreign_error_at(s, &e, 0, at) {
                         Ok(err) => self.raise(Flow::Error(err), at),
                         Err(what) => self.protocol_violation(s, &what, &line, at),
                     });
@@ -1030,8 +1030,9 @@ impl Interp {
     /// An `err` from the worker as a V2 error (9.6), with its chained causes: located at its
     /// innermost frame in a block, with the foreign frames before V2's (12.6). A V2 error that went
     /// through the worker comes back as it was, location and trace included.
-    /// `at`: the V2 call site, whose frames follow the foreign ones; `None` for a cause.
-    fn foreign_error_at(&mut self, s: SessionId, e: &Map<String, Json>, depth: usize, at: Option<Span>) -> Result<Rc<ErrorValue>, String> {
+    /// `at`: the V2 call site, whose frames follow the foreign ones, but not a cause's (`depth` from 1).
+    fn foreign_error_at(&mut self, s: SessionId, e: &Map<String, Json>, depth: usize, at: Span) -> Result<Rc<ErrorValue>, String> {
+        let called = (depth == 0).then_some(at);
         if let Some(tag) = e.get("v2").filter(|t| !t.is_null()) {
             let mut err = match self.wire(s).decode(tag)? {
                 Value::Error(err) => err,
@@ -1054,7 +1055,7 @@ impl Interp {
                 let mut old: Vec<Rc<str>> = x.trace.take().map(|t| t.to_vec()).unwrap_or_default();
                 if old.is_empty() {
                     // Never raised in V2: this is its first raise (5.9).
-                    old = at.map_or_else(Vec::new, |at| self.trace_at(at).to_vec());
+                    old = called.map_or_else(Vec::new, |at| self.trace_at(at).to_vec());
                 }
                 let keep = old.len().saturating_sub(self.call_depth() + 1);
                 let trace: Vec<Rc<str>> = old[..keep].iter().cloned().chain(foreign).chain(old[keep..].iter().cloned()).collect();
@@ -1120,18 +1121,18 @@ impl Interp {
             let _ = err.span.set(span);
             err.lang = Some(lang.into());
             // In a function that V2 calls the names are the file's; `unit_ran` has those of a block being run.
-            if innermost && at.is_some() && b.directives.exports.is_some() {
+            if innermost && called.is_some() && b.directives.exports.is_some() {
                 self.hint_missing_name(&b, &err, |name| self.held_at_top(b.unit_id.file, name));
             }
         }
         let mut trace = frames.frames;
-        if let Some(at) = at {
+        if let Some(at) = called {
             trace.extend(self.trace_at(at).iter().cloned());
         }
         let _ = err.trace.set(trace.into());
         if let Some(cause) = e.get("cause").filter(|c| !c.is_null() && depth < MAX_CAUSES) {
             let cause = cause.as_object().ok_or("an 'err' with a bad 'cause'")?;
-            err.cause = Value::Error(self.foreign_error_at(s, cause, depth + 1, None)?);
+            err.cause = Value::Error(self.foreign_error_at(s, cause, depth + 1, at)?);
         }
         Ok(Rc::new(err))
     }

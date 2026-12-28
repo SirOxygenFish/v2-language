@@ -7,3 +7,4 @@ outer | TypeError 43 ["outer (trace_lines.v2:43, in @js chain)"]
 SyntaxError 60 21
 SyntaxError 67 36
 after the separators: 5 75 15 boom (trace_lines.v2:75, in @js sep)
+39 63

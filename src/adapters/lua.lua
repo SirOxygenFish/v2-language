@@ -1859,6 +1859,7 @@ os.exit = function(...)
   local code = ...
   local shown = select("#", ...) == 0 and "" or tostring(code)
   local n = (code == nil or code == true) and 0 or (code == false and 1) or math.tointeger(code) or 1
+  n = (n + 0x80000000) % 0x100000000 - 0x80000000 -- the 32 bits that Lua itself takes of it
   error({message = "os.exit(" .. shown .. ") can't end V2's Lua worker; raise an error instead, or end the program"
     .. " with V2's exit(" .. n .. ")", exit_code = n}, 2)
 end

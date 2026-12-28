@@ -11,6 +11,9 @@ fields(() => @py { raise V2Error })
 fields(() => @py { raise V2Error("no such user", data={"id": 3}) })
 fields(() => @py { raise V2Error("ValueError", message="bad age") })
 fields(() => @py { raise V2Error(type="ValueError") })
+fields(() => @py { raise V2Error("bad age", type="ValueError") })
+// A mistake in its arguments is told with its own name.
+try { @py { raise V2Error("bad age", code=3) } } catch e { print(e.message.split(" ")[0]) }
 fields(() => @js { throw new V2Error("no such user") })
 fields(() => @js { throw new V2Error("no such user", { cause: new Error("offline") }) })
 fields(() => @js { throw new V2Error("ValueError", "bad age") })

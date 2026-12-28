@@ -35,18 +35,18 @@ impl Interp {
 
     /// The block of engine `key` whose body covers `line` of a file that has run; when one-line
     /// blocks share the line, the one that runs, whose tag is at `at`, else the first (2.3).
-    fn block_at(&self, file: FileId, line: u32, key: &str, at: Option<Span>) -> Option<&Rc<EngineBlock>> {
+    fn block_at(&self, file: FileId, line: u32, key: &str, at: Span) -> Option<&Rc<EngineBlock>> {
         let covers = |b: &&Rc<EngineBlock>| {
             let first = b.loc.body_first_line;
             (first..first.saturating_add(b.loc.line_count.max(1))).contains(&line) && self.engine_key(&b.tag.text).as_deref() == Some(key)
         };
         let bodies = &self.files.get(&file)?.bodies;
-        bodies.iter().find(|b| at == Some(b.tag.span) && covers(b)).or_else(|| bodies.iter().find(covers))
+        bodies.iter().find(|b| at == b.tag.span && covers(b)).or_else(|| bodies.iter().find(covers))
     }
 
     /// The frames of `e` (an `err.error`, 9.6) from session `s`: each `trace` entry printed as
     /// 2.5 says, or with no `trace` the lines of `text`. `at`: the V2 call site.
-    pub(crate) fn foreign_frames(&self, s: SessionId, e: &Map<String, Json>, at: Option<Span>) -> Frames {
+    pub(crate) fn foreign_frames(&self, s: SessionId, e: &Map<String, Json>, at: Span) -> Frames {
         let tag = self.sessions[s].key.clone();
         let mut out = Frames { frames: Vec::new(), at: None };
         let trace = e.get("trace").and_then(Json::as_array).filter(|t| !t.is_empty());

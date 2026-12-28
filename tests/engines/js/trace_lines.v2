@@ -82,3 +82,5 @@ try {
 } catch e {
     print(e.message, e.line, e.col, e.trace[0])
 }
+// Of two blocks on a line, the one that ran has the error's place, and its cause's.
+try { let x = [@js { 1 }, @js { throw new Error("a", { cause: new Error("b") }) }] } catch e { print(e.col, e.cause.col) }

@@ -135,12 +135,14 @@ if __name__ == "__main__":
     def v2error(type=None, message=None, data=None, lang=None, foreign_type=None):
         return "Error" if type is None else type, "" if message is None else message, data, lang, foreign_type
 
+    v2error.__qualname__ = "V2Error"  # Python's name for it in an error about its arguments
+
     class V2Error(Exception):
         """Raised when a call into V2 fails or is refused (9.6, 9.8, 14.2)."""
 
         def __init__(self, *args, **named):
             if len(args) == 1 and "message" not in named:  # it is the message, as for any other exception
-                args = (None, *args)
+                args, named["message"] = (), args[0]
             self.type, self.message, self.data, self.lang, self.foreign_type = v2error(*args, **named)
             Exception.__init__(self, self.message)
             self._v2 = None  # the `error` tag it came as, sent back unchanged (9.6)
@@ -1010,7 +1012,8 @@ if __name__ == "__main__":
         limit = getattr(sys, "tracebacklimit", None)
         while tb is not None and (limit is None or len(out) < limit):
             code, line, col = tb.tb_frame.f_code, None, None
-            if hasattr(code, "co_positions") and tb.tb_lasti >= 0:  # Python 3.11+
+            # Python 3.11+. (The adapter's own frames, which `frames` leaves out, are long functions: each look goes over all before it.)
+            if hasattr(code, "co_positions") and tb.tb_lasti >= 0 and not internal(code.co_filename or ""):
                 line, _, col, _ = next(itertools.islice(code.co_positions(), tb.tb_lasti // 2, None))
             out.append((code.co_filename or "", tb.tb_lineno if line is None else line, code.co_name, col))
             tb = tb.tb_next

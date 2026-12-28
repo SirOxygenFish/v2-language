@@ -5,6 +5,8 @@ Error |  | null
 Error | no such user | null
 ValueError | bad age | null
 ValueError |  | null
+ValueError | bad age | null
+V2Error()
 Error | no such user | null
 Error | no such user | null
 ValueError | bad age | null

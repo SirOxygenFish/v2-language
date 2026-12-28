@@ -30,6 +30,9 @@ advice(() => @lua { os.exit(3) })
 advice(() => @lua { os.exit() })
 advice(() => @lua { os.exit(false) })
 advice(() => @lua { os.exit("no config file") })
+advice(() => @lua { os.exit(2 ^ 40 + 5) })
+advice(() => @lua { os.exit(2 ^ 31) })
+advice(() => @lua { os.exit(-1) })
 // What the third one says, done.
 try {
     @py { import sys; sys.exit("no config file") }
