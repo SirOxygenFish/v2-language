@@ -1953,7 +1953,7 @@ fn result_json(v: &Value) -> Result<String, String> {
 /// array; the result's JSON text (valid until the next call into V2 on this thread), or NULL
 /// with `v2_last_error()` set.
 unsafe extern "C" fn host_call(unit: u64, route: *const c_char, args: *const c_char) -> *const c_char {
-    crate::ffi::crash::now(crate::ffi::crash::Stage::V2);
+    crate::ffi::crash::now(crate::ffi::crash::Stage::Reads);
     // Wrapped whole: no panic, not even a thread-local's, unwinds into C frames.
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match host_call_inner(unit, route, args) {
         Ok(p) => p,
@@ -2013,6 +2013,7 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
             Err(why) => return Err(format!("ConvertError: args_json {why}")),
         }
     };
+    crate::ffi::crash::now(crate::ffi::crash::Stage::V2);
     let at = at.expect("a native call's place");
     if it.xdepth >= crate::engines::session::MAX_XDEPTH {
         return Err(format!("RecursionError: cross-language call depth limit ({}) exceeded", crate::engines::session::MAX_XDEPTH));

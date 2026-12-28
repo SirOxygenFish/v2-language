@@ -4058,11 +4058,23 @@ fn a_crash_in_native_code_says_where() {
     static void *other(void *p) { return (void *)(long)*(volatile int *)p; }
     void threads(void) { pthread_t t; pthread_create(&t, 0, other, 0); pthread_join(t, 0); }
     int forks(void) { int st; pid_t p = fork(); if (!p) reads(0); waitpid(p, &st, 0); return WTERMSIG(st); }
+    struct page { char body[4000]; const char *title; };
+    const char *spoils(int n) {
+        struct page *p = malloc(sizeof *p);
+        p->title = \"a title\";
+        memset(p->body, 'x', n);
+        return p->title;
+    }
+    int asks(const char *(*name)(int)) { return name(1)[0]; }
+    int sends(void) { return told((const char *)0x10) != 0; }
+    @import { told } from v2
+    @export { spoils, asks, sends }
     @export { reads, writes, wild, divides, endless, aborts, overruns, literal, mapped, bad_text, inside, gives, where, calls }
     @export { frees_twice, stuck, hands_on, survives, ticks, threads, forks }
 }
 import { reads, writes, wild, divides, endless, aborts, overruns, literal, mapped, bad_text, inside, gives, where, calls } from @c
-import { frees_twice, stuck, hands_on, survives, ticks, threads, forks } from @c
+import { frees_twice, stuck, hands_on, survives, ticks, threads, forks, spoils, asks, sends } from @c
+func told(x) { }
 extern \"c\" as c { unsigned long strlen(const char *s); }
 let what = args()[0]
 print(\"before\")
@@ -4088,6 +4100,9 @@ func run() {
     if what == \"stuck\" { stuck() }
     if what == \"threads\" { threads() }
     if what == \"forks\" { print(forks()) }
+    if what == \"spoils\" { spoils(5000) }
+    if what == \"asks\" { asks(n => \"abc\") }
+    if what == \"sends\" { sends() }
     if what == \"strlen\" { c.strlen(null) }
 }
 try { run() } catch e { print(\"caught\", e) }
@@ -4124,9 +4139,10 @@ print(\"after\")
             ("literal", libc::SIGSEGV, "SIGSEGV", "literal() crashed: it wrote to address 0x…, which is read-only (a string literal, or past the end of an array?)"),
             ("mapped", libc::SIGBUS, "SIGBUS", "mapped() crashed: it used a part of a mapped file that isn't there (the file is too short, or the disk full?)"),
             // V2's own steps with what a function gives it.
-            ("bad_text", libc::SIGSEGV, "SIGSEGV", "V2 crashed as it read what bad_text() gave it (a bad pointer, or text without its closing zero?)"),
-            ("gives", libc::SIGSEGV, "SIGSEGV", "V2 crashed as it read what gives() gave it (a bad pointer, or text without its closing zero?)"),
-            ("inside", libc::SIGABRT, "SIGABRT", "V2 couldn't free the text inside() returned: it has to come straight from malloc, with nothing written past its end (or be a literal or a static buffer)"),
+            ("bad_text", libc::SIGSEGV, "SIGSEGV", "V2 crashed on what bad_text() gave it or wrote (a bad pointer, text without its closing zero, or a write past the end of a list?)"),
+            ("gives", libc::SIGSEGV, "SIGSEGV", "V2 crashed on what gives() gave it or wrote (a bad pointer, text without its closing zero, or a write past the end of a list?)"),
+            ("sends", libc::SIGSEGV, "SIGSEGV", "V2 crashed on what sends() gave it or wrote (a bad pointer, text without its closing zero, or a write past the end of a list?)"),
+            ("inside", libc::SIGABRT, "SIGABRT", "V2 couldn't free the text inside() returned: as a char* it has to be a new one from malloc each time, with nothing written past its end; return a text that C keeps as const char*"),
             // A handler of C's own that gives V2's the signal's number only.
             ("hands_on", libc::SIGSEGV, "SIGSEGV", "hands_on() crashed"),
             // A timer whose signal is the one that V2 limits the report's time with.
@@ -4159,14 +4175,23 @@ print(\"after\")
         let first = format!("app.v2:{call}:{col}: ForeignError: SIGSEGV: V2 crashed on this pointer: it read address 0x5004 (through a null pointer?)\n");
         assert!(status.signal() == Some(libc::SIGSEGV) && err.starts_with(&first) && err.ends_with(&format!("  at run (app.v2:{call})\n  at app.v2:{top}\n")), "{program}: {status:?} {err}");
         // The report may need a lock that isn't free: the heap's, held by the glibc code that calls abort(), or stdout's,
-        // held for good. Then its first line is all there is.
+        // held for good; or the crash may have damaged the heap, so that glibc stops the report. Then its first line
+        // is all there is.
         let began = Instant::now();
-        for (what, sig, line_end) in [("frees_twice", libc::SIGABRT, "SIGABRT: frees_twice() called abort()"), ("stuck", libc::SIGSEGV, "SIGSEGV: stuck() crashed: it read through a null pointer")] {
+        for (what, sig, line_end) in [
+            ("frees_twice", libc::SIGABRT, "SIGABRT: frees_twice() called abort()"),
+            ("stuck", libc::SIGSEGV, "SIGSEGV: stuck() crashed: it read through a null pointer"),
+            ("spoils", libc::SIGSEGV, "SIGSEGV: V2 crashed on what spoils() gave it or wrote (a bad pointer, text without its closing zero, or a write past the end of a list?)"),
+        ] {
             let (status, _, err) = crash(program, what, &[]);
             let first = format!("app.v2:{}:5: ForeignError: {line_end}\n", line(&format!("{what}(")).0);
             assert!(status.signal() == Some(sig) && err.contains(&first) && (what != "stuck" || err == first), "{program}: {status:?} {err}");
         }
         assert!(began.elapsed() < Duration::from_secs(30), "{program}: {:?}", began.elapsed());
+        // C got NULL for what a callback raised, and used it.
+        let (status, _, err) = crash(program, "asks", &[]);
+        let cause = "\n  caused by: ConvertError: a callback's result: C would keep a copy that is gone when the callback returns; return a native pointer, as from C's strdup\n";
+        assert!(status.signal() == Some(libc::SIGSEGV) && err.contains("asks() crashed: it read through a null pointer\n") && err.ends_with(cause), "{program}: {status:?} {err}");
         // C's handler jumps out once V2's has reported: the program goes on, past that second too, to its next crash.
         let (status, _, err) = crash(program, "survives", &[]);
         assert!(status.signal() == Some(libc::SIGFPE) && err.contains("survives() crashed: it read through") && err.contains("divides() crashed: it divided"), "{program}: {status:?} {err}");
