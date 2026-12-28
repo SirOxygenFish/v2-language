@@ -9,8 +9,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | | |
 | --- | --- |
 | **Current phase** | None: Phases 0 to 15 are done |
-| **Next task** | Releasing 0.3.1 (Phase 15). Then undecided: what 0.4.0 takes from "Open" and "Plans" |
-| **Released** | v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
+| **Next task** | Undecided: what 0.4.0 takes from "Open" and "Plans" |
+| **Released** | v0.3.1 (2026-12-28: Phase 15). v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-28 |
 
 ## What V2 is made of
@@ -331,7 +331,7 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
       was tried on alpha.2 and on this build: 82 of 116 claims held as they were, 32 were
       made exact before it went out.
 
-## Phase 15: what V2 says when something goes wrong (0.3.1)
+## Phase 15: what V2 says when something goes wrong (0.3.1, done 2026-12-28)
 
 - [x] **15.1** A check of the errors and of how V2 handles them (2026-12-28): 14,239 programs with
       mistakes in the syntax, at run time, in `try`, on the command line and in `v2.toml`, in the
@@ -361,6 +361,12 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
     key belongs.
 - [x] **15.3** Readers who hadn't written the fixes tried to break them, in four rounds: 79 more places
       where a fix fell short or its new advice was wrong. Fixed too, with tests.
+- [x] **15.4** v0.3.1 published 2026-12-28: the tag is on `6f767b0`, its files were built from that
+      commit by release.yml. Each of the 71 claims of the notes was tried on 0.3.0 and on this
+      build: 55 held, 15 were made exact, and one shows only with an older Lua, which CI has. That
+      found two more faults, fixed before it went out: a fatal error of Go's own ended with exit code
+      4 and a second error (`cccb44e`), and a missing `{` inside a call was told at the call's end
+      (`08fded7`).
 
 ## Open
 
@@ -386,11 +392,15 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
   - a first run takes 2.1 times Node's time at the median, 25 at worst (closures);
   - a built program's call into a compiled block or an `extern` takes 1 µs when a list or dict goes
     with it, a run's 0.3, as those cross as bytes to the runtime that a program with blocks carries.
-- **Small things**, found while the notes of 0.3.0 were checked and in 15.3, most of them as old as
-  alpha.2:
+- **Small things**, found while the notes of 0.3.0 and 0.3.1 were checked and in 15.3, most of them
+  as old as alpha.2:
   - hints that are missing or too general: where a null came from, at `x.name` and at a write
     (`x[0] = 1`); `for x in xs => {`, told at the end of the file; `func f(a) (int, error) {`;
-    `a ++ b`, told `x += 1`; `throw "bad" if x`; `RangeError` as a name;
+    `a ++ b`, told `x += 1`; `throw "bad" if x`; `RangeError` as a name; `let {name, age} = user`;
+    `int(x)` of a null; a function's own `{`, missing after `=>` in a call, told at the call's end;
+  - `if a && x => 1 {`, which is always true, is no error (`if x => 1 {` is);
+  - an async `process.on("exit", …)` handler that fails leaves exit code 0 (Node's is 1);
+  - a panic in a file of an own crate is told at the block's first line;
   - `extern` can't read a callback that the newest man pages write `typeof(…) *` (`qsort`, `bsearch`,
     `pthread_create`: 24 of the 1,637 prototypes in sections 2 and 3), nor the
     types `long double`, `wint_t`, `pthread_t` and `va_list`;
