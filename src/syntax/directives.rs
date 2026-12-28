@@ -358,7 +358,10 @@ impl DirParser {
                         let hint = match other {
                             ';' | '\u{FF1B}' if depth > 0 => Some(COMMA_HINT.to_string()),
                             // `@export { f() }`, `{ f: g }`.
-                            '!'..='~' if depth > 0 && other != '`' => Some(NAMES_ALONE_HINT.to_string()),
+                            '!'..='~' if depth > 0 && other != '`' => {
+                                let import = matches!(toks.first().map(|t| &t.kind), Some(Tok::DirImport));
+                                Some(if import { IMPORT_LIST_HINT } else { EXPORT_LIST_HINT }.to_string())
+                            }
                             // `@export ｛f， g｝`: a brace block's braces are ASCII ones, so both go.
                             '\u{FF5B}' if toks.len() == 1 && after.contains('\u{FF5D}') => Some("type { and } with the input method off".to_string()),
                             '\u{FF01}'..='\u{FF5E}' => hint.filter(|_| char::from_u32(other as u32 - 0xFEE0).is_some_and(|ascii| fits(ascii, &toks, depth, after))),
@@ -476,7 +479,7 @@ impl DirParser {
                 }
                 Tok::Str(s) => push_export(exports, s, span)?,
                 Tok::Newline => return Err(Diag::new("unterminated @export list", open).hint(UNCLOSED_LIST_HINT)),
-                other => return Err(Diag::new(format!("expected a name in the @export list, found {other}"), span).hint(NAMES_ALONE_HINT)),
+                other => return Err(Diag::new(format!("expected a name in the @export list, found {other}"), span).hint(EXPORT_LIST_HINT)),
             }
             match self.peek().clone() {
                 Tok::Op(Op::Comma) => {
@@ -495,7 +498,7 @@ impl DirParser {
                 Tok::Kw(Kw::As) => {
                     return Err(Diag::new("expected `,` or `}` in the @export list, found keyword `as`", self.span()).hint(rename_hint(Some(&item))))
                 }
-                other => return Err(Diag::new(format!("expected `,` or `}}` in the @export list, found {other}"), self.span()).hint(after_item_hint(&other))),
+                other => return Err(Diag::new(format!("expected `,` or `}}` in the @export list, found {other}"), self.span()).hint(after_item_hint(&other, EXPORT_LIST_HINT))),
             }
         }
     }
@@ -519,7 +522,7 @@ impl DirParser {
                                 .hint(format!("quote a name that is a V2 keyword: \"{k}\"")))
                         }
                         Tok::Newline => return Err(Diag::new("unterminated @import list", open).hint(UNCLOSED_LIST_HINT)),
-                        other => return Err(Diag::new(format!("expected a name in the @import list, found {other}"), span).hint(NAMES_ALONE_HINT)),
+                        other => return Err(Diag::new(format!("expected a name in the @import list, found {other}"), span).hint(IMPORT_LIST_HINT)),
                     };
                     let alias = if matches!(self.peek(), Tok::Kw(Kw::As)) {
                         self.bump();
@@ -537,7 +540,7 @@ impl DirParser {
                         }
                         Tok::RBrace => break,
                         Tok::Newline => return Err(Diag::new("unterminated @import list", open).hint(UNCLOSED_LIST_HINT)),
-                        other => return Err(Diag::new(format!("expected `,` or `}}` in the @import list, found {other}"), self.span()).hint(after_item_hint(&other))),
+                        other => return Err(Diag::new(format!("expected `,` or `}}` in the @import list, found {other}"), self.span()).hint(after_item_hint(&other, IMPORT_LIST_HINT))),
                     }
                 }
                 ImportItems::Names(items)
@@ -669,13 +672,14 @@ fn fits(ascii: char, toks: &[DTok], depth: i32, after: &str) -> bool {
 
 const UNCLOSED_LIST_HINT: &str = "end the list with }";
 const COMMA_HINT: &str = "separate names with a comma: ,";
-const NAMES_ALONE_HINT: &str = "the list has names alone, as in { f, g }";
+const EXPORT_LIST_HINT: &str = "the list has names alone, as in { f, g }";
+const IMPORT_LIST_HINT: &str = "the list has names, as in { f, g as h }";
 
-/// What to do about `found` where a directive's list has an item already.
-fn after_item_hint(found: &Tok) -> &'static str {
+/// What to do about `found` where a directive's list has an item already; `list` is what that list holds.
+fn after_item_hint(found: &Tok, list: &'static str) -> &'static str {
     match found {
         Tok::Ident(_) | Tok::Kw(_) | Tok::Str(_) | Tok::Op(Op::Star) => COMMA_HINT,
-        _ => NAMES_ALONE_HINT,
+        _ => list,
     }
 }
 
@@ -1001,6 +1005,8 @@ mod tests {
         // 4.4: a line with a list is V2's, so what is wrong with it is never answered with @@export.
         let block = |line: &str| format!("@py ```\n def f(): pass\n def g(): pass\n {line}\n```\n");
         let (comma, alone, unclosed) = ("separate names with a comma: ,", "the list has names alone, as in { f, g }", "end the list with }");
+        // (An `@import` may rename.)
+        let names = "the list has names, as in { f, g as h }";
         let from = "say where the names come from: from @py, from a block's label, or from py.module";
         for (line, message, hint) in [
             ("@export { f g }", "expected `,` or `}` in the @export list, found name `g`", Some(comma)),
@@ -1015,8 +1021,8 @@ mod tests {
             ("@export { f,", "unterminated @export list", Some(unclosed)),
             ("@export { }", "an @export list can't be empty", Some("name what the block gives, as in @export { f }, or write @export { * } for every function it defines")),
             ("@import { f g } from calc", "expected `,` or `}` in the @import list, found name `g`", Some(comma)),
-            ("@import { f() } from calc", "unexpected character '(' in a directive", Some(alone)),
-            ("@import { f, * } from calc", "expected a name in the @import list, found `*`", Some(alone)),
+            ("@import { f() } from calc", "unexpected character '(' in a directive", Some(names)),
+            ("@import { f, * } from calc", "expected a name in the @import list, found `*`", Some(names)),
             ("@import { f", "unterminated @import list", Some(unclosed)),
             ("@import { } from calc", "@import needs a list of names", Some("list the names: @import { mean } from …")),
             ("@import { f }", "expected `from` after the @import list", Some(from)),
@@ -1028,6 +1034,28 @@ mod tests {
         }
         let twice = diag(&block("@export { f, f }"));
         assert_eq!((twice.message.as_str(), twice.hint), ("'f' is exported twice", None), "the note shows the first");
+    }
+
+    #[test]
+    fn only_an_import_list_has_renames() {
+        // DOCS 6.2: `@import { name [as alias], … }`; an @export can't rename.
+        let block = |line: &str| format!("@js {{\n    {line}\n    f()\n}}");
+        for (item, message) in [
+            ("sq: s", "unexpected character ':' in a directive"),
+            ("sq = s", "unexpected character '=' in a directive"),
+            ("sq => s", "unexpected character '=' in a directive"),
+            ("sq.s", "expected `,` or `}` in the @import list, found `.`"),
+            (", sq", "expected a name in the @import list, found `,`"),
+        ] {
+            for (line, message, hint) in [
+                (format!("@import {{ {item} }} from calc"), message.to_string(), "the list has names, as in { f, g as h }"),
+                (format!("@export {{ {item} }}"), message.replace("@import", "@export"), "the list has names alone, as in { f, g }"),
+            ] {
+                let d = diag(&block(&line));
+                assert_eq!((d.message, d.hint.as_deref()), (message, Some(hint)), "{line}");
+            }
+        }
+        assert!(crate::syntax::parser::parse_str(&block("@import { f, g as h } from calc")).is_ok());
     }
 
     #[test]

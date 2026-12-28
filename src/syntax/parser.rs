@@ -114,6 +114,11 @@ const FOR_NAMES_HINT: &str = "a for loop takes one name, or two (index or key, t
 /// For a type written after or before a name (2.4).
 const NO_TYPES: &str = "V2 has no type annotations";
 
+/// For a word, which may be a type or not, after a function's parameters (2.4).
+const NOTHING_BETWEEN: &str = "nothing goes between the ) and the {";
+
+const COLON_HINT: &str = "V2 puts a block in { }, not after a colon: if x > 1 { ... }";
+
 /// Words that are a type where another language declares a name: `let int x`, `f(a string)` (2.4).
 const TYPE_WORDS: [&str; 17] =
     ["int", "integer", "float", "double", "number", "string", "str", "bool", "boolean", "char", "long", "auto", "any", "list", "dict", "array", "object"];
@@ -333,8 +338,10 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
             let name = dashed_name(&sm.file(toks[i - 1].span.file).text, toks[i - 1].span.lo as usize);
             format!("a package name with - goes in quotes: {}.\"{name}\"", word(3).unwrap_or("js"))
         }
-        // `if len(x) => 1 {`
-        (_, _, Some(Op::FatArrow)) if opener.is_none() && matches!(toks[start].tok, Tok::Kw(Kw::If | Kw::While)) => "V2 compares with >=, as in if x >= 3 { ... }".into(),
+        // `if len(x) => 1 {`, `else => {`, `catch e => {`.
+        (_, _, Some(Op::FatArrow)) if opener.is_none() && matches!(toks[start].tok, Tok::Kw(Kw::If | Kw::Elif | Kw::Else | Kw::While | Kw::For | Kw::Try | Kw::Catch | Kw::Finally)) => {
+            arrow_hint(toks, i, sm, "if")
+        }
         // `f(x) => …`: something other than parameters before `=>`.
         (_, _, Some(Op::FatArrow)) => "the parameters come before =>: x => x * 2, or (a, b) => a + b".into(),
         // Python's `xs[::2]`, `xs[1:5:2]`.
@@ -373,7 +380,7 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         _ if ends_line && op(1) == Some(Op::Minus) && op(2) == Some(Op::Minus) => "V2 has no --: write x -= 1".into(),
         // `:` continues its line (3.3), so the next token is on a later line.
         (_, _, Some(Op::Colon)) if toks.get(i + 1).is_none_or(|t| matches!(t.tok, Tok::Eof) || t.span.line > at.line) => {
-            "V2 puts a block in { }, not after a colon: if x > 1 { ... }".into()
+            COLON_HINT.into()
         }
         _ if matches!(tok(0), Some(Tok::LBrace(_))) && anonymous_function_before(toks, i) => {
             "V2 writes an anonymous function as (x) => { ... }".into()
@@ -797,6 +804,37 @@ fn anonymous_function_before(toks: &[Token], i: usize) -> bool {
         }
     }
     false
+}
+
+/// Where the head that goes on after `toks[i]` with a type or a value ends: at the body's `{`, on that
+/// line or below it, or at Python's `:`. (After the `>` of `list<int>` the lexer takes the `{` for a
+/// dict's, and it stops at the `|` of `int | str {`.)
+fn head_end(toks: &[Token], i: usize, sm: &SourceMap) -> Option<usize> {
+    let line = toks[i].span.line;
+    // (The `{` of `: if a {` and of `=> f() else {` is another head's.)
+    let goes_on = |&k: &usize| match toks[k].tok {
+        Tok::Kw(kw) => matches!(kw, Kw::In | Kw::Null | Kw::True | Kw::False),
+        _ => toks[k].span.line == line || matches!(toks[k - 1].tok, Tok::Newline),
+    };
+    (i + 1..toks.len()).take_while(goes_on).find(|&k| match toks[k].tok {
+        Tok::LBrace(kind) => (kind == BraceKind::Body || matches!(toks[k - 1].tok, Tok::Op(Op::Gt) | Tok::Newline)) && around(toks, k).0.is_none(),
+        Tok::Op(Op::Colon) => toks.get(k + 1).is_none_or(|t| matches!(t.tok, Tok::Eof) || t.span.line > line),
+        Tok::Eof => {
+            let rest = sm.file(toks[k].span.file).text[toks[k].span.lo as usize..].lines().next().unwrap_or_default();
+            rest.contains('{') || rest.trim_end().ends_with(':')
+        }
+        _ => false,
+    })
+}
+
+/// For the `=>` at `toks[i]` in a body's head: `if x == 1 => {`; `if len(x) => 1 {`, a comparison;
+/// `if x == 1 => print(1)`, which could be either.
+fn arrow_hint(toks: &[Token], i: usize, sm: &SourceMap, what: &str) -> String {
+    match head_end(toks, i, sm) {
+        Some(end) if end == i + 1 => "leave out the =>: a body starts with {".into(),
+        Some(_) => format!("V2 compares with >=, as in {what} x >= 3 {{ ... }}"),
+        None => "a body starts with {, not with =>".into(),
+    }
 }
 
 /// The `)` that closes the `(` at `toks[j]`.
@@ -1394,9 +1432,10 @@ impl<'a> Parser<'a> {
         }
         let first = self.pos;
         let cond = self.expr()?;
-        // `if x => 1 {`, meant as `>=`.
-        if let (ExprKind::Func(_), Some(arrow)) = (&cond.kind, self.toks[first..self.pos].iter().find(|t| matches!(t.tok, Tok::Op(Op::FatArrow)))) {
-            return Err(Diag::new("this condition is a function, which is always true", arrow.span).hint(format!("V2 compares with >=, as in {what} x >= 3 {{ ... }}")));
+        // `if x => 1 {`, meant as `>=`; `if x => {`.
+        if let (ExprKind::Func(_), Some(arrow)) = (&cond.kind, (first..self.pos).find(|&k| matches!(self.toks[k].tok, Tok::Op(Op::FatArrow)))) {
+            let d = Diag::new("this condition is a function, which is always true", self.toks[arrow].span);
+            return Err(d.hint(arrow_hint(&self.toks, arrow, self.sm, what)));
         }
         Ok(cond)
     }
@@ -1454,18 +1493,20 @@ impl<'a> Parser<'a> {
             return Err(Diag::new("expected {, found `=>`", self.span())
                 .hint(format!("a named function has a {{ }} body: func {f}({args}) {{ return … }}, or write let {f} = ({args}) => …")));
         }
-        // Python's `-> int`, TypeScript's `: number`, Go's `int`, before the body.
-        let typed = match (self.peek(), self.peek_at(1)) {
-            (Tok::Op(Op::Minus), Tok::Op(Op::Gt)) => true,
-            (Tok::Op(Op::Colon), _) => !matches!(self.peek_at(1), Tok::Eof) && self.toks[self.pos + 1].span.line == self.span().line,
-            (Tok::Ident(_), Tok::LBrace(_)) => self.prev_span().hi < self.span().lo,
-            _ => false,
+        // After a type (`: number {`, `-> int:`) the head ends, but not after `: return a` or `-> a + 1`;
+        // Go's `int {` looks like Java's `throws {`.
+        let form = |why: &str| Some(format!("{why}: write func {}({}) {{ … }}", name.text, as_written(self)));
+        let typed = head_end(&self.toks, self.pos, self.sm).is_some();
+        let hint = match (self.peek(), self.peek_at(1), self.peek_at(2)) {
+            (Tok::Op(Op::Colon), Tok::LBrace(_), _) | (Tok::Op(Op::Minus), Tok::Op(Op::Gt), Tok::LBrace(_)) => form(NOTHING_BETWEEN),
+            (Tok::Op(Op::Colon), ..) if !typed => Some(COLON_HINT.into()),
+            (Tok::Op(Op::Colon), ..) => form(NO_TYPES),
+            (Tok::Op(Op::Minus), Tok::Op(Op::Gt), _) => form(if typed { NO_TYPES } else { NOTHING_BETWEEN }),
+            (Tok::Ident(_), ..) if typed => form(NOTHING_BETWEEN),
+            _ => None,
         };
-        if typed {
-            // `f(a, b = 1)` as written.
-            let head = &self.sm.file(name.span.file).text[name.span.lo as usize..self.prev_span().hi as usize];
-            let head = if head.contains('\n') { format!("{}(…)", name.text) } else { head.to_string() };
-            return Err(Diag::new(format!("expected {{, found {}", self.peek()), self.span()).hint(format!("{NO_TYPES}: write func {head} {{ … }}")));
+        if hint.is_some() {
+            return Err(Diag { hint, ..Diag::new(format!("expected {{, found {}", self.peek()), self.span()) });
         }
         let body = FuncBody::Block(self.body("func")?);
         Ok(FuncDecl { name: Some(name), params, rest, body, layout: Layout::default(), span: start.to(self.prev_span()), anon_name: std::cell::OnceCell::new(), code: std::cell::OnceCell::new(), window: std::cell::Cell::new(0) })
@@ -2659,8 +2700,7 @@ extern "m" as m { double cos(double x); }
     fn diag(src: &str) -> Diag {
         let mut sm = SourceMap::new();
         let id = sm.add(std::path::PathBuf::from("t.v2"), "t.v2".into(), src);
-        let toks = super::super::lexer::lex(&sm, id).unwrap();
-        parse_program(&sm, toks).unwrap_err()
+        super::super::lexer::lex(&sm, id).and_then(|toks| parse_program(&sm, toks)).unwrap_err()
     }
 
     #[test]
@@ -2990,6 +3030,42 @@ if x and x {
     }
 
     #[test]
+    fn an_arrow_before_a_body_is_left_out() {
+        // 2.4: `=>` is a `>=` only with a value after it and the end of the head behind that.
+        let (out, compares) = ("leave out the =>: a body starts with {", "V2 compares with >=, as in if x >= 3 { ... }");
+        let either = "a body starts with {, not with =>";
+        for (src, message, hint) in [
+            ("if n == 1 => {\n}", "expected {, found `=>`", out),
+            ("if (n == 1) => {\n}", "expected {, found `=>`", out),
+            ("while len(queue) > 0 => {\n}", "expected {, found `=>`", out),
+            ("if x {\n} elif x == 2 => {\n}", "expected {, found `=>`", out),
+            ("if x {\n} else => {\n}", "expected {, found `=>`", out),
+            ("if x {\n}\nelse => {\n}", "expected {, found `=>`", out),
+            ("try {\n} catch e => {\n}", "expected {, found `=>`", out),
+            ("for x in f(1) => {\n}", "expected {, found `=>`", out),
+            ("if x == 1 =>\n{\n}", "expected {, found `=>`", either),
+            ("if x == 1 => print({a: 1})", "expected {, found `=>`", either),
+            ("if x == 1 => f() else { g() }", "expected {, found `=>`", either),
+            ("if x == 1 => xs.map(x => { return x })", "expected {, found `=>`", either),
+            ("if len(x) => limit\nlet d = {a: 1}", "expected {, found `=>`", either),
+            ("if x => {\n}", "this condition is a function, which is always true", out),
+            ("if (x) => {\n}", "this condition is a function, which is always true", out),
+            ("while x => print(x)", "this condition is a function, which is always true", either),
+            ("if len(x) => limit && y in xs {\n}", "expected {, found `=>`", compares),
+            ("if x {\n}\nelif len(x) => 1 {\n}", "expected {, found `=>`", compares),
+            ("if len(x) => 1\n{\n}", "expected {, found `=>`", compares),
+            ("if len(x) => 1:\n    f()", "expected {, found `=>`", compares),
+            ("if len(x) => 1:", "expected {, found `=>`", compares),
+            ("if x => limit {\n}", "this condition is a function, which is always true", compares),
+            ("if x => limit\n{\n}", "this condition is a function, which is always true", compares),
+        ] {
+            let d = diag(src);
+            assert_eq!((&*d.message, d.hint.as_deref()), (message, Some(hint)), "{src}");
+        }
+        assert_eq!(diag("let f = g(x) => { }").hint.as_deref(), Some("the parameters come before =>: x => x * 2, or (a, b) => a + b"));
+    }
+
+    #[test]
     fn a_comma_gets_the_hint_of_its_own_bracket() {
         // 2.4: JavaScript's `{name, age}`, a set, and a comma with no value before it.
         let name = Some("write each key with its value, as in {name: name}; V2 has no sets: use a list, as in [name]");
@@ -3076,7 +3152,7 @@ if x and x {
             ("func f(x) -> int {\n}", "expected {, found `-`", Some("V2 has no type annotations: write func f(x) { … }")),
             ("func f(a, b = 1, ...c): number {\n}", "expected {, found `:`", Some("V2 has no type annotations: write func f(a, b = 1, ...c) { … }")),
             ("func f(\n    a\n) -> int {\n}", "expected {, found `-`", Some("V2 has no type annotations: write func f(…) { … }")),
-            ("func f(a, b) int {\n}", "expected {, found name `int`", Some("V2 has no type annotations: write func f(a, b) { … }")),
+            ("func f(a, b) int {\n}", "expected {, found name `int`", Some("nothing goes between the ) and the {: write func f(a, b) { … }")),
             ("func f(a int) {\n}", "expected `,` or `)`, found name `int`", default),
             ("func f(int a) {\n}", "expected `,` or `)`, found name `a`", default),
             ("let f = (a: number, b: number) => a + b", "expected `)`, found `:`", arrow),
@@ -3088,13 +3164,58 @@ if x and x {
             ("let mein name = 5", "expected end of line, found name `name`", Some("a name is one word, without spaces: mein_name")),
             ("let double x => x * 2", "expected end of line, found name `x`", Some("a name is one word, without spaces: double_x")),
             ("func f(a b) {\n}", "expected `,` or `)`, found name `b`", None),
-            ("func f()a {\n}", "expected {, found name `a`", None),
+            ("func f()a {\n}", "expected {, found name `a`", Some("nothing goes between the ) and the {: write func f() { … }")),
             ("name: \"Ada\"", "expected end of line, found `:`", None),
             ("let p = (x: 1, y: 2)", "expected `)`, found `:`", None),
             ("const x", "a const needs a value: const NAME = value", None),
         ] {
             let d = diag(src);
             assert_eq!((d.message.as_str(), d.hint.as_deref()), (message, hint), "{src}");
+        }
+    }
+
+    #[test]
+    fn what_stands_before_a_functions_body_is_a_type_only_where_it_must_be() {
+        // 2.4: after a colon or an arrow, a type has the end of the head behind it; a word may be a type or not.
+        let colon = "V2 puts a block in { }, not after a colon: if x > 1 { ... }";
+        let (types, between) = ("V2 has no type annotations: write func f(a) { … }", "nothing goes between the ) and the {: write func f(a) { … }");
+        for (rest, hint) in [
+            (": return a + 1", colon),
+            (": print(a)", colon),
+            (": a + 1", colon),
+            (": print({a: 1})", colon),
+            (": xs.map(x => { return x })", colon),
+            (": xs.map(x => x * 2)", colon),
+            (": return {\n    a: 1\n}", colon),
+            (": if a { return 1 }", colon),
+            (":\n    return a", colon),
+            (":", colon),
+            (": return a | 1", colon),
+            (": int {\n}", types),
+            (": int\n{\n}", types),
+            (": int | str {\n}", types),
+            (": null {\n}", types),
+            (": string[] { return a }", types),
+            (": Promise<string> {\n}", types),
+            (" -> int {\n}", types),
+            (" -> int:\n    return a", types),
+            (" -> list[int] {\n}", types),
+            (" -> int | None:\n    return a", types),
+            (" -> a * 2", between),
+            (" -> xs.map(x => { return x })", between),
+            (": {\n}", between),
+            (" -> {\n}", between),
+            (" throws {\n}", between),
+            (" async { return a }", between),
+            (" throws IOException {\n}", between),
+            (" throws IOException\n{\n}", between),
+            (" List<int> {\n}", between),
+        ] {
+            assert_eq!(diag(&format!("func f(a){rest}")).hint.as_deref(), Some(hint), "{rest}");
+        }
+        assert_eq!(diag("func f(a) print(a)").hint.as_deref(), Some("the body goes in braces, even for one statement: func … { ... }"));
+        for code in [types, between].map(|h| h.split_once(": write ").unwrap().1.replace('…', "return 1")) {
+            assert!(parse_str(&code).is_ok(), "{code}");
         }
     }
 
