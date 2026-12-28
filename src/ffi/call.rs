@@ -575,11 +575,8 @@ fn in_a_library(p: *mut c_void) -> bool {
         let size = headers.iter().find(|h| h.p_type == libc::PT_TLS).map_or(0, |h| h.p_memsz as usize);
         c_int::from(!info.dlpi_tls_data.is_null() && (p as usize).wrapping_sub(info.dlpi_tls_data as usize) < size)
     }
-    // SAFETY: both only look at addresses.
-    unsafe {
-        let mut info: libc::Dl_info = std::mem::zeroed();
-        libc::dladdr(p, &mut info) != 0 || libc::dl_iterate_phdr(Some(threads_own), p) != 0
-    }
+    // SAFETY: `threads_own` is called for each library before this returns, and only compares `p`.
+    crate::sys::object_at(p as usize).is_some() || unsafe { libc::dl_iterate_phdr(Some(threads_own), p) } != 0
 }
 
 /// An `extern` function, through libffi with the `Cif` its declaration gives (16.7).

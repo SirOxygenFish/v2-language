@@ -17,6 +17,7 @@ use crate::runtime::error::{render_error, ErrorValue, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::Value;
 use crate::syntax::span::Span;
+use crate::sys::{self, Action};
 
 /// A native call: the interpreter, the function (null for `p[i]` and its like), the place, and whose code runs.
 pub(crate) struct Call {
@@ -97,6 +98,7 @@ pub(crate) fn now(stage: Stage) {
 /// # Safety
 /// Only from inside that call, which is what keeps it alive.
 pub(crate) unsafe fn running<'a>() -> Option<&'a Call> {
+    // SAFETY: null, or a call that a `Running` borrows until it has put the one before back.
     unsafe { RUNNING.try_with(Cell::get).unwrap_or(null()).as_ref() }
 }
 
@@ -124,7 +126,7 @@ pub(crate) fn report(call: &Call, e: ErrorValue) {
 /// interpreter's stack that nothing may use.
 const SIGNALS: [(i32, &str); 5] =
     [(libc::SIGSEGV, "SIGSEGV"), (libc::SIGBUS, "SIGBUS"), (libc::SIGFPE, "SIGFPE"), (libc::SIGILL, "SIGILL"), (libc::SIGABRT, "SIGABRT")];
-static BEFORE: OnceLock<([Option<libc::sigaction>; SIGNALS.len()], Range<usize>)> = OnceLock::new();
+static BEFORE: OnceLock<([Option<Action>; SIGNALS.len()], Range<usize>)> = OnceLock::new();
 
 /// Called on the interpreter's thread before a library loads. A Go library's runtime, which comes later, takes
 /// the crashes of Go code (a nil pointer is a panic) and hands on the others. A signal that something preloaded
@@ -134,45 +136,33 @@ pub(crate) fn watch() {
         let (mut actions, mut no_stack) = ([None; SIGNALS.len()], 0..0);
         // The report's own stack: the crash may have used up this thread's, and the one Rust gives a thread
         // for its handler has 8 KB.
-        const SIZE: usize = 256 << 10;
-        // SAFETY: zeroed structs that the calls fill, a new mapping, and handlers that live as long as the program.
-        unsafe {
-            let stack = libc::mmap(null_mut(), SIZE, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
-            if stack == libc::MAP_FAILED || libc::sigaltstack(&libc::stack_t { ss_sp: stack, ss_flags: 0, ss_size: SIZE }, null_mut()) != 0 {
-                return (actions, no_stack);
+        if !sys::handlers_own_stack(256 << 10) {
+            return (actions, no_stack);
+        }
+        // (The page that ends it by itself is less than many a function's frame, which would jump over it into the stack of
+        // another thread. V2's own calls stop at 1/8 from the end.)
+        if let Some(stack) = sys::stack() {
+            let size = (stack.len() / 16) & !4095;
+            // SAFETY: the far end of this thread's stack, which nothing is in: V2's own calls stop before it.
+            if unsafe { libc::mprotect(stack.start as *mut _, size, libc::PROT_NONE) } == 0 {
+                no_stack = stack.start..stack.start + size;
             }
-            // (The page that ends it by itself is less than many a function's frame, which would jump over it into the stack of
-            // another thread. V2's own calls stop at 1/8 from the end.)
-            let mut attr: libc::pthread_attr_t = std::mem::zeroed();
-            if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) == 0 {
-                let (mut end, mut size) = (null_mut(), 0);
-                libc::pthread_attr_getstack(&attr, &mut end, &mut size);
-                libc::pthread_attr_destroy(&mut attr);
-                size = (size / 16) & !4095;
-                if libc::mprotect(end, size, libc::PROT_NONE) == 0 {
-                    no_stack = end as usize..end as usize + size;
-                }
-            }
-            // A process that native code forks isn't in a call of V2's (and has a copy of V2's unprinted output).
-            unsafe extern "C" fn forked() {
-                let _ = RUNNING.try_with(|r| r.set(null()));
-            }
-            libc::pthread_atfork(None, None, Some(forked));
-            let ours = on_crash as *const () as usize;
-            let object = |p: usize| {
-                let mut info: libc::Dl_info = std::mem::zeroed();
-                (libc::dladdr(p as *const _, &mut info) != 0).then_some(info.dli_fbase)
-            };
-            for ((sig, _), old) in SIGNALS.into_iter().zip(&mut actions) {
-                let mut action: libc::sigaction = std::mem::zeroed();
-                // (Rust's own handler, for a thread that ran out of stack, is in this program.)
-                if libc::sigaction(sig, null(), &mut action) == 0 && (action.sa_sigaction == libc::SIG_DFL || object(action.sa_sigaction) == object(ours)) {
-                    *old = Some(action);
-                    action.sa_sigaction = ours;
-                    // (NODEFER: a crash in the report comes to `on_crash` too.)
-                    action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
-                    libc::sigaction(sig, &action, null_mut());
-                }
+        }
+        // A process that native code forks isn't in a call of V2's (and has a copy of V2's unprinted output).
+        extern "C" fn forked() {
+            let _ = RUNNING.try_with(|r| r.set(null()));
+        }
+        // SAFETY: a function of this program, which only sets a thread-local.
+        unsafe { libc::pthread_atfork(None, None, Some(forked)) };
+        let ours = sys::object_at(on_crash as *const () as usize);
+        for ((sig, _), old) in SIGNALS.into_iter().zip(&mut actions) {
+            let now = sys::action(sig);
+            // (Rust's own handler, for a thread that ran out of stack, is in this program.)
+            if now.handler() == libc::SIG_DFL || sys::object_at(now.handler()) == ours {
+                *old = Some(now);
+                // SAFETY: it uses V2's state only when the signal came inside a native call, across which V2 holds no
+                // borrow of it (15.9), and gives up when it crashes itself.
+                unsafe { sys::handle_crash(sig, on_crash) };
             }
         }
         (actions, no_stack)
@@ -195,51 +185,50 @@ fn hold(buf: &mut [u8], text: fmt::Arguments) {
 }
 
 unsafe extern "C" fn on_crash(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
-    // SAFETY: the interpreter is inside the call; the rest is async-signal-safe.
-    unsafe {
-        // A handler of the native code's may have called this one, and by `signal`'s type, which has no more than
-        // `sig`; or put it back by `signal`, which asks for no `info`.
-        let mut now: libc::sigaction = std::mem::zeroed();
-        let known = libc::sigaction(sig, null(), &mut now) == 0 && now.sa_flags & libc::SA_SIGINFO != 0;
-        let sent = sig == libc::SIGABRT || known && (*info).si_code <= 0;
-        // The C library's, which found the heap damaged.
-        let damaged = sig == libc::SIGABRT && known && (*info).si_pid() == libc::getpid() && !crate::alloc::NONE_LEFT.load(SeqCst);
-        if ENDING.load(SeqCst) != 0 {
-            return give_up(sig); // The report crashed.
+    // A handler of the native code's may have called this one, and by `signal`'s type, which has no more than
+    // `sig`; or put it back by `signal`, which asks for no `info`.
+    let known = sys::action(sig).gets_info();
+    // SAFETY: the handler there is now asked for both, so the kernel gave them until it returns; one of the native code's
+    // that calls this one by its own type hands them on.
+    let about = known.then(|| unsafe { (&*info, &*(context as *const libc::ucontext_t)) });
+    let sent = sig == libc::SIGABRT || about.is_some_and(|(info, _)| info.si_code <= 0);
+    // The C library's, which found the heap damaged.
+    // SAFETY: the kernel fills the whole of `info`; the signal is one that was sent, so this is its sender.
+    let own = |info: &libc::siginfo_t| unsafe { info.si_pid() } == std::process::id() as i32;
+    let damaged = sig == libc::SIGABRT && about.is_some_and(|(info, _)| own(info)) && !crate::alloc::NONE_LEFT.load(SeqCst);
+    if ENDING.load(SeqCst) != 0 {
+        return give_up(sig); // The report crashed.
+    }
+    let native = |call: &Call| match call.stage.get() {
+        Stage::V2 => false,
+        Stage::Reads => !sent || damaged,
+        Stage::Pointer => !sent,
+        Stage::Native | Stage::Frees => true,
+    };
+    // SAFETY: the signal came inside that call, on this thread.
+    let call = unsafe { running() }.filter(|call| native(call));
+    match call {
+        Some(call) => {
+            ENDING.store(sig, SeqCst);
+            if !crate::engines::process::interrupted() {
+                tell(call, sig, about);
+            }
+            sys::set_action(sig, &Action::DEFAULT);
+            // (That handler may jump out, and the program go on.)
+            ENDING.store(0, SeqCst);
         }
-        let native = |call: &Call| match call.stage.get() {
-            Stage::V2 => false,
-            Stage::Reads => !sent || damaged,
-            Stage::Pointer => !sent,
-            Stage::Native | Stage::Frees => true,
-        };
-        let call = running().filter(|call| native(call));
-        match call {
-            Some(call) => {
-                ENDING.store(sig, SeqCst);
-                if !crate::engines::process::interrupted() {
-                    tell(call, sig, known.then(|| (&*info, &*(context as *const libc::ucontext_t))));
-                }
-                libc::signal(sig, libc::SIG_DFL);
-                // (That handler may jump out, and the program go on.)
-                ENDING.store(0, SeqCst);
-            }
-            // V2's own crash, or one on a thread that native code started: what would have been without this handler.
-            None => {
-                let i = SIGNALS.iter().position(|(s, _)| *s == sig);
-                match i.and_then(|i| BEFORE.get()?.0[i].as_ref()) {
-                    Some(old) => libc::sigaction(sig, old, null_mut()),
-                    None => libc::signal(sig, libc::SIG_DFL) as i32,
-                };
-            }
+        // V2's own crash, or one on a thread that native code started: what would have been without this handler.
+        None => {
+            let i = SIGNALS.iter().position(|(s, _)| *s == sig);
+            sys::set_action(sig, &i.and_then(|i| BEFORE.get()?.0[i]).unwrap_or(Action::DEFAULT));
         }
-        // One that an instruction caused comes again when this returns to it.
-        if sent || !known {
-            libc::raise(sig);
-            // (The default action never ends a container's first process.)
-            if call.is_some() && libc::getpid() == 1 {
-                libc::_exit(128 + sig);
-            }
+    }
+    // One that an instruction caused comes again when this returns to it.
+    if sent || !known {
+        sys::raise(sig);
+        // (The default action never ends a container's first process.)
+        if call.is_some() && std::process::id() == 1 {
+            sys::hard_exit(128 + sig);
         }
     }
 }
@@ -269,17 +258,12 @@ fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_
         return give_up(sig);
     }
     // Or the heap, or come with a lock of the C library held: a second, then `give_up`.
-    // SAFETY: async-signal-safe calls with valid arguments; the signal mask is the crash's again after the handler.
-    let (theirs, left) = unsafe {
-        let (mut alarm, mut theirs): (libc::sigaction, libc::sigaction) = (std::mem::zeroed(), std::mem::zeroed());
-        // (Before the handler, which a timer of the native code's may have a signal waiting for.)
-        let left = libc::alarm(1);
-        alarm.sa_sigaction = give_up as *const () as usize;
-        libc::sigaction(libc::SIGALRM, &alarm, &mut theirs);
-        libc::sigaddset(&mut alarm.sa_mask, libc::SIGALRM);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &alarm.sa_mask, null_mut());
-        (theirs, left)
-    };
+    // (Before the handler, which a timer of the native code's may have a signal waiting for.)
+    let left = sys::alarm(1);
+    // SAFETY: async-signal-safe.
+    let theirs = unsafe { sys::handle(libc::SIGALRM, give_up) };
+    // (The signal mask is the crash's again after the handler.)
+    sys::unblock(&[libc::SIGALRM]);
     let mut e = ErrorValue::new("ForeignError", what.to_string());
     e.foreign_type = Some(kind.into());
     let _ = e.hint.set("a crash ends the program: `try` can't catch it".into());
@@ -294,45 +278,29 @@ fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_
         give_up(sig);
     }
     LINE_LEN.store(0, SeqCst);
-    // SAFETY: as above.
-    unsafe {
-        libc::alarm(left);
-        libc::sigaction(libc::SIGALRM, &theirs, null_mut());
-    }
+    sys::alarm(left);
+    sys::set_action(libc::SIGALRM, &theirs);
 }
 
-/// The report can't be made: its line, unless stderr takes nothing now, and the end.
+/// The report can't be made: its line, unless stderr takes nothing now, and the end. (Async-signal-safe.)
 extern "C" fn give_up(why: libc::c_int) {
-    // SAFETY: async-signal-safe calls; LINE's text is on the stack of `tell`, which doesn't return before LINE_LEN is 0.
-    unsafe {
-        let mut second: libc::itimerval = std::mem::zeroed();
-        // A timer of the native code's, once the report is out or before the second is over.
-        if why == libc::SIGALRM
-            && (LINE_LEN.load(SeqCst) == 0 || libc::getitimer(libc::ITIMER_REAL, &mut second) == 0 && second.it_value.tv_sec + second.it_value.tv_usec > 0)
-        {
-            return;
-        }
-        let mut stderr = libc::pollfd { fd: 2, events: libc::POLLOUT, revents: 0 };
-        let len = LINE_LEN.swap(0, SeqCst);
-        if len > 0 && libc::poll(&mut stderr, 1, 0) > 0 {
-            if crate::runtime::builtins::line_unfinished() {
-                libc::write(2, c"\n".as_ptr().cast(), 1);
-            }
-            libc::write(2, LINE.load(SeqCst) as *const _, len);
-        }
-        let sig = ENDING.load(SeqCst);
-        libc::signal(sig, libc::SIG_DFL);
-        libc::raise(sig);
-        // (That never ends a container's first process.)
-        libc::_exit(128 + sig);
+    // A timer of the native code's, once the report is out or before the second is over.
+    if why == libc::SIGALRM && (LINE_LEN.load(SeqCst) == 0 || sys::alarm_ahead()) {
+        return;
     }
-}
-
-/// Can the memory at `address` be read? The kernel reads a signal set there, and then refuses to do `!0` with it.
-fn readable(address: usize) -> bool {
-    // SAFETY: a system call that changes nothing.
-    unsafe { libc::syscall(libc::SYS_rt_sigprocmask, !0usize, address & !7, 0usize, 8usize) };
-    std::io::Error::last_os_error().raw_os_error() != Some(libc::EFAULT)
+    let len = LINE_LEN.swap(0, SeqCst);
+    if len > 0 && sys::poll(sys::STDERR, libc::POLLOUT, 0).is_ok_and(|is| is != 0) {
+        if crate::runtime::builtins::line_unfinished() {
+            let _ = sys::write(sys::STDERR, b"\n");
+        }
+        // SAFETY: LINE's text is on the stack of `tell`, which doesn't return before LINE_LEN is 0.
+        let _ = sys::write(sys::STDERR, unsafe { std::slice::from_raw_parts(LINE.load(SeqCst), len) });
+    }
+    let sig = ENDING.load(SeqCst);
+    sys::set_action(sig, &Action::DEFAULT);
+    sys::raise(sig);
+    // (That never ends a container's first process.)
+    sys::hard_exit(128 + sig);
 }
 
 /// (The libc crate has it for other systems only.)
@@ -384,7 +352,7 @@ impl fmt::Display for What<'_> {
                     0 => write!(out, ": it {what} through a null pointer"),
                     1..=0xffff => write!(out, ": it {what}{to} address {address:#x} (through a null pointer?)"),
                     _ if error & 16 != 0 => write!(out, ": it called address {address:#x}, which isn't code"),
-                    _ if error & 2 != 0 && readable(address) => write!(out, ": it wrote to address {address:#x}, which is read-only (a string literal, or past the end of an array?)"),
+                    _ if error & 2 != 0 && sys::can_read(address) => write!(out, ": it wrote to address {address:#x}, which is read-only (a string literal, or past the end of an array?)"),
                     _ => write!(out, ": it {what}{to} address {address:#x}, which isn't its memory"),
                 };
             }

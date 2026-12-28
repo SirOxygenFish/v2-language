@@ -149,7 +149,6 @@ impl Cached {
     }
 
     fn build(&self, wait: bool) -> bool {
-        use std::os::unix::process::CommandExt;
         if self.with(".failed").exists() {
             return false;
         }
@@ -168,14 +167,7 @@ impl Cached {
         let mut cmd = std::process::Command::new(me);
         cmd.arg("build").arg(&self.path).current_dir(&self.cwd).env(FOR_RUN, &self.exe);
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        // SAFETY: setsid and setpriority are async-signal-safe and touch only the child.
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                Ok(())
-            });
-        }
+        crate::sys::in_background(&mut cmd);
         match cmd.spawn() {
             Ok(mut child) => !wait || child.wait().is_ok_and(|s| s.success()),
             Err(_) => {

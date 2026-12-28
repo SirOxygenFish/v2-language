@@ -18,6 +18,7 @@ use crate::engines::process::{self, stop_if_interrupted};
 use crate::engines::resolve::{first_program, Lookup};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::{os_message, shown_path, Span};
+use crate::sys;
 
 pub type BuiltinFn = fn(&mut Interp, Vec<Value>, Span) -> Exec<Value>;
 
@@ -172,15 +173,6 @@ pub(crate) fn wrote_at() -> *mut f64 {
     WROTE_AT.as_ptr() as *mut f64
 }
 
-fn monotonic() -> f64 {
-    // SAFETY: clock_gettime fills the struct it is given.
-    unsafe {
-        let mut t: libc::timespec = std::mem::zeroed();
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t);
-        t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
-    }
-}
-
 /// Where the two bytes are, for a built program's compiled code, which writes its own output
 /// and keeps the same two (23.6).
 pub(crate) fn last_bytes() -> (*mut u8, *mut u8) {
@@ -214,12 +206,7 @@ pub(crate) fn line_unfinished() -> bool {
 
 /// Whether stdout and stderr are the same terminal, pipe or file: the same device and inode.
 pub(crate) fn same_stream() -> bool {
-    let id = |fd| {
-        // SAFETY: fstat fills a zeroed struct for any descriptor, open or not.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev, st.st_ino))
-    };
-    id(1).is_some_and(|a| id(2) == Some(a))
+    sys::file_id(sys::STDOUT).is_some_and(|out| sys::file_id(sys::STDERR) == Some(out))
 }
 
 /// The interrupt path (6.5): write what the program printed, from a thread of its own, so a reader
@@ -272,10 +259,7 @@ struct RawStdout;
 
 impl Write for RawStdout {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        use std::os::fd::FromRawFd;
-        // SAFETY: fd 1 stays open for the process, and `ManuallyDrop` never closes it.
-        let mut fd = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
-        match fd.write(b) {
+        match sys::write(sys::STDOUT, b) {
             // Not open for writing: takes everything, as std's does.
             Err(e) if e.raw_os_error() == Some(libc::EBADF) => Ok(b.len()),
             r => r,
@@ -350,7 +334,7 @@ impl Out {
         pending.extend_from_slice(s);
         // What a run would hold for now (5.10): a built program's last write may be its compiled
         // code's.
-        let recent = if self.direct { monotonic() - f64::from_bits(WROTE_AT.load(std::sync::atomic::Ordering::Relaxed)) < OUT_HOLD.as_secs_f64() } else { self.flushed.elapsed() < OUT_HOLD };
+        let recent = if self.direct { sys::monotonic() - f64::from_bits(WROTE_AT.load(std::sync::atomic::Ordering::Relaxed)) < OUT_HOLD.as_secs_f64() } else { self.flushed.elapsed() < OUT_HOLD };
         let holds = !self.tty && pending.len() < OUT_BUFFER && recent;
         if holds && !self.direct {
             self.held = true;
@@ -387,7 +371,7 @@ impl Out {
     fn mark_flushed(&mut self) {
         self.flushed = std::time::Instant::now();
         if self.direct {
-            WROTE_AT.store(monotonic().to_bits(), std::sync::atomic::Ordering::Relaxed);
+            WROTE_AT.store(sys::monotonic().to_bits(), std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -650,8 +634,7 @@ fn read_only_hint(verb: &str, path: &str, e: &std::io::Error) -> Option<String> 
     }
     let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
     use std::os::unix::fs::MetadataExt;
-    // SAFETY: a plain query.
-    if meta.mode() & 0o200 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+    if meta.mode() & 0o200 != 0 || meta.uid() != sys::effective_user() {
         return None;
     }
     // chmod reads a name that starts with `-` as an option: `./` before it.
@@ -700,7 +683,7 @@ fn shorthand(path: &str) -> Option<(String, String)> {
 /// (a folder `~old`) is a name (5.10).
 fn other_home(path: &str) -> Option<&str> {
     let name = path.split('/').next()?.strip_prefix('~').filter(|n| !n.is_empty())?;
-    crate::engines::resolve::home_of(name).map(|_| name)
+    sys::home_of(name).map(|_| name)
 }
 
 /// A command of the shell (`cd`, `export`), not a program on PATH: what to write instead (5.10). `rest` is what follows
@@ -973,11 +956,7 @@ static ECHO_SAVED: Mutex<Option<libc::termios>> = Mutex::new(None);
 /// Whether another process group is the foreground job of the terminal on stdin (a terminal
 /// that isn't v2's controlling one has no jobs, so v2 isn't in its background).
 fn background() -> bool {
-    // SAFETY: plain queries of stdin's terminal and of this process.
-    unsafe {
-        let job = libc::tcgetpgrp(0);
-        job != -1 && job != libc::getpgrp()
-    }
+    sys::in_foreground(sys::STDIN) == Some(false)
 }
 
 /// Ctrl+Z (`process::suspend`, 6.5): `stop` stops v2 until it goes on. While `input(echo:
@@ -994,18 +973,15 @@ pub fn echo_around_stop(stop: impl FnOnce()) {
     };
     let mut quiet = saved;
     quiet.c_lflag &= !libc::ECHO;
-    // SAFETY: plain calls on stdin with the settings tcgetattr gave.
-    unsafe {
-        if !background() {
-            libc::tcsetattr(0, libc::TCSANOW, &saved);
-        }
-        stop();
-        if background() {
-            libc::tcdrain(0);
-        }
-        if !background() {
-            libc::tcsetattr(0, libc::TCSANOW, &quiet);
-        }
+    if !background() {
+        let _ = sys::set_terminal(sys::STDIN, &saved);
+    }
+    stop();
+    if background() {
+        sys::drain_terminal(sys::STDIN);
+    }
+    if !background() {
+        let _ = sys::set_terminal(sys::STDIN, &quiet);
     }
 }
 
@@ -1013,48 +989,40 @@ impl EchoOff {
     /// Echo off, or `None` when stdin isn't a terminal (a pipe or a file reads as usual) or its
     /// mode can't be set.
     fn start() -> Option<EchoOff> {
-        // SAFETY: tcgetattr fills a zeroed struct for any descriptor, a terminal or not, and
-        // tcsetattr gets a copy of what it gave.
-        unsafe {
-            use crate::engines::process::TERMINAL_CHANGED;
-            use std::sync::atomic::Ordering::SeqCst;
-            if libc::isatty(0) != 1 {
-                return None;
-            }
-            // In the background (`v2 x.v2 &`, Ctrl+Z then bg) tcdrain stops v2 with SIGTTOU until it
-            // is the foreground job, so the settings read below are the ones the shell gives it, not
-            // its line editor's. Still in the background (SIGTTOU ignored, an orphaned job): read as
-            // plain input, leaving the terminal alone.
-            if background() {
-                libc::tcdrain(0);
-                if background() {
-                    return None;
-                }
-            }
-            let mut saved: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut saved) != 0 {
-                return None;
-            }
-            let mut quiet = saved;
-            quiet.c_lflag &= !libc::ECHO;
-            let mut live = ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner());
-            // Set first, so a Ctrl+C right after the change puts it back.
-            TERMINAL_CHANGED.store(true, SeqCst);
-            if libc::tcsetattr(0, libc::TCSANOW, &quiet) != 0 {
-                TERMINAL_CHANGED.store(false, SeqCst);
-                return None;
-            }
-            *live = Some(saved);
-            Some(EchoOff { saved })
+        use crate::engines::process::TERMINAL_CHANGED;
+        use std::sync::atomic::Ordering::SeqCst;
+        if !sys::STDIN.is_terminal() {
+            return None;
         }
+        // In the background (`v2 x.v2 &`, Ctrl+Z then bg) this stops v2 with SIGTTOU until it
+        // is the foreground job, so the settings read below are the ones the shell gives it, not
+        // its line editor's. Still in the background (SIGTTOU ignored, an orphaned job): read as
+        // plain input, leaving the terminal alone.
+        if background() {
+            sys::drain_terminal(sys::STDIN);
+            if background() {
+                return None;
+            }
+        }
+        let saved = sys::terminal_settings(sys::STDIN)?;
+        let mut quiet = saved;
+        quiet.c_lflag &= !libc::ECHO;
+        let mut live = ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner());
+        // Set first, so a Ctrl+C right after the change puts it back.
+        TERMINAL_CHANGED.store(true, SeqCst);
+        if sys::set_terminal(sys::STDIN, &quiet).is_err() {
+            TERMINAL_CHANGED.store(false, SeqCst);
+            return None;
+        }
+        *live = Some(saved);
+        Some(EchoOff { saved })
     }
 }
 
 impl Drop for EchoOff {
     fn drop(&mut self) {
         let mut live = ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: stdin gets back the settings tcgetattr gave.
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &self.saved) };
+        let _ = sys::set_terminal(sys::STDIN, &self.saved);
         *live = None;
         crate::engines::process::TERMINAL_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
     }
@@ -1478,17 +1446,18 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     if binary {
         return Ok(Value::Bytes(bytes.into()));
     }
-    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    match std::str::from_utf8(text) {
-        Ok(_) => {
-            bytes.drain(..bytes.len() - text.len());
-            // SAFETY: what is left is `text`, which is UTF-8.
-            Ok(Value::Str(unsafe { String::from_utf8_unchecked(bytes) }.into()))
-        }
+    const MARK: &[u8] = b"\xEF\xBB\xBF";
+    let mark = if bytes.starts_with(MARK) { MARK.len() } else { 0 };
+    bytes.drain(..mark);
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(Value::Str(text.into())),
         Err(e) => {
+            // The file as it is again.
+            let (e, mut bytes) = (e.utf8_error(), e.into_bytes());
+            bytes.splice(..0, MARK[..mark].iter().copied());
             let kind = not_utf8_kind(&bytes, true);
             // A log another program is still writing: a code page's advice would garble it.
-            if kind.ends_with("Windows-1252") && cut_utf8(&bytes[..bytes.len() - text.len() + e.valid_up_to()], &e) {
+            if kind.ends_with("Windows-1252") && cut_utf8(&bytes[..mark + e.valid_up_to()], &e) {
                 return Err(flow("IOError", format!("'{}' is UTF-8 but ends inside a character (a program may still be writing it)", shown_path(path)))
                     .hint(Some(r#"read it again once it is written, or without the cut character: @py(path) { open(path, encoding="utf-8-sig", errors="ignore", newline="").read() }"#)));
             }

@@ -202,11 +202,7 @@ pub fn built(file: &Path) -> bool {
 /// (The system says `Permission denied`, and of a library `failed to map segment from shared object`.)
 pub fn noexec(file: &Path) -> Option<String> {
     let path = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).ok()?;
-    // SAFETY: a NUL-terminated path, and room for the answer.
-    let on = unsafe {
-        let mut fs: libc::statvfs = std::mem::zeroed();
-        libc::statvfs(path.as_ptr(), &mut fs) == 0 && fs.f_flag & libc::ST_NOEXEC != 0
-    };
+    let on = crate::sys::mounted_noexec(&path);
     let (dir, setting) = match folder().filter(|f| file.starts_with(f)) {
         Some(f) => (format!("V2's cache folder {}", crate::syntax::span::shown_path(&f.display().to_string())), "HOME"),
         None => (format!("the temp folder {}", crate::config::rundir::shown(&crate::config::rundir::temp_folder())), "TMPDIR"),

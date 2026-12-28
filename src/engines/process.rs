@@ -2,18 +2,21 @@
 //!
 //! Every process V2 starts is a `ChildProc`: it gets its own session, it is killed as a tree, and
 //! its exit is observed before it is reaped. The watchdog thread owns the interrupt path and the deadline timers: the
-//! interrupt handler only sets `INTERRUPTED`, and an expired timer kills its child's tree, so
+//! interrupt handler only sets `sys::INTERRUPTED`, and an expired timer kills its child's tree, so
 //! the read or wait that the interpreter thread is blocked in ends.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{ErrorKind, IsTerminal, Read};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use crate::sys::{self, Action};
 
 /// How long the watchdog sleeps between checks at most (INTERNALS 6.5, 8.5).
 const TICK: Duration = Duration::from_millis(100);
@@ -26,15 +29,6 @@ const SPIN: Duration = Duration::from_micros(50);
 /// The exit code of an interrupted run (6.5).
 pub const EXIT_INTERRUPTED: i32 = 130;
 
-/// Set by the interrupt handler; nothing else happens in the handler (6.5).
-pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-/// The first interrupt signal that came, which v2 ends by once it has cleaned up (6.5).
-static SIGNALED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-
-/// Ctrl+Z (SIGTSTP) came; the watchdog stops the children, then v2 itself (6.5).
-static SUSPEND: AtomicBool = AtomicBool::new(false);
-
 /// A wait this much longer than asked means the process (or the computer) was suspended.
 const SUSPENDED: Duration = Duration::from_secs(1);
 
@@ -42,7 +36,7 @@ const SUSPENDED: Duration = Duration::from_secs(1);
 /// prints no diagnostic and starts no process; the watchdog (or main, when the run ended
 /// first) exits 130 (6.5).
 pub fn interrupted() -> bool {
-    INTERRUPTED.load(Ordering::SeqCst)
+    sys::INTERRUPTED.load(Ordering::SeqCst)
 }
 
 /// Where the interpreter thread would run a `catch` or `finally`, print a diagnostic or start
@@ -83,16 +77,13 @@ pub fn exit_now(code: i32) -> ! {
     if let Some(dir) = &w.run_dir {
         let _ = std::fs::remove_dir_all(dir);
     }
-    hard_exit(code)
+    sys::hard_exit(code)
 }
 
 /// Whether V2's stdout is a pipe or socket whose reader has gone (6.5): what a child that wrote to
 /// it straight, and died of SIGPIPE, found.
 pub fn stdout_gone() -> bool {
-    let mut fd = libc::pollfd { fd: 1, events: libc::POLLOUT, revents: 0 };
-    // SAFETY: one valid pollfd, no timeout.
-    let n = unsafe { libc::poll(&mut fd, 1, 0) };
-    n > 0 && fd.revents & (libc::POLLERR | libc::POLLHUP) != 0
+    sys::poll(sys::STDOUT, libc::POLLOUT, 0).is_ok_and(|is| is & (libc::POLLERR | libc::POLLHUP) != 0)
 }
 
 fn die(w: &Watch) -> ! {
@@ -107,23 +98,17 @@ fn die(w: &Watch) -> ! {
         let _ = std::fs::remove_dir_all(dir);
     }
     die_by_signal();
-    hard_exit(EXIT_INTERRUPTED)
+    sys::hard_exit(EXIT_INTERRUPTED)
 }
 
 /// The settings of stdin, stdout and stderr that were terminals when v2 started (6.5).
-static TERMINAL: OnceLock<Vec<(libc::c_int, libc::termios)>> = OnceLock::new();
+static TERMINAL: OnceLock<Vec<(BorrowedFd<'static>, libc::termios)>> = OnceLock::new();
 
 /// At startup: remember the terminal's settings (echo, line input), which the interrupt path
 /// puts back (6.5).
 fn remember_terminal() {
-    let saved = (0..3)
-        .filter_map(|fd| {
-            // SAFETY: tcgetattr fills a zeroed struct for any descriptor, a terminal or not.
-            let mut t: libc::termios = unsafe { std::mem::zeroed() };
-            (unsafe { libc::isatty(fd) == 1 && libc::tcgetattr(fd, &mut t) == 0 }).then_some((fd, t))
-        })
-        .collect();
-    let _ = TERMINAL.set(saved);
+    let terminals = [sys::STDIN, sys::STDOUT, sys::STDERR].into_iter().filter(|fd| fd.is_terminal());
+    let _ = TERMINAL.set(terminals.filter_map(|fd| Some((fd, sys::terminal_settings(fd)?))).collect());
 }
 
 /// Set while v2 itself has changed the terminal's settings and not yet put them back (input read
@@ -138,18 +123,14 @@ pub(crate) static TERMINAL_CHANGED: AtomicBool = AtomicBool::new(false);
 /// the pager has put the terminal in a mode of its own, and Ctrl+C reaches it too), or when
 /// `TERMINAL_CHANGED` is set (6.5).
 fn restore_terminal() {
-    if terminal_size(1).is_none() && !TERMINAL_CHANGED.load(Ordering::SeqCst) {
+    if terminal_size(sys::STDOUT).is_none() && !TERMINAL_CHANGED.load(Ordering::SeqCst) {
         return;
     }
     if let Some(saved) = TERMINAL.get() {
-        // SAFETY: plain calls on the standard descriptors with the settings tcgetattr gave; SIGTTOU
-        // ignored, a race with the shell taking the terminal back can't stop the process; TCSANOW
-        // doesn't wait for output.
-        unsafe {
-            libc::signal(libc::SIGTTOU, libc::SIG_IGN);
-            for (fd, t) in saved.iter().filter(|(fd, _)| libc::tcgetpgrp(*fd) == libc::getpgrp()) {
-                libc::tcsetattr(*fd, libc::TCSANOW, t);
-            }
+        // Ignored, a race with the shell taking the terminal back can't stop the process.
+        sys::set_action(libc::SIGTTOU, &Action::IGNORE);
+        for (fd, t) in saved.iter().filter(|(fd, _)| sys::in_foreground(*fd) == Some(true)) {
+            let _ = sys::set_terminal(*fd, t);
         }
     }
     show_cursor();
@@ -163,7 +144,7 @@ pub static TOLD_TERMINAL: AtomicBool = AtomicBool::new(false);
 /// block started may never have ended (plain Python's `sys.exit` would have run its cleanup), so
 /// when v2's stdout is a terminal and a worker was told it has one, the cursor is shown (6.5).
 pub fn cursor_back() {
-    if TOLD_TERMINAL.load(Ordering::SeqCst) && terminal_size(1).is_some() {
+    if TOLD_TERMINAL.load(Ordering::SeqCst) && terminal_size(sys::STDOUT).is_some() {
         show_cursor();
     }
 }
@@ -175,19 +156,12 @@ fn show_cursor() {
     const SHOW: &[u8] = b"\x1b[?25h";
     let (done, finished) = std::sync::mpsc::channel();
     let writer = spawn_helper(std::thread::Builder::new(), move || {
-        // SAFETY: plain calls on the standard descriptors.
-        unsafe {
-            libc::signal(libc::SIGTTOU, libc::SIG_IGN);
-            let device = |fd| {
-                let mut st: libc::stat = std::mem::zeroed();
-                (libc::fstat(fd, &mut st) == 0).then_some((st.st_dev, st.st_ino))
-            };
-            let mut shown = None;
-            for fd in [1, 2] {
-                if libc::isatty(fd) == 1 && libc::tcgetpgrp(fd) == libc::getpgrp() && (shown.is_none() || shown != device(fd)) {
-                    libc::write(fd, SHOW.as_ptr().cast(), SHOW.len());
-                    shown = device(fd);
-                }
+        sys::set_action(libc::SIGTTOU, &Action::IGNORE);
+        let mut shown = None;
+        for fd in [sys::STDOUT, sys::STDERR] {
+            if fd.is_terminal() && sys::in_foreground(fd) == Some(true) && (shown.is_none() || shown != sys::file_id(fd)) {
+                let _ = sys::write(fd, SHOW);
+                shown = sys::file_id(fd);
             }
         }
         let _ = done.send(());
@@ -197,43 +171,26 @@ fn show_cursor() {
     }
 }
 
-/// Whether V2's stdout (`fd` 1) or stderr (2) is a terminal, and then its size (columns, rows; 0
+/// Whether `fd`, V2's stdout or stderr, is a terminal, and then its size (columns, rows; 0
 /// when the terminal doesn't say), which `init` passes on to the blocks (9.3, 9.9).
-pub fn terminal_size(fd: i32) -> Option<(u16, u16)> {
-    // SAFETY: isatty and TIOCGWINSZ only read the descriptor's state, into a zeroed struct.
-    unsafe {
-        if libc::isatty(fd) != 1 {
-            return None;
-        }
-        let mut ws: libc::winsize = std::mem::zeroed();
-        if libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws as *mut libc::winsize) != 0 {
-            return Some((0, 0));
-        }
-        Some((ws.ws_col, ws.ws_row))
-    }
+pub fn terminal_size(fd: BorrowedFd) -> Option<(u16, u16)> {
+    fd.is_terminal().then(|| sys::window_size(fd).unwrap_or((0, 0)))
 }
 
 /// End by the signal that came, as a program without a handler does, so the shell sees a
 /// process killed by SIGINT (shown as 130, SIGTERM 143, SIGHUP 129) and stops a loop of v2 runs
 /// on one Ctrl+C, which it doesn't for a plain exit 130 (6.5). SIGQUIT leaves no core file.
 fn die_by_signal() {
-    let sig = SIGNALED.load(Ordering::SeqCst);
+    let sig = sys::SIGNALED.load(Ordering::SeqCst);
     if sig == 0 {
         return;
     }
-    // SAFETY: plain libc calls on this process; `raise` with the default action ends it.
-    unsafe {
-        if sig == libc::SIGQUIT {
-            let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            libc::setrlimit(libc::RLIMIT_CORE, &none);
-        }
-        libc::signal(sig, libc::SIG_DFL);
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, sig);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
-        libc::raise(sig);
+    if sig == libc::SIGQUIT {
+        sys::no_core_file();
     }
+    sys::set_action(sig, &Action::DEFAULT);
+    sys::unblock(&[sig]);
+    sys::raise(sig);
 }
 
 /// Kill every process in the session `sid` leads (8.3). Linux, through /proc.
@@ -243,23 +200,10 @@ fn kill_session(sid: libc::pid_t) {
         let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<libc::pid_t>().ok()) else { continue };
         // One syscall per process, not reading and parsing its /proc/PID/stat: a run with a few
         // hundred processes on the machine scans in a fraction of a millisecond, not 3 ms
-        // (Linux answers getsid for any process).
-        // SAFETY: a plain syscall on a pid; a process gone meanwhile gives -1.
-        let session = unsafe { libc::getsid(pid) };
-        if session == sid {
-            // SAFETY: a plain signal call; `sid` is a live (unreaped) leader's, so not reused.
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-            }
+        // (Linux answers getsid for any process). `sid` is a live (unreaped) leader's, so not reused.
+        if sys::session_of(pid) == Some(sid) {
+            let _ = sys::kill(pid, libc::SIGKILL);
         }
-    }
-}
-
-/// `_exit`: no atexit handlers, no C stdio flushing.
-fn hard_exit(code: i32) -> ! {
-    // SAFETY: `_exit` ends the process; nothing here relies on cleanup.
-    unsafe {
-        libc::_exit(code)
     }
 }
 
@@ -427,7 +371,7 @@ fn watch() {
         if interrupted() {
             die(&w);
         }
-        if SUSPEND.swap(false, Ordering::SeqCst) {
+        if sys::SUSPEND.swap(false, Ordering::SeqCst) {
             suspend(&mut w);
         }
         let now = Instant::now();
@@ -482,8 +426,7 @@ fn suspend(w: &mut Watch) {
         kill.signal_group(libc::SIGSTOP);
     }
     for &pid in &w.copies {
-        // SAFETY: a plain signal to a copy not reaped yet.
-        unsafe { libc::kill(pid, libc::SIGTSTP) };
+        let _ = sys::kill(pid, libc::SIGTSTP);
     }
     let stopped = Instant::now();
     crate::runtime::builtins::echo_around_stop(stop_here);
@@ -491,8 +434,7 @@ fn suspend(w: &mut Watch) {
         kill.signal_group(libc::SIGCONT);
     }
     for &pid in &w.copies {
-        // SAFETY: as above.
-        unsafe { libc::kill(pid, libc::SIGCONT) };
+        let _ = sys::kill(pid, libc::SIGCONT);
     }
     let now = Instant::now();
     w.timers.skip(now.saturating_duration_since(stopped), now);
@@ -501,14 +443,10 @@ fn suspend(w: &mut Watch) {
 /// Stops every thread until SIGCONT, as a Ctrl+Z that nothing handles does: not at all in a group that no shell could
 /// continue (`ssh -t HOST v2 a.v2`), where SIGSTOP would be for good.
 fn stop_here() {
-    // SAFETY: `sigaction` gets zeroed, filled structs; the signal goes to this thread, which doesn't block it.
-    unsafe {
-        let (mut plain, mut ours): (libc::sigaction, libc::sigaction) = (std::mem::zeroed(), std::mem::zeroed());
-        plain.sa_sigaction = libc::SIG_DFL;
-        libc::sigaction(libc::SIGTSTP, &plain, &mut ours);
-        libc::raise(libc::SIGTSTP);
-        libc::sigaction(libc::SIGTSTP, &ours, std::ptr::null_mut());
-    }
+    let ours = sys::set_action(libc::SIGTSTP, &Action::DEFAULT);
+    // (To this thread, which doesn't block it.)
+    sys::raise(libc::SIGTSTP);
+    sys::set_action(libc::SIGTSTP, &ours);
 }
 
 /// Handle to the watchdog, held by main for the whole run.
@@ -611,12 +549,9 @@ pub fn copy_reaped(pid: libc::pid_t) {
 /// A copy that Ctrl+Z stopped only after v2 went on (it stops by itself, `suspend`) goes on too.
 pub fn wake_copies() {
     for &pid in &lock().copies {
-        // SAFETY: waitid fills a zeroed struct; the copy isn't reaped yet, so its pid is its own.
-        unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            if libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WSTOPPED | libc::WNOWAIT | libc::WNOHANG) == 0 && info.si_pid() != 0 {
-                libc::kill(pid, libc::SIGCONT);
-            }
+        // (It isn't reaped yet, so its pid is its own.)
+        if let Ok(Some(_)) = sys::child_state(pid, libc::WSTOPPED | libc::WNOHANG) {
+            let _ = sys::kill(pid, libc::SIGCONT);
         }
     }
 }
@@ -695,7 +630,7 @@ pub struct Spawn<'a> {
     /// Inherited variables the child doesn't get (a run engine's `V2_ARG_*`, 17.4).
     pub remove: &'a [OsString],
     /// Descriptors the child gets at 3, 4, … in order (a worker's protocol, 9.9); at most 8.
-    pub keep: &'a [i32],
+    pub keep: &'a [BorrowedFd<'a>],
     /// The child's working folder; `None` is V2's (a compiler runs in its build folder, 15.7).
     pub cwd: Option<&'a Path>,
 }
@@ -781,17 +716,10 @@ pub(crate) fn signal_name(sig: i32) -> Option<String> {
 /// V2 needs its children's exit statuses, so an inherited `SIGCHLD = SIG_IGN` (which makes the
 /// kernel reap them at once) is put back to the default (8.3, 8.6). And a write past the file
 /// size limit (`ulimit -f`) fails with EFBIG, an IOError, instead of killing V2 with SIGXFSZ, as
-/// Python does; children get the default back (`platform_spawn`).
+/// Python does; children get the default back (`sys::spawn_in_session`).
 fn default_sigchld() {
-    // SAFETY: a zeroed, filled struct for `sigaction`.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = libc::SIG_DFL;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut());
-        action.sa_sigaction = libc::SIG_IGN;
-        libc::sigaction(libc::SIGXFSZ, &action, std::ptr::null_mut());
-    }
+    sys::set_action(libc::SIGCHLD, &Action::DEFAULT);
+    sys::set_action(libc::SIGXFSZ, &Action::IGNORE);
 }
 
 /// What kills a child's tree, shared by the child and the watchdog (8.3, 8.5): the session
@@ -800,14 +728,12 @@ fn default_sigchld() {
 pub struct KillHandle(libc::pid_t);
 
 impl KillHandle {
-    /// Send `sig` to the child's process group, else to the child (6.5).
+    /// Send `sig` to the child's process group, else to the child (6.5). (The leader is not reaped yet, so its pgid is
+    /// not reused.)
     fn signal_group(&self, sig: libc::c_int) {
-        // SAFETY: plain signal calls; the leader is not reaped yet, so its pgid is not reused.
-        unsafe {
-            let pid = self.0;
-            if libc::kill(-pid, sig) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-                libc::kill(pid, sig);
-            }
+        let pid = self.0;
+        if sys::kill(-pid, sig).is_err_and(|e| e.raw_os_error() == Some(libc::ESRCH)) {
+            let _ = sys::kill(pid, sig);
         }
     }
 
@@ -825,24 +751,14 @@ impl KillHandle {
 
     /// The child's exit, waiting for it when `block`; never reaps it.
     fn exit_info(&self, block: bool) -> Option<ExitInfo> {
-        let flags = libc::WEXITED | libc::WNOWAIT | if block { 0 } else { libc::WNOHANG };
+        let flags = libc::WEXITED | if block { 0 } else { libc::WNOHANG };
         loop {
-            // SAFETY: `info` is a zeroed siginfo_t that waitid fills in.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let r = unsafe { libc::waitid(libc::P_PID, self.0 as libc::id_t, &mut info, flags) };
-            if r == -1 {
-                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                    continue;
-                }
-                return None;
-            }
-            // SAFETY: waitid filled a SIGCHLD-shaped siginfo_t.
-            let (pid, status) = unsafe { (info.si_pid(), info.si_status()) };
-            return match (pid, info.si_code) {
-                (0, _) => None,
-                (_, libc::CLD_EXITED) => Some(ExitInfo { code: Some(status), signal: None }),
+            return match sys::child_state(self.0, flags) {
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) | Ok(None) => None,
+                Ok(Some((libc::CLD_EXITED, code))) => Some(ExitInfo { code: Some(code), signal: None }),
                 // CLD_KILLED or CLD_DUMPED.
-                _ => Some(ExitInfo { code: None, signal: Some(status) }),
+                Ok(Some((_, signal))) => Some(ExitInfo { code: None, signal: Some(signal) }),
             };
         }
     }
@@ -915,7 +831,8 @@ impl ChildProc {
         // Under the watchdog's lock: the interrupt path can't run between the spawn and the
         // registration, so it never misses a child (6.5).
         let mut w = lock();
-        let (child, kill) = platform_spawn(&mut cmd, s.keep).map_err(|e| spawn_error(program, &e))?;
+        let child = sys::spawn_in_session(cmd, s.keep).map_err(|e| spawn_error(program, &e))?;
+        let kill = KillHandle(child.id() as libc::pid_t);
         let reg = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         w.children.push((reg, kill.clone()));
         drop(w);
@@ -992,50 +909,6 @@ impl Drop for ChildProc {
             let _ = self.finish();
         }
     }
-}
-
-/// The child leads a new session (no controlling terminal), and dies with the spawning thread
-/// (8.3).
-fn platform_spawn(cmd: &mut Command, keep: &[i32]) -> std::io::Result<(std::process::Child, KillHandle)> {
-    use std::os::unix::process::CommandExt;
-    let host = std::process::id() as libc::pid_t;
-    let keep = keep.to_vec();
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            // V2 ignores SIGXFSZ; the programs it starts behave as they would anywhere.
-            libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
-            // The kept descriptors go to 3, 4, … in order (a worker's protocol, 9.9): numbers below
-            // 10, which every /bin/sh can name (dash reads one digit), whatever else V2 has open.
-            // Each is first copied above 9, so placing one never closes another; the copies and
-            // the originals close at exec, and dup2's targets don't.
-            let mut high = [0; 8];
-            for (i, &fd) in keep.iter().enumerate().take(high.len()) {
-                high[i] = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10);
-                if high[i] == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            for (i, &fd) in high.iter().enumerate().take(keep.len()) {
-                if libc::dup2(fd, 3 + i as libc::c_int) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != host {
-                libc::_exit(1);
-            }
-            Ok(())
-        });
-    }
-    let child = cmd.spawn()?;
-    let pid = child.id() as libc::pid_t;
-    Ok((child, KillHandle(pid)))
 }
 
 /// A child's output after it ended: version probes (7.7), `exec` (5.10).
@@ -1115,16 +988,12 @@ impl UntilExit {
 
 impl Read for UntilExit {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&self.pipe);
         loop {
             // Checked even while data flows, so a chatty descendant can't hide the exit.
             if self.left.is_none() && self.checked.elapsed() >= EXIT_CHECK {
                 self.checked = Instant::now();
                 if self.kill.has_exited() {
-                    let mut n: libc::c_int = 0;
-                    // SAFETY: FIONREAD writes one int, the bytes waiting in the pipe.
-                    unsafe { libc::ioctl(fd, libc::FIONREAD, &mut n) };
-                    self.left = Some(n.max(0) as usize);
+                    self.left = Some(sys::waiting(self.pipe.as_fd()));
                 }
             }
             if let Some(n) = self.left {
@@ -1139,15 +1008,13 @@ impl Read for UntilExit {
                 let awake = Instant::now() + SPIN;
                 let mut waited = false;
                 loop {
-                    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-                    // SAFETY: one pollfd, alive for the call.
-                    match unsafe { libc::poll(&mut p, 1, 0) } {
-                        0 if Instant::now() < awake => {
+                    match sys::poll(self.pipe.as_fd(), libc::POLLIN, 0) {
+                        Ok(0) if Instant::now() < awake => {
                             waited = true;
                             std::hint::spin_loop();
                         }
-                        0 | -1 => break,
-                        _ => {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
                             if waited {
                                 self.late = 0;
                             }
@@ -1157,11 +1024,9 @@ impl Read for UntilExit {
                 }
             }
             self.late = self.late.wrapping_add(1);
-            let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-            // SAFETY: one pollfd, alive for the call.
-            match unsafe { libc::poll(&mut p, 1, EXIT_CHECK.as_millis() as i32) } {
-                0 => {}
-                -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+            match sys::poll(self.pipe.as_fd(), libc::POLLIN, EXIT_CHECK.as_millis() as i32) {
+                Ok(0) => {}
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 _ => return self.pipe.read(buf),
             }
         }
@@ -1237,46 +1102,28 @@ pub fn run_captured_as(
 }
 
 // ---------------------------------------------------------------------------------------------
-// The interrupt handlers (6.5)
+// The interrupt signals (6.5)
 
 /// The signals that interrupt a run.
 const INTERRUPTS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
-
-fn interrupt_set() -> libc::sigset_t {
-    // SAFETY: sigemptyset and sigaddset fill a zeroed set.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        for sig in INTERRUPTS {
-            libc::sigaddset(&mut set, sig);
-        }
-        set
-    }
-}
 
 /// Whether this thread takes the interrupt signals. Main blocks them before it starts any
 /// thread, so only the interpreter thread, which takes them, gets them: the kernel runs the
 /// handler there, ending the wait of an `exec` or a worker request, so a signal sent while one
 /// runs (its program's `kill $PPID`) is seen as it returns, not a statement later (6.5).
 pub fn take_interrupts(take: bool) {
-    let set = interrupt_set();
-    // SAFETY: changes this thread's mask only.
-    unsafe {
-        libc::pthread_sigmask(if take { libc::SIG_UNBLOCK } else { libc::SIG_BLOCK }, &set, std::ptr::null_mut());
+    if take {
+        sys::unblock(&INTERRUPTS);
+    } else {
+        sys::block(&INTERRUPTS);
     }
 }
 
 /// `f` run with the interrupt signals blocked on this thread, so the threads it starts never take
-/// them: Go's runtime starts its own with the mask of the thread that loads it (15.8).
+/// them: Go's runtime starts its own with the mask of the thread that loads it (15.8). A signal sent
+/// meanwhile comes after it.
 pub fn with_interrupts_blocked<T>(f: impl FnOnce() -> T) -> T {
-    let set = interrupt_set();
-    // SAFETY: blocks, then restores, this thread's mask around `f`; a signal sent meanwhile
-    // stays pending until then.
-    let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
-    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) };
-    let r = f();
-    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
-    r
+    sys::with_blocked(&INTERRUPTS, f)
 }
 
 /// A helper thread, started with the interrupt signals blocked, as it never takes them
@@ -1290,27 +1137,12 @@ where
 }
 
 /// SIGINT, SIGTERM, SIGHUP and SIGQUIT set `INTERRUPTED`, and Ctrl+Z `SUSPEND`, for the watchdog to
-/// stop the children with v2 (`suspend`): async-signal-safe stores. A signal ignored when v2 starts
+/// stop the children with v2 (`suspend`). A signal ignored when v2 starts
 /// (`nohup`, background jobs of a shell without job control) stays ignored (6.5).
 fn install_interrupt_handler() {
-    extern "C" fn on_signal(sig: libc::c_int) {
-        if sig == libc::SIGTSTP {
-            return SUSPEND.store(true, Ordering::SeqCst);
-        }
-        let _ = SIGNALED.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
-        INTERRUPTED.store(true, Ordering::SeqCst);
-    }
-    // SAFETY: the handler only stores to an atomic; `sigaction` gets zeroed, filled structs.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
-        libc::sigemptyset(&mut action.sa_mask);
-        for sig in INTERRUPTS.into_iter().chain([libc::SIGTSTP]) {
-            let mut old: libc::sigaction = std::mem::zeroed();
-            if libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN {
-                continue;
-            }
-            libc::sigaction(sig, &action, std::ptr::null_mut());
+    for sig in INTERRUPTS.into_iter().chain([libc::SIGTSTP]) {
+        if sys::action(sig).handler() != libc::SIG_IGN {
+            sys::note_signal(sig);
         }
     }
 }
@@ -1449,7 +1281,7 @@ pub(crate) mod tests {
             }
             // After an interrupt nothing more is started (6.5).
             "spawn_after_interrupt" => {
-                INTERRUPTED.store(true, Ordering::SeqCst);
+                sys::INTERRUPTED.store(true, Ordering::SeqCst);
                 start(&format!("late:{arg}"), Pipe::Null);
                 writeln!(out, "spawned").unwrap();
             }
@@ -1475,7 +1307,7 @@ pub(crate) mod tests {
                 std::env::set_current_dir(std::env::temp_dir()).unwrap();
                 wait_ready(&mut child.take_stdout().unwrap());
                 Watchdog::start();
-                INTERRUPTED.store(true, Ordering::SeqCst);
+                sys::INTERRUPTED.store(true, Ordering::SeqCst);
                 wake();
                 std::thread::sleep(Duration::from_secs(10));
             }
@@ -1484,7 +1316,7 @@ pub(crate) mod tests {
                 let dir = crate::config::rundir::run_dir().unwrap().to_path_buf();
                 writeln!(out, "\nRUNDIR={}", dir.display()).unwrap();
                 out.flush().unwrap();
-                INTERRUPTED.store(true, Ordering::SeqCst);
+                sys::INTERRUPTED.store(true, Ordering::SeqCst);
                 exit_interrupted();
             }
             // A run started with SIGCHLD ignored still sees its children's statuses.

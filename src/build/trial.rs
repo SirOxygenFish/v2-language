@@ -5,15 +5,17 @@
 //! calls `mark`, and the next process that thread forks, with all it starts, is that language's.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString, OsString};
-use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+use std::ffi::{CString, OsString};
+use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use indexmap::{IndexMap, IndexSet};
-use libc::{c_long, c_void, pid_t};
+use libc::{c_long, pid_t};
+
+use crate::sys::{self, Action};
+use traced::{event_message, read_at, registers, resume, start, stay_stopped};
 
 /// The start of the name `mark` asks for, which no file has.
 const MARK: &[u8] = b"\x01v2-lang/";
@@ -100,8 +102,8 @@ pub struct Trial {
 /// The program's side: what this thread starts next is language `lang`'s (or `EXEC`, `BLOCK`).
 pub fn mark(lang: &str) {
     let name = CString::new([MARK, lang.as_bytes()].concat()).unwrap_or_default();
-    // SAFETY: a NUL-terminated name; the call fails, and only the recorder sees it.
-    unsafe { libc::access(name.as_ptr(), libc::F_OK) };
+    // (There is no such file: only the recorder sees the call.)
+    sys::access(&name, libc::F_OK);
 }
 
 /// One process or thread of the trial run.
@@ -150,32 +152,19 @@ fn filter() -> Vec<libc::sock_filter> {
 /// The trial run of `exe`, which its user may end with Ctrl+C (a server has no other end): that
 /// Ctrl+C is the program's, not this build's. `Err`: why there is nothing to pack.
 pub fn of(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
-    // SAFETY: this thread's mask, put back below; every other thread blocks SIGINT already.
-    let (int, old) = unsafe {
-        let (mut int, mut old): (libc::sigset_t, libc::sigset_t) = (std::mem::zeroed(), std::mem::zeroed());
-        libc::sigemptyset(&mut int);
-        libc::sigaddset(&mut int, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &int, &mut old);
-        (int, old)
-    };
-    // SAFETY: a filled struct; put back below (`run` ignores Ctrl+Z).
-    let tstp = unsafe {
-        let mut old: libc::sigaction = std::mem::zeroed();
-        libc::sigaction(libc::SIGTSTP, std::ptr::null(), &mut old);
-        old
-    };
+    let tstp = sys::action(libc::SIGTSTP);
     // Its file, the last thing written before it starts, has the clock files get their times from.
     let since = std::fs::metadata(exe).map(|m| (m.ctime(), m.ctime_nsec())).unwrap_or_default();
     let (exe, args) = (exe.to_path_buf(), args.to_vec());
-    let ran = crate::engines::process::spawn_helper(std::thread::Builder::new().name("v2-trial".into()), move || run(&exe, &args));
-    let ran = ran.map_err(|e| e.to_string()).and_then(|t| t.join().unwrap_or_else(|_| Err("the recorder failed".into())));
-    // SAFETY: takes a SIGINT sent meanwhile, if there is one, then the mask as it was.
-    unsafe {
-        let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        libc::sigtimedwait(&int, std::ptr::null_mut(), &now);
-        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
-        libc::sigaction(libc::SIGTSTP, &tstp, std::ptr::null_mut());
-    }
+    // (Every other thread blocks SIGINT already.)
+    let ran = sys::with_blocked(&[libc::SIGINT], || {
+        let ran = crate::engines::process::spawn_helper(std::thread::Builder::new().name("v2-trial".into()), move || run(&exe, &args));
+        let ran = ran.map_err(|e| e.to_string()).and_then(|t| t.join().unwrap_or_else(|_| Err("the recorder failed".into())));
+        sys::take_waiting(libc::SIGINT);
+        ran
+    });
+    // (`run` ignores Ctrl+Z.)
+    sys::set_action(libc::SIGTSTP, &tstp);
     let mut trial = ran.map_err(|why| format!("the trial run can't be watched: {why}"))?;
     trial.since = since;
     let status = trial.status;
@@ -197,20 +186,16 @@ fn run(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
     let (main, mut why) = start(&exe, &argv).map_err(|(what, e)| told(what, &e))?;
     // Ctrl+Z is the program's alone now: this build stops when it does (`stopped`). One that was ignored when V2
     // started is so for the program too, as in a run.
-    // SAFETY: a plain signal's action.
-    unsafe { libc::signal(libc::SIGTSTP, libc::SIG_IGN) };
+    sys::set_action(libc::SIGTSTP, &Action::IGNORE);
     let mut rec = Recorder { main, ..Recorder::default() };
     rec.procs.insert(main, Proc::default());
     loop {
-        let mut status = 0;
-        // SAFETY: waits for this thread's children and tracees.
-        let pid = unsafe { libc::waitpid(-1, &mut status, libc::__WALL | libc::__WNOTHREAD) };
-        if pid < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err("the trial run got lost".into());
-        }
+        // This thread's children and tracees.
+        let (pid, status) = match sys::wait_pid(-1, libc::__WALL | libc::__WNOTHREAD) {
+            Ok(changed) => changed,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err("the trial run got lost".into()),
+        };
         if !libc::WIFSTOPPED(status) {
             rec.procs.remove(&pid);
             if pid == main {
@@ -229,58 +214,107 @@ fn run(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
     }
 }
 
-/// The program started and traced, and a pipe that has the error of an `exec` that failed.
-/// `Err`: what failed, and why.
-fn start(exe: &CStr, argv: &[CString]) -> Result<(pid_t, std::io::PipeReader), (&'static str, std::io::Error)> {
-    let mut argp: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
-    argp.push(std::ptr::null());
-    let mut filter = filter();
-    let prog = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
-    const PIPE: &str = "cannot make a pipe";
-    let (gate, mut open) = std::io::pipe().map_err(|e| (PIPE, e))?;
-    let (why, tell) = std::io::pipe().map_err(|e| (PIPE, e))?;
-    let (gate_fd, open_fd, tell_fd) = (gate.as_raw_fd(), open.as_raw_fd(), tell.as_raw_fd());
-    // SAFETY: only async-signal-safe calls between fork and exec, on memory made before.
-    let pid = unsafe { libc::fork() };
-    if pid == 0 {
-        unsafe {
-            let mut none: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut none);
-            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+/// The system calls that start the program and trace it.
+mod traced {
+    use std::ffi::{CStr, CString};
+    use std::io::{Error, PipeReader, Read, Write};
+    use std::ptr::null;
+
+    use libc::{c_long, c_void, pid_t};
+
+    use crate::sys::{self, Action};
+
+    /// The program started and traced, and a pipe that has the error of an `exec` that failed.
+    /// `Err`: what failed, and why.
+    pub fn start(exe: &CStr, argv: &[CString]) -> Result<(pid_t, PipeReader), (&'static str, Error)> {
+        let mut argp: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+        argp.push(null());
+        let mut filter = super::filter();
+        let prog = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
+        const PIPE: &str = "cannot make a pipe";
+        let (mut gate, mut open) = std::io::pipe().map_err(|e| (PIPE, e))?;
+        let (why, mut tell) = std::io::pipe().map_err(|e| (PIPE, e))?;
+        // SAFETY: only async-signal-safe calls between fork and exec, on memory made before.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            sys::unblock_all();
             for sig in [libc::SIGPIPE, libc::SIGXFSZ] {
-                libc::signal(sig, libc::SIG_DFL);
+                sys::set_action(sig, &Action::DEFAULT);
             }
             // Until the recorder watches it: nothing to read when it can't, and it ends.
-            libc::close(open_fd);
-            let mut byte = 0u8;
-            if libc::read(gate_fd, (&mut byte as *mut u8).cast::<c_void>(), 1) != 1 {
-                libc::_exit(127);
+            drop(open);
+            if !matches!(gate.read(&mut [0]), Ok(1)) {
+                sys::hard_exit(127);
             }
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
-                && libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog as *const libc::sock_fprog) == 0
-            {
-                libc::execv(exe.as_ptr(), argp.as_ptr());
+            // SAFETY: `prog` has the filter's length and place; `exe` and each of `argp` are NUL-terminated, and a null
+            // is its last.
+            unsafe {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                    && libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog as *const libc::sock_fprog) == 0
+                {
+                    libc::execv(exe.as_ptr(), argp.as_ptr());
+                }
             }
-            let e = *libc::__errno_location();
-            libc::write(tell_fd, (&e as *const i32).cast::<c_void>(), 4);
-            libc::_exit(127);
+            let e = Error::last_os_error().raw_os_error().unwrap_or(0);
+            let _ = tell.write(&e.to_le_bytes());
+            sys::hard_exit(127);
+        }
+        if pid < 0 {
+            return Err(("cannot start it", Error::last_os_error()));
+        }
+        drop((gate, tell));
+        let options = libc::PTRACE_O_TRACESECCOMP | libc::PTRACE_O_TRACEFORK | libc::PTRACE_O_TRACEVFORK | libc::PTRACE_O_TRACECLONE | libc::PTRACE_O_TRACEEXEC | libc::PTRACE_O_EXITKILL;
+        // SAFETY: this thread's own child, and numbers.
+        if unsafe { libc::ptrace(libc::PTRACE_SEIZE, pid, 0, options as c_long) } != 0 {
+            let e = Error::last_os_error();
+            // (It ends at its empty gate.)
+            drop(open);
+            let _ = sys::wait_pid(pid, 0);
+            return Err(("cannot watch it (ptrace)", e));
+        }
+        let _ = open.write_all(&[1]);
+        Ok((pid, why))
+    }
+
+    /// Lets a stopped tracee go on, with signal `sig` (0: none). One that is gone meanwhile is fine.
+    pub fn resume(pid: pid_t, sig: i32) {
+        // SAFETY: numbers only; a process that isn't a stopped tracee of this thread is an error.
+        unsafe { libc::ptrace(libc::PTRACE_CONT, pid, 0, c_long::from(sig)) };
+    }
+
+    /// Leaves a tracee that a signal stopped as it is until a SIGCONT.
+    pub fn stay_stopped(pid: pid_t) {
+        // SAFETY: as in `resume`.
+        unsafe { libc::ptrace(libc::PTRACE_LISTEN, pid, 0, 0) };
+    }
+
+    /// What a tracee's event is about: the process it started, or the thread that called `exec`.
+    pub fn event_message(pid: pid_t) -> libc::c_ulong {
+        let mut m: libc::c_ulong = 0;
+        // SAFETY: it writes one number, `m`, or nothing for a process that isn't a stopped tracee of this thread.
+        unsafe { libc::ptrace(libc::PTRACE_GETEVENTMSG, pid, 0, &mut m) };
+        m
+    }
+
+    /// The registers of a stopped tracee.
+    pub fn registers(pid: pid_t) -> Option<libc::user_regs_struct> {
+        // SAFETY: a zeroed struct of integers, which is filled, or left alone as in `event_message`.
+        unsafe {
+            let mut r: libc::user_regs_struct = std::mem::zeroed();
+            (libc::ptrace(libc::PTRACE_GETREGS, pid, 0, &mut r) == 0).then_some(r)
         }
     }
-    if pid < 0 {
-        return Err(("cannot start it", std::io::Error::last_os_error()));
+
+    /// Up to `n` bytes of `pid`'s memory at `addr`: fewer where it ends.
+    pub fn read_at(pid: pid_t, addr: u64, n: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; n];
+        let here = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: n };
+        let there = libc::iovec { iov_base: addr as *mut c_void, iov_len: n };
+        // SAFETY: writes at most `n` bytes into `buf`; the other address is only read, in `pid`.
+        let got = unsafe { libc::process_vm_readv(pid, &here, 1, &there, 1, 0) };
+        buf.truncate(got.max(0) as usize);
+        buf
     }
-    drop((gate, tell));
-    let options = libc::PTRACE_O_TRACESECCOMP | libc::PTRACE_O_TRACEFORK | libc::PTRACE_O_TRACEVFORK | libc::PTRACE_O_TRACECLONE | libc::PTRACE_O_TRACEEXEC | libc::PTRACE_O_EXITKILL;
-    // SAFETY: this thread's own child.
-    if unsafe { libc::ptrace(libc::PTRACE_SEIZE, pid, 0, options as c_long) } != 0 {
-        let e = std::io::Error::last_os_error();
-        drop(open);
-        // SAFETY: the child ends at its empty gate.
-        unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
-        return Err(("cannot watch it (ptrace)", e));
-    }
-    let _ = open.write_all(&[1]);
-    Ok((pid, why))
 }
 
 #[derive(Default)]
@@ -325,14 +359,13 @@ impl Recorder {
             libc::PTRACE_EVENT_STOP => match sig {
                 // Stopped as Ctrl+Z stops it (V2 stops its workers with itself): it stays so until SIGCONT, and this
                 // build, which the shell waits for, stops and goes on with the program itself.
-                // SAFETY: a tracee of this thread, in a group stop; plain signals.
-                libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU => unsafe {
-                    libc::ptrace(libc::PTRACE_LISTEN, pid, 0, 0);
+                libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU => {
+                    stay_stopped(pid);
                     if pid == self.main {
-                        libc::raise(libc::SIGSTOP);
-                        libc::kill(pid, libc::SIGCONT);
+                        sys::raise(libc::SIGSTOP);
+                        let _ = sys::kill(pid, libc::SIGCONT);
                     }
-                },
+                }
                 _ if !self.procs.contains_key(&pid) => {
                     self.early.insert(pid);
                 }
@@ -390,11 +423,7 @@ impl Recorder {
 
     /// `pid` is about to make one of the `TRACED` calls.
     fn call(&mut self, pid: pid_t) {
-        // SAFETY: a zeroed struct of integers, filled for a stopped tracee of this thread.
-        let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() };
-        if unsafe { libc::ptrace(libc::PTRACE_GETREGS, pid, 0, &mut r) } != 0 {
-            return;
-        }
+        let Some(r) = registers(pid) else { return };
         let nr = r.orig_rax as c_long;
         let Some(at) = TRACED.iter().position(|&n| n == nr) else { return };
         let from_folder = at >= 6;
@@ -445,30 +474,6 @@ impl Recorder {
     }
 }
 
-/// Lets a stopped tracee go on, with signal `sig` (0: none). One that is gone meanwhile is fine.
-fn resume(pid: pid_t, sig: i32) {
-    // SAFETY: a tracee of this thread.
-    unsafe { libc::ptrace(libc::PTRACE_CONT, pid, 0, c_long::from(sig)) };
-}
-
-fn event_message(pid: pid_t) -> libc::c_ulong {
-    let mut m: libc::c_ulong = 0;
-    // SAFETY: a stopped tracee of this thread; `m` is written.
-    unsafe { libc::ptrace(libc::PTRACE_GETEVENTMSG, pid, 0, &mut m) };
-    m
-}
-
-/// Up to `n` bytes of `pid`'s memory at `addr`: fewer where it ends.
-fn read_at(pid: pid_t, addr: u64, n: usize) -> Vec<u8> {
-    let mut buf = vec![0u8; n];
-    let here = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: n };
-    let there = libc::iovec { iov_base: addr as *mut c_void, iov_len: n };
-    // SAFETY: writes at most `n` bytes into `buf`; the other address is only read, in `pid`.
-    let got = unsafe { libc::process_vm_readv(pid, &here, 1, &there, 1, 0) };
-    buf.truncate(got.max(0) as usize);
-    buf
-}
-
 /// The NUL-terminated bytes at `addr`, without the NUL: `None` when they can't be read or are
 /// longer than an argument may be (128 KB).
 fn text_at(pid: pid_t, mut addr: u64) -> Option<Vec<u8>> {
@@ -509,12 +514,7 @@ mod tests {
     /// 23.7: the build ignores Ctrl+Z only while the program runs.
     #[test]
     fn ctrl_z_is_as_it_was_after_a_trial_run() {
-        // SAFETY: a zeroed struct, which the call fills.
-        let now = || unsafe {
-            let mut is: libc::sigaction = std::mem::zeroed();
-            libc::sigaction(libc::SIGTSTP, std::ptr::null(), &mut is);
-            is.sa_sigaction
-        };
+        let now = || sys::action(libc::SIGTSTP).handler();
         let before = now();
         assert_ne!(before, libc::SIG_IGN);
         of(Path::new("/bin/true"), &["true".into()]).unwrap();

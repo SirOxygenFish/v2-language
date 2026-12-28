@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -378,10 +379,7 @@ impl Interp {
             Ok(fds) => (fds, None),
             Err(e) => (None, Some(e)),
         };
-        let keep: Vec<i32> = fds.iter().flat_map(|((to_worker, _), (_, from_worker))| {
-            use std::os::fd::AsRawFd;
-            [to_worker.as_raw_fd(), from_worker.as_raw_fd()]
-        }).collect();
+        let keep: Vec<BorrowedFd> = fds.iter().flat_map(|((to_worker, _), (_, from_worker))| [to_worker.as_fd(), from_worker.as_fd()]).collect();
         let mut env = env.to_vec();
         // The child gets them at 3 and 4 (`Spawn.keep`).
         if keep.len() == 2 {
@@ -618,7 +616,7 @@ impl Interp {
             return Err(self.raise(depth_error(), at));
         }
         // Where V2's output goes, as it is now: a resize later isn't passed on (9.9).
-        let terminals = [process::terminal_size(1), process::terminal_size(2)];
+        let terminals = [crate::sys::STDOUT, crate::sys::STDERR].map(process::terminal_size);
         if terminals.iter().any(Option::is_some) {
             process::TOLD_TERMINAL.store(true, std::sync::atomic::Ordering::SeqCst);
         }

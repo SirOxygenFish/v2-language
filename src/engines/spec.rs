@@ -564,7 +564,7 @@ pub fn startup_vars_fix(set: &[(&str, String)]) -> String {
 /// memory limit (ulimit -v) of 585 MB is set for this shell, and Node.js reserves about 1 GB as
 /// it starts: raise it` (8.4, 19.2). A higher limit isn't why it failed: `None`.
 pub fn limit_fix(id: &str) -> Option<String> {
-    limit_fix_at(id, crate::address_limit())
+    limit_fix_at(id, crate::sys::address_limit())
 }
 
 /// `limit_fix` under a limit of `bytes`. Node.js 22 starts in about 700 MB of address space,
@@ -609,8 +609,7 @@ pub fn this_linux() -> (Family, &'static str) {
     static IT: std::sync::OnceLock<(Family, &'static str)> = std::sync::OnceLock::new();
     *IT.get_or_init(|| {
         let family = family_of(&std::fs::read_to_string("/etc/os-release").unwrap_or_default());
-        // SAFETY: geteuid has no preconditions.
-        let root = unsafe { libc::geteuid() } == 0;
+        let root = crate::sys::effective_user() == 0;
         (family, if root { "" } else { "sudo " })
     })
 }

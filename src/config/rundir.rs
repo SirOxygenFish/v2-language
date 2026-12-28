@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
+use crate::sys;
+
 static RUN_DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
 /// The run dir, created on first need: `v2-{pid}-{32 hex}` in the temp folder.
@@ -88,7 +90,7 @@ fn create() -> Result<PathBuf, String> {
         format!("cannot create a private temp folder in {}{why}{next}", shown(&base))
     };
     for _ in 0..8 {
-        let bytes = random16().map_err(|e| fail(Some(&e)))?;
+        let bytes = sys::random16().map_err(|e| fail(Some(&e)))?;
         let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let dir = base.join(format!("v2-{}-{name}", std::process::id()));
         match make_private(&dir) {
@@ -138,14 +140,16 @@ fn young(changed: Option<SystemTime>, now: SystemTime) -> bool {
 
 fn running(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
-    // SAFETY: signal 0 only checks; EPERM means it exists under another user.
-    unsafe { libc::kill(pid, 0) == 0 || Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+    // Signal 0 only checks; EPERM means it exists under another user.
+    match sys::kill(pid, 0) {
+        Ok(()) => true,
+        Err(e) => e.raw_os_error() == Some(libc::EPERM),
+    }
 }
 
 fn owned_by_me(m: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
-    // SAFETY: a plain query.
-    m.uid() == unsafe { libc::geteuid() }
+    m.uid() == sys::effective_user()
 }
 
 /// Why a folder that was made isn't private: what a Windows drive in WSL, a FAT drive or some
@@ -156,14 +160,12 @@ const NOT_PRIVATE: &str = "its file system can't keep a folder private (a Window
 /// `lstat` must show a real directory of the effective user with exactly that mode (20.3). A
 /// folder that fails is removed again.
 fn make_private(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new().mode(0o700).create(dir)?;
     let check = || -> std::io::Result<()> {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         let m = std::fs::symlink_metadata(dir)?;
-        // SAFETY: a plain query.
-        let euid = unsafe { libc::geteuid() };
-        if !m.is_dir() || m.uid() != euid || m.permissions().mode() & 0o777 != 0o700 {
+        if !m.is_dir() || !owned_by_me(&m) || m.permissions().mode() & 0o777 != 0o700 {
             return Err(Error::other(NOT_PRIVATE));
         }
         Ok(())
@@ -171,15 +173,6 @@ fn make_private(dir: &Path) -> std::io::Result<()> {
     check().inspect_err(|_| {
         let _ = std::fs::remove_dir(dir);
     })
-}
-
-fn random16() -> std::io::Result<[u8; 16]> {
-    let mut b = [0u8; 16];
-    // SAFETY: a 16-byte buffer.
-    if unsafe { libc::getentropy(b.as_mut_ptr().cast(), b.len()) } != 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(b)
 }
 
 #[cfg(test)]
@@ -243,7 +236,7 @@ mod tests {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let m = std::fs::symlink_metadata(&dir).unwrap();
         assert_eq!(m.permissions().mode() & 0o777, 0o700);
-        assert_eq!(m.uid(), unsafe { libc::geteuid() });
+        assert_eq!(m.uid(), sys::effective_user());
         std::fs::write(dir.join("file"), "x").unwrap();
         remove();
         assert!(!dir.exists());

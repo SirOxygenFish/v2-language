@@ -1426,15 +1426,11 @@ pub(crate) fn beside_libraries(lib: PathBuf, dir: &std::path::Path) -> PathBuf {
 /// taken for this one.
 fn in_memory(name: &std::ffi::CStr, bytes: &[u8]) -> Option<(std::fs::File, PathBuf)> {
     use std::io::Write;
-    use std::os::fd::FromRawFd;
-    // SAFETY: a new descriptor, owned by the `File`.
-    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
-    if fd < 0 {
-        return None;
-    }
-    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    use std::os::fd::AsRawFd;
+    let mut f = crate::sys::memory_file(name).ok()?;
     f.write_all(bytes).ok()?;
-    Some((f, format!("/proc/self/fd/{fd}").into()))
+    let path = format!("/proc/self/fd/{}", f.as_raw_fd()).into();
+    Some((f, path))
 }
 
 /// The shared object in memory, loaded: from a memfd, else from a file in the run
@@ -1762,7 +1758,7 @@ pub fn run(found: Found) -> i32 {
         release: host_release,
         stop: host_stop,
         flush_native: host_flush_native,
-        interrupted: crate::engines::process::INTERRUPTED.as_ptr() as *const u8,
+        interrupted: crate::sys::INTERRUPTED.as_ptr() as *const u8,
         stopped: host_stopped,
         echo: host_echo,
         last_byte,

@@ -1175,7 +1175,7 @@ impl Interp {
             epoch: jit::epoch(),
             vm: &mut self.vm,
             rets,
-            interrupted: crate::engines::process::INTERRUPTED.as_ptr(),
+            interrupted: crate::sys::INTERRUPTED.as_ptr(),
             bin,
             rem,
             pow,

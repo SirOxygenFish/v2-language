@@ -8,6 +8,7 @@
 pub mod stencils;
 
 use crate::runtime::value::{Callable, Func, Value};
+use crate::sys::Pages;
 use std::cell::{Cell, UnsafeCell};
 
 /// A stencil's machine code and the holes patched when it is copied.
@@ -515,9 +516,11 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool, vm: &VmWords) -> Opt
             size += slow_len(slow);
         }
     }
-    let mem = Memory::new(size)?;
-    let base = mem.ptr as usize;
-    let buf = unsafe { std::slice::from_raw_parts_mut(mem.ptr, size) };
+    // (Kept for the run, as the code they belong to is: a function's code lives as long as its declaration, which the
+    // program holds.)
+    let mut mem = Pages::new(size).ok()?;
+    let base = mem.as_ptr() as usize;
+    let buf = &mut mem[..size];
     let patch = |buf: &mut [u8], start: usize, s: &Stencil, value: &dyn Fn(Sym) -> Option<i64>| -> Option<()> {
         buf[start..start + s.code.len()].copy_from_slice(s.code);
         for h in s.holes {
@@ -626,45 +629,8 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool, vm: &VmWords) -> Opt
             }
         }
     }
-    let base = mem.seal()?;
+    let base = mem.into_code().ok()?.as_ptr();
     Some(Machine { base, at: at.into_boxed_slice(), caches, tail: tail as u32, enter, runs: Default::default(), steps: Default::default(), off: Default::default() })
-}
-
-/// Pages for one code's machine code: writable while it is copied in, then executable, never
-/// both. Kept for the run, as the code they belong to is (a function's code lives as long as its
-/// declaration, which the program holds).
-struct Memory {
-    ptr: *mut u8,
-    len: usize,
-}
-
-impl Memory {
-    fn new(size: usize) -> Option<Memory> {
-        let len = size.max(1).div_ceil(4096) * 4096;
-        // SAFETY: a fresh private anonymous mapping.
-        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
-        (ptr != libc::MAP_FAILED).then(|| Memory { ptr: ptr.cast(), len })
-    }
-
-    /// Made executable, no longer writable: its address, for the run. A mapping that can't be
-    /// made executable (a system that forbids it) is given back.
-    fn seal(self) -> Option<*const u8> {
-        // SAFETY: the mapping `new` made, whole.
-        if unsafe { libc::mprotect(self.ptr.cast(), self.len, libc::PROT_READ | libc::PROT_EXEC) } != 0 {
-            return None;
-        }
-        let ptr = self.ptr;
-        std::mem::forget(self);
-        Some(ptr as *const u8)
-    }
-}
-
-impl Drop for Memory {
-    // Only a mapping that never got sealed (an error while it was filled) is given back.
-    fn drop(&mut self) {
-        // SAFETY: the mapping `new` made, unused by anyone.
-        unsafe { libc::munmap(self.ptr.cast(), self.len) };
-    }
 }
 
 /// The way in from Rust (`jit_enter`, the C calling convention), copied once: it calls a code's
@@ -674,11 +640,10 @@ pub fn enter() -> Option<unsafe extern "C" fn(*mut u8, *const u8) -> i64> {
     let at = (*ENTER.get_or_init(|| {
         layout()?;
         let s = &stencils::JIT_ENTER;
-        let mem = Memory::new(s.code.len())?;
-        // SAFETY: the mapping holds the stencil's bytes; it has no holes.
-        unsafe { std::ptr::copy_nonoverlapping(s.code.as_ptr(), mem.ptr, s.code.len()) };
+        let mut mem = Pages::new(s.code.len()).ok()?;
+        mem[..s.code.len()].copy_from_slice(s.code);
         debug_assert!(s.holes.is_empty());
-        mem.seal().map(|p| p as usize)
+        mem.into_code().ok().map(|code| code.as_ptr() as usize)
     }))?;
     // SAFETY: the copied `jit_enter`, whose signature this is.
     Some(unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8, *const u8) -> i64>(at) })

@@ -272,14 +272,15 @@ impl Reader<'_> {
 mod copies {
     use super::*;
     use std::fs::File;
-    use std::io::{Seek, SeekFrom, Write};
-    use std::mem::ManuallyDrop;
-    use std::os::fd::FromRawFd;
+    use std::io::{ErrorKind, PipeReader, PipeWriter, Read, Seek, SeekFrom, Write};
+    use std::os::fd::AsFd;
     use std::os::unix::{fs::FileExt, process::ExitStatusExt};
     use std::sync::atomic::AtomicU64;
+    use std::sync::{Mutex, MutexGuard};
     use std::time::{Duration, Instant};
 
     use crate::engines::process;
+    use crate::sys;
 
     /// What a copy says about an item: its result, the error it raised, the code it exited with,
     /// the panic it hit; and here, a copy that ended without saying.
@@ -299,61 +300,39 @@ mod copies {
 
     /// The write end of the pipe to the run this copy belongs to, which a copy this one makes
     /// closes (it would hold the pipe open past this copy's end).
-    static OWN_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+    static OWN_PIPE: Mutex<Option<PipeWriter>> = Mutex::new(None);
 
     /// The page the copies and the run share: the next item to take, whether to stop taking
     /// them, and each copy's item (`u64::MAX`: none).
-    struct Board {
-        p: *mut AtomicU64,
-        n: usize,
-    }
+    struct Board(sys::SharedWords);
 
     impl Board {
         fn new(copies: usize) -> std::io::Result<Board> {
-            let n = 2 + copies;
-            // SAFETY: a fresh anonymous shared mapping, zeroed, which `Drop` unmaps.
-            let p = unsafe { libc::mmap(std::ptr::null_mut(), n * 8, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0) };
-            if p == libc::MAP_FAILED {
-                return Err(std::io::Error::last_os_error());
-            }
-            let b = Board { p: p.cast(), n };
+            let b = Board(sys::SharedWords::new(2 + copies)?);
             for k in 0..copies {
                 b.cur(k).store(u64::MAX, Ordering::SeqCst);
             }
             Ok(b)
         }
 
-        fn at(&self, i: usize) -> &AtomicU64 {
-            assert!(i < self.n);
-            // SAFETY: inside the mapping, which lives as long as `self`; AtomicU64 has u64's layout.
-            unsafe { &*self.p.add(i) }
-        }
-
         fn next(&self) -> &AtomicU64 {
-            self.at(0)
+            &self.0[0]
         }
 
         fn stop(&self) -> &AtomicU64 {
-            self.at(1)
+            &self.0[1]
         }
 
         fn cur(&self, k: usize) -> &AtomicU64 {
-            self.at(2 + k)
-        }
-    }
-
-    impl Drop for Board {
-        fn drop(&mut self) {
-            // SAFETY: the mapping `new` made.
-            unsafe { libc::munmap(self.p.cast(), self.n * 8) };
+            &self.0[2 + k]
         }
     }
 
     /// One copy, as the run sees it.
     struct Copy {
         pid: libc::pid_t,
-        /// The read end of its pipe; -1 once it reached its end.
-        fd: i32,
+        /// The read end of its pipe, until that has reached its end.
+        pipe: Option<PipeReader>,
         buf: Vec<u8>,
         /// Its wait status once reaped.
         status: Option<i32>,
@@ -392,33 +371,33 @@ mod copies {
 
         /// `sig` to every copy whose pipe is open.
         fn signal(&self, sig: i32) {
-            for c in self.list.iter().filter(|c| c.fd >= 0) {
-                // SAFETY: a child of this process, not reaped, so its pid is still its own.
-                unsafe { libc::kill(c.pid, sig) };
+            for c in self.list.iter().filter(|c| c.pipe.is_some()) {
+                // (It isn't reaped, so its pid is still its own.)
+                let _ = sys::kill(c.pid, sig);
             }
+        }
+
+        /// Wait up to `ms` for the copies whose pipe is open: the places of those that say something, or have ended.
+        fn heard(&self, ms: i32) -> Vec<usize> {
+            let (at, pipes): (Vec<_>, Vec<_>) = self.list.iter().enumerate().filter_map(|(k, c)| Some((k, c.pipe.as_ref()?.as_fd()))).unzip();
+            let heard = sys::readable(&pipes, ms).unwrap_or_default();
+            if heard.is_empty() {
+                process::wake_copies();
+            }
+            heard.into_iter().map(|i| at[i]).collect()
         }
 
         /// Until `deadline`, wait for the copies' pipes to close (each copy's end), reaping each;
         /// what they still say is dropped.
         fn wait_ends(&mut self, deadline: Instant) {
             loop {
-                let mut fds: Vec<libc::pollfd> = self.list.iter().filter(|c| c.fd >= 0).map(|c| libc::pollfd { fd: c.fd, events: libc::POLLIN, revents: 0 }).collect();
                 let left = deadline.saturating_duration_since(Instant::now());
-                if fds.is_empty() || left.is_zero() {
+                if self.list.iter().all(|c| c.pipe.is_none()) || left.is_zero() {
                     return;
                 }
-                // SAFETY: a valid array of pollfds.
-                if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, left.as_millis().clamp(1, 100) as i32) } <= 0 {
-                    process::wake_copies();
-                    continue;
-                }
-                for p in fds.iter().filter(|p| p.revents != 0) {
-                    let c = self.list.iter_mut().find(|c| c.fd == p.fd).unwrap();
-                    let mut chunk = [0u8; 4096];
-                    // SAFETY: reading into the chunk's own memory.
-                    let got = unsafe { libc::read(c.fd, chunk.as_mut_ptr().cast(), chunk.len()) };
-                    if got == 0 || (got < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
-                        c.reap();
+                for k in self.heard(left.as_millis().clamp(1, 100) as i32) {
+                    if self.list[k].read(&mut [0; 4096]) == Some(0) {
+                        self.list[k].reap();
                     }
                 }
             }
@@ -426,20 +405,24 @@ mod copies {
     }
 
     impl Copy {
+        /// What it says next, into `chunk`: how much, 0 at its end; `None` when a signal came first.
+        fn read(&mut self, chunk: &mut [u8]) -> Option<usize> {
+            match self.pipe.as_mut()?.read(chunk) {
+                Err(e) if e.kind() == ErrorKind::Interrupted => None,
+                got => Some(got.unwrap_or(0)),
+            }
+        }
+
         /// Close its pipe and wait for the copy's end, once: it is ending or killed.
         fn reap(&mut self) {
-            if self.fd >= 0 {
-                // SAFETY: the pipe's read end, closed once.
-                unsafe { libc::close(self.fd) };
-                self.fd = -1;
-            }
+            self.pipe = None;
             while self.status.is_none() {
-                let mut st = 0;
-                // SAFETY: a child of this process, not reaped yet.
-                let r = unsafe { libc::waitpid(self.pid, &mut st, 0) };
-                if r == self.pid || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                    self.status = Some(st);
-                    process::copy_reaped(self.pid);
+                match sys::wait_pid(self.pid, 0) {
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    ended => {
+                        self.status = Some(ended.map_or(0, |(_, status)| status));
+                        process::copy_reaped(self.pid);
+                    }
                 }
             }
         }
@@ -479,35 +462,29 @@ mod copies {
             let err_lock = std::io::stderr().lock();
             let pending = crate::runtime::builtins::fork_lock();
             let watch = process::fork_lock();
-            // SAFETY: getpid has no preconditions.
-            let parent = unsafe { libc::getpid() };
+            let parent = std::process::id();
             for k in 0..w {
-                let mut fds = [0; 2];
-                // SAFETY: a new pipe into a two-int array.
-                if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-                    failed = Some(std::io::Error::last_os_error());
-                    break;
-                }
-                // SAFETY: the copy runs only `copy_main`, which never returns.
-                match unsafe { libc::fork() } {
+                let (reader, pipe) = match std::io::pipe() {
+                    Ok(ends) => ends,
+                    Err(e) => {
+                        failed = Some(e);
+                        break;
+                    }
+                };
+                // SAFETY: the copy runs only `copy_main`, which never returns. It has this thread alone: what V2's
+                // others lock is held above, and the allocator and libc let go of their own locks in it.
+                let pid = unsafe { libc::fork() };
+                match pid {
                     0 => {
-                        let others: Vec<i32> = copies.list.iter().map(|c| c.fd).chain([fds[0]]).collect();
-                        copy_main(it, &items, f, at, k, fds[1], &copies.board, same, parent, &others, (program, err_lock, pending, watch))
+                        let others = copies.list.iter_mut().filter_map(|c| c.pipe.take()).chain([reader]).collect();
+                        copy_main(it, &items, f, at, k, pipe, &copies.board, same, parent, others, (program, err_lock, pending, watch))
                     }
                     -1 => {
                         failed = Some(std::io::Error::last_os_error());
-                        // SAFETY: the pipe just made.
-                        unsafe {
-                            libc::close(fds[0]);
-                            libc::close(fds[1]);
-                        }
                         break;
                     }
-                    pid => {
-                        // SAFETY: the copy's end, which only it writes.
-                        unsafe { libc::close(fds[1]) };
-                        copies.list.push(Copy { pid, fd: fds[0], buf: Vec::new(), status: None, signalled: false });
-                    }
+                    // (Its end of the pipe is closed here, so only it writes there.)
+                    pid => copies.list.push(Copy { pid, pipe: Some(reader), buf: Vec::new(), status: None, signalled: false }),
                 }
             }
         }
@@ -544,7 +521,7 @@ mod copies {
                 None if shown == n => break,
                 _ => {}
             }
-            if copies.list.iter().all(|c| c.fd < 0) {
+            if copies.list.iter().all(|c| c.pipe.is_none()) {
                 // Every copy has ended, and an item has no word: a copy ended between taking it
                 // and saying so.
                 let i = (shown..n).find(|&i| said[i].is_none()).unwrap_or(shown);
@@ -560,8 +537,7 @@ mod copies {
                 for (k, c) in copies.list.iter_mut().enumerate() {
                     let cur = copies.board.cur(k).load(Ordering::SeqCst);
                     if c.status.is_none() && !c.signalled && cur != u64::MAX && cur as usize > f {
-                        // SAFETY: a child not reaped yet.
-                        unsafe { libc::kill(c.pid, libc::SIGTERM) };
+                        let _ = sys::kill(c.pid, libc::SIGTERM);
                         c.signalled = true;
                     }
                 }
@@ -591,24 +567,12 @@ mod copies {
     /// Wait up to 100 ms for the copies, and take what they said; a copy that ended without its
     /// item's word failed that item.
     fn listen(copies: &mut Copies, said: &mut [Option<Said>], first: &mut Option<usize>, n: usize) {
-        let mut fds: Vec<libc::pollfd> = copies.list.iter().filter(|c| c.fd >= 0).map(|c| libc::pollfd { fd: c.fd, events: libc::POLLIN, revents: 0 }).collect();
-        // SAFETY: a valid array of pollfds.
-        let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 100) };
-        if r <= 0 {
-            process::wake_copies();
-            return;
-        }
-        for p in fds.iter().filter(|p| p.revents != 0) {
-            let k = copies.list.iter().position(|c| c.fd == p.fd).unwrap();
+        for k in copies.heard(100) {
             let c = &mut copies.list[k];
             let mut chunk = vec![0u8; 1 << 16];
-            // SAFETY: reading into the chunk's own memory.
-            let got = unsafe { libc::read(c.fd, chunk.as_mut_ptr().cast(), chunk.len()) };
-            if got < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
+            let Some(got) = c.read(&mut chunk) else { continue };
             if got > 0 {
-                c.buf.extend_from_slice(&chunk[..got as usize]);
+                c.buf.extend_from_slice(&chunk[..got]);
                 while c.buf.len() >= HEAD {
                     let len = |at: usize| u64::from_le_bytes(c.buf[at..at + 8].try_into().unwrap()) as usize;
                     let (body, out, err) = (len(5), len(13), len(21));
@@ -640,10 +604,8 @@ mod copies {
         }
     }
 
-    /// What a descriptor's file holds, which is then emptied (a copy's stdout or stderr).
-    fn take(fd: i32) -> Vec<u8> {
-        // SAFETY: a memfd of this copy, which stays open.
-        let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+    /// What a file holds, which is then emptied (a copy's stdout or stderr).
+    fn take(mut f: &File) -> Vec<u8> {
         let mut b = vec![0; f.seek(SeekFrom::End(0)).unwrap_or(0) as usize];
         if !b.is_empty() {
             let _ = f.read_exact_at(&mut b, 0);
@@ -652,13 +614,11 @@ mod copies {
         b
     }
 
-    /// Write all of `b` to `fd`; a run that went away ends the copy.
-    fn send(fd: i32, b: &[u8]) {
-        // SAFETY: the copy's own end of its pipe, which stays open.
-        let mut pipe = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
-        if pipe.write_all(b).is_err() {
-            // SAFETY: the copy ends here, with nothing of the run's to clean up.
-            unsafe { libc::_exit(1) };
+    /// Write all of `b` to this copy's pipe; a run that went away ends the copy.
+    fn send(b: &[u8]) {
+        let mut pipe = OWN_PIPE.lock().unwrap_or_else(|e| e.into_inner());
+        if pipe.as_mut().is_none_or(|p| p.write_all(b).is_err()) {
+            sys::hard_exit(1);
         }
     }
 
@@ -672,12 +632,12 @@ mod copies {
         f: &Value,
         at: Span,
         k: usize,
-        pipe: i32,
+        pipe: PipeWriter,
         board: &Board,
         same: bool,
-        parent: libc::pid_t,
-        others: &[i32],
-        locks: (crate::build::carried::ForkLock, std::io::StderrLock<'static>, std::sync::MutexGuard<'static, Vec<u8>>, process::ForkLock),
+        parent: u32,
+        others: Vec<PipeReader>,
+        locks: (crate::build::carried::ForkLock, std::io::StderrLock<'static>, MutexGuard<'static, Vec<u8>>, process::ForkLock),
     ) -> ! {
         let (program, err_lock, pending, watch) = locks;
         drop(err_lock);
@@ -685,36 +645,22 @@ mod copies {
         program.in_copy();
         it.out.in_copy();
         IN_COPY.store(true, Ordering::Relaxed);
-        // SAFETY: plain calls on this process's own descriptors and settings.
-        unsafe {
-            // Ends with the run that made it (its watchdog stops what it started).
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            if libc::getppid() != parent {
-                libc::_exit(1);
-            }
-            let own = OWN_PIPE.swap(pipe, Ordering::Relaxed);
-            for &fd in others.iter().chain([own].iter()).filter(|&&fd| fd >= 0) {
-                libc::close(fd);
-            }
-            let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
-            if null >= 0 {
-                libc::dup2(null, 0);
-                libc::close(null);
-            }
+        // Ends with the run that made it (its watchdog stops what it started).
+        let _ = sys::die_with_parent(libc::SIGTERM);
+        if std::os::unix::process::parent_id() != parent {
+            sys::hard_exit(1);
+        }
+        drop(others);
+        *OWN_PIPE.lock().unwrap_or_else(|e| e.into_inner()) = Some(pipe);
+        if let Ok(null) = File::open("/dev/null") {
+            let _ = sys::redirect(sys::STDIN, null);
         }
         // What the run had read ahead of input() isn't the copy's.
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-        // SAFETY: new memfds, put in place of stdout and stderr.
-        let (out, err) = unsafe {
-            let out = libc::memfd_create(c"v2-out".as_ptr(), libc::MFD_CLOEXEC);
-            let err = if same { out } else { libc::memfd_create(c"v2-err".as_ptr(), libc::MFD_CLOEXEC) };
-            if out < 0 || err < 0 {
-                libc::_exit(1);
-            }
-            libc::dup2(out, 1);
-            libc::dup2(err, 2);
-            (out, err)
-        };
+        // (No second file for one stream.)
+        let (Ok(out), Ok(err)) = (sys::memory_file(c"v2-out"), (!same).then(|| sys::memory_file(c"v2-err")).transpose()) else { sys::hard_exit(1) };
+        let _ = sys::redirect(sys::STDOUT, &out);
+        let _ = sys::redirect(sys::STDERR, err.as_ref().unwrap_or(&out));
         // (Not sooner: a stop puts back the settings of the terminal it finds.)
         watch.in_copy();
         let n = items.len() as u64;
@@ -759,8 +705,8 @@ mod copies {
                 }
             };
             let _ = it.out.flush();
-            let o = take(out);
-            let e = if same { Vec::new() } else { take(err) };
+            let o = take(&out);
+            let e = err.as_ref().map(take).unwrap_or_default();
             let mut frame = Vec::with_capacity(HEAD + body.len() + o.len() + e.len());
             frame.extend_from_slice(&(i as u32).to_le_bytes());
             frame.push(kind);
@@ -770,13 +716,13 @@ mod copies {
             frame.extend_from_slice(&body);
             frame.extend_from_slice(&o);
             frame.extend_from_slice(&e);
-            send(pipe, &frame);
+            send(&frame);
             if kind != DONE {
                 break;
             }
         }));
-        // SAFETY: the copy ends; what it printed went with its items.
-        unsafe { libc::_exit(0) }
+        // (What it printed went with its items.)
+        sys::hard_exit(0)
     }
 
     /// An error `f` raised, placed at the call if it has no place yet, as bytes.

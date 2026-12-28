@@ -10,6 +10,7 @@ use serde_json::{json, Map, Value as Json};
 use super::process::{self, ExitInfo};
 use super::spec::{install_hint, EngineSpec, Version};
 use crate::config::{Config, ConfigSource};
+use crate::sys;
 
 /// How long a version probe may run (7.7).
 pub const PROBE_LIMIT: Duration = Duration::from_secs(10);
@@ -38,8 +39,7 @@ impl Lookup {
 pub(crate) fn executable(p: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return false };
-    // SAFETY: a NUL-terminated path.
-    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+    sys::access(&c, libc::X_OK)
 }
 
 /// The folders of `PATH` where a program is looked for: its absolute entries, never the cwd (7.5).
@@ -1175,28 +1175,10 @@ fn tilde_skips(spec: &EngineSpec, path: &std::ffi::OsStr, upto: Option<&Path>, h
 fn expand_tilde(entry: &str, home: Option<&Path>) -> Option<(PathBuf, String)> {
     let rest = entry.strip_prefix('~')?;
     let (user, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let base = if user.is_empty() { home?.to_path_buf() } else { home_of(user)? };
+    let base = if user.is_empty() { home?.to_path_buf() } else { sys::home_of(user)? };
     let written = if user.is_empty() { "$HOME".to_string() } else { base.display().to_string() };
     let tail = tail.trim_end_matches('/');
     Some(if tail.is_empty() { (base, written) } else { (base.join(tail), format!("{written}/{tail}")) })
-}
-
-/// The home folder of the user `name` (`~name`), from the user database.
-pub(crate) fn home_of(name: &str) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let name = std::ffi::CString::new(name).ok()?;
-    // SAFETY: a zeroed passwd is a valid out-parameter.
-    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut buf = vec![0 as libc::c_char; 16 * 1024];
-    let mut out: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: getpwnam_r fills `pw`, its strings in `buf`, and sets `out` to `&pw` when found.
-    let rc = unsafe { libc::getpwnam_r(name.as_ptr(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
-    if rc != 0 || out.is_null() || pw.pw_dir.is_null() {
-        return None;
-    }
-    // SAFETY: pw_dir points to a NUL-terminated string in `buf`, which is still alive.
-    let dir = unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) };
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
 }
 
 /// What to do when `path`'s version probe of engine `id` failed at loading the program (7.8): its
@@ -1869,7 +1851,7 @@ mod tests {
         assert_eq!(expand_tilde("/usr/bin", Some(h)), None);
         assert_eq!(expand_tilde("bin", Some(h)), None);
         // ~user: that user's home, written out.
-        let root = home_of("root").expect("root has a home");
+        let root = sys::home_of("root").expect("root has a home");
         assert_eq!(expand_tilde("~root/bin", Some(h)), Some((root.join("bin"), format!("{}/bin", root.display()))));
         assert_eq!(expand_tilde("~no-such-user-v2/bin", Some(h)), None);
     }

@@ -48,6 +48,7 @@ mod engines;
 mod ffi;
 mod runtime;
 mod syntax;
+mod sys;
 #[cfg(test)]
 mod testing;
 
@@ -70,18 +71,11 @@ pub fn interp_stack_bytes() -> usize {
     INTERP_STACK_BYTES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The address-space limit (`ulimit -v`), if one is set.
-fn address_limit() -> Option<libc::rlim_t> {
-    // SAFETY: getrlimit fills a zeroed struct.
-    let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
-    (unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut r) } == 0 && r.rlim_cur != libc::RLIM_INFINITY).then_some(r.rlim_cur)
-}
-
 /// Under an address-space limit, a stack bigger than a quarter of it leaves too little for
 /// the heap, and deep recursion ends in an abort ("memory allocation of 104 bytes failed")
 /// instead of V2's stack error.
 fn stack_cap() -> usize {
-    address_limit().map_or(usize::MAX, |limit| (limit / 4) as usize)
+    sys::address_limit().map_or(usize::MAX, |limit| (limit / 4) as usize)
 }
 
 /// Exit code for usage and configuration errors (INTERNALS 18.5, 19.1).
@@ -94,11 +88,8 @@ fn main() {
     engines::process::take_interrupts(false);
     // glibc gives each thread that allocates an arena of its own, each holding 64 MiB of address
     // space: under `ulimit -v` they, not the program, would use it up. One arena then.
-    if address_limit().is_some() {
-        // SAFETY: a malloc setting, made before any other thread runs.
-        unsafe {
-            libc::mallopt(libc::M_ARENA_MAX, 1);
-        }
+    if sys::address_limit().is_some() {
+        sys::one_malloc_arena();
     }
     // A program `v2 build` made with this runtime in it (23.6): every argument is the program's,
     // and none of what follows about `v2`'s own command line applies.

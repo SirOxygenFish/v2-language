@@ -2338,7 +2338,7 @@ mod tests {
         std::fs::create_dir_all(venv.join("lib").join("python3.12").join("site-packages")).unwrap();
         let hint = || to_install("tabulate", &d, Some(&PipFor::Told(vec![python.clone().into_os_string()])));
         let head = "if 'tabulate' isn't misspelled, install it for the Python V2 uses";
-        let first = format!(" (on Debian and Ubuntu: {}): then ", if unsafe { libc::geteuid() } == 0 { "apt update && apt install python3-venv" } else { "sudo apt install python3-venv" });
+        let first = format!(" (on Debian and Ubuntu: {}): then ", if crate::sys::effective_user() == 0 { "apt update && apt install python3-venv" } else { "sudo apt install python3-venv" });
         let (v, p, py) = (venv.display(), python.display(), base.display());
         let remake = format!("{head}, whose venv has no pip, and its Python has no ensurepip to add it{first}make the venv again, {py} -m venv --clear {v}, and install its packages, as in {p} -m pip install tabulate");
         assert_eq!(hint(), remake);

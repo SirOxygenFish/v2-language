@@ -100,8 +100,7 @@ pub fn user_id() -> u32 {
     if let Some(uid) = std::env::var("V2_TEST_UID").ok().and_then(|v| v.parse().ok()) {
         return uid;
     }
-    // SAFETY: geteuid has no preconditions.
-    unsafe { libc::geteuid() }
+    crate::sys::effective_user()
 }
 
 /// A folder of V2's under `~/.v2` (caches: 18.1), made with its parents if missing (0700), and
