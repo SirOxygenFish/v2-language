@@ -640,7 +640,7 @@ try {
 | `e.message`    | human-readable text                                               |
 | `e.file`, `e.line`, `e.col` | where it was raised                                  |
 | `e.trace`      | list of stack frames as strings, innermost first                  |
-| `e.data`       | optional extra value; for a foreign exception, a dict of its own simple fields (Node's `code`, as `"ENOENT"`; an `OSError`'s `errno` and `filename`; the `n` of `sys.exit(n)` or `process.exit(n)` in a block, as `exit_code`), or `null` |
+| `e.data`       | optional extra value; for a foreign exception, a dict of its own simple fields (Node's `code`, as `"ENOENT"`; an `OSError`'s `errno` and `filename`; the exit code that `sys.exit(…)` or `process.exit(…)` in a block would have ended with, as `exit_code`), or `null` |
 | `e.lang`       | `null` for V2 errors, or the language tag (`"py"`, `"js"`, …)     |
 | `e.foreign_type` | the foreign exception class, e.g. `"ZeroDivisionError"`         |
 | `e.cause`      | the error this one was raised from (a foreign exception's cause: Python's `raise … from …`, else the exception it was handling, or a group's first one; JS `cause`, else an `AggregateError`'s first error), or `null`; `error()` can't set it |

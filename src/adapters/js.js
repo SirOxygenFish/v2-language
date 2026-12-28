@@ -611,9 +611,12 @@ Module.syncBuiltinESMExports();
 // 3. A block can't end the worker; the original exit is kept for `bye` (9.10).
 process.exit = function (code) {
   const arg = code === undefined ? '' : String(code);
-  const err = new Error(`process.exit(${arg}) can't end V2's JavaScript worker; throw an error instead, or end the program with V2's exit(${arg})`);
+  // V2's exit takes a whole number, which Node takes as a text too; it refuses anything else.
+  const n = typeof code === 'string' && code ? Number(code) : code ?? 0;
+  const status = Number.isSafeInteger(n) ? n : 1;
+  const err = new Error(`process.exit(${arg}) can't end V2's JavaScript worker; throw an error instead, or end the program with V2's exit(${arg && status})`);
   // As e.data.exit_code in V2 (9.6), so `catch (e) { exit(e.data.exit_code) }` ends as asked.
-  err.exit_code = code === undefined ? 0 : code;
+  err.exit_code = status;
   throw err;
 };
 

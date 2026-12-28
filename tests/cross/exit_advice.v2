@@ -1,0 +1,32 @@
+// requires: py js lua
+// exit: 1
+// stderr: no config file
+// A block's own exit is an error that says how V2 ends the program, in V2 code that runs whatever
+// the argument was; e.data.exit_code is the number V2's exit takes (DOCS 3.9 and 5, INTERNALS 9.6).
+func advice(f) {
+    try { f() } catch e { print(e.message.split(" with V2's ")[1], "|", e.data) }
+}
+advice(() => @py { import sys; sys.exit(3) })
+advice(() => @py { import sys; sys.exit() })
+advice(() => @py { import sys; sys.exit("no config file") })
+advice(() => @py { import sys; sys.exit(3.5) })
+advice(() => @py { import sys; sys.exit(True) })
+advice(() => @py { import sys; sys.exit([1, 2]) })
+advice(() => @py { import sys; sys.exit(2 ** 70) })
+advice(() => @js { process.exit(3) })
+advice(() => @js { process.exit() })
+advice(() => @js { process.exit("4") })
+advice(() => @js { process.exit("no config file") })
+advice(() => @js { process.exit(3.5) })
+advice(() => @js { process.exit(null) })
+advice(() => @lua { os.exit(3) })
+advice(() => @lua { os.exit() })
+advice(() => @lua { os.exit(false) })
+advice(() => @lua { os.exit("no config file") })
+// What the third one says, done.
+try {
+    @py { import sys; sys.exit("no config file") }
+} catch e {
+    print("no config file", stderr: true)
+    exit(e.data.exit_code)
+}

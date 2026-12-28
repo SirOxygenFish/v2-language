@@ -1136,9 +1136,11 @@ if __name__ == "__main__":
         except Exception:
             message = "<unprintable %s>" % type(e).__name__
         if isinstance(e, SystemExit):
-            # As for JavaScript's process.exit() (DOCS 5).
-            arg = "" if e.code is None else repr(e.code)
-            message = "sys.exit(%s) can't end V2's Python worker; raise an error instead, or end the program with V2's exit(%s)" % (arg, arg)
+            # As for JavaScript's process.exit() (DOCS 5). Python prints a text, then ends with 1.
+            arg, how = ("", "exit()") if e.code is None else (repr(e.code), "exit(%d)" % exit_code(e))
+            if isinstance(e.code, str):
+                how = 'print("…", stderr: true) and exit(1)'
+            message = "sys.exit(%s) can't end V2's Python worker; raise an error instead, or end the program with V2's %s" % (arg, how)
         out = {"type": "ForeignError", "message": well_formed(message), "foreign_type": type(e).__name__,
                "trace": trace}
         # Also what Python prints without a `raise ... from`: a group's first error, else the one that was being handled.
@@ -1244,13 +1246,19 @@ if __name__ == "__main__":
         except Exception:
             return None
 
+    def exit_code(e):
+        """The code a SystemExit ends Python with: 1 for all but a whole number."""
+        if isinstance(e.code, int) and I64_MIN <= e.code <= I64_MAX:
+            return int(e.code)
+        return 0 if e.code is None else 1
+
     def own_data(e):
         """An exception's own simple fields, as e.data in V2 (9.6): sys.exit(n)'s n as exit_code,
         an OSError's errno, strerror and filename, and the plain attributes it was given.
         Strings, ints within 64 bits, finite floats, booleans and None only; at most 32."""
         fields = []
         if isinstance(e, SystemExit):
-            fields.append(("exit_code", 0 if e.code is None else e.code))
+            fields.append(("exit_code", exit_code(e)))
         if isinstance(e, OSError):
             fields += [("errno", e.errno), ("strerror", e.strerror), ("filename", e.filename), ("filename2", e.filename2)]
         try:

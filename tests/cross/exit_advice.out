@@ -1,0 +1,17 @@
+exit(3) | {"exit_code": 3}
+exit() | {"exit_code": 0}
+print("…", stderr: true) and exit(1) | {"exit_code": 1}
+exit(1) | {"exit_code": 1}
+exit(1) | {"exit_code": 1}
+exit(1) | {"exit_code": 1}
+exit(1) | {"exit_code": 1}
+exit(3) | {"exit_code": 3}
+exit() | {"exit_code": 0}
+exit(4) | {"exit_code": 4}
+exit(1) | {"exit_code": 1}
+exit(1) | {"exit_code": 1}
+exit(0) | {"exit_code": 0}
+exit(3) | {"exit_code": 3}
+exit(0) | {"exit_code": 0}
+exit(1) | {"exit_code": 1}
+exit(1) | {"exit_code": 1}
