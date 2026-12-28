@@ -47,3 +47,54 @@ let kept = own.find(xs.sort())
 try_it(() => kept + 1)
 let who = from_json("{\"name\": null}")["name"]
 try_it(() => "Hallo " + who)
+// Before its `let` a name is the variable outside; a function made there can run after the `let` too, so nothing says which.
+let city = env("NO_SUCH_V2_CITY")
+func asks() {
+    let shown = "Hello from " + city
+    let city = input()
+}
+try_it(asks)
+func asks_first() {
+    let show = () => "Hello from " + city
+    let city = input()
+    show()
+}
+try_it(asks_first)
+func nothing() { }
+let town = 0
+func leaves_town() {
+    town = nothing()
+    let town = "Oslo"
+}
+leaves_town()
+try_it(() => town + 1)
+// A value that begins with a quote or a bracket, and one over several lines.
+let words = "b a".split(" ").sort()
+try_it(() => words[0])
+let both = ((xs + [4])).sort()
+try_it(() => both[0])
+let columns = [
+    "b",
+    "a",
+].sort()
+try_it(() => columns[0])
+let copied = xs.copy() // a copy
+    .sort()
+try_it(() => copied[0])
+// What is called need not be a name.
+let made = (() => {
+    return xs.sort()
+})()
+try_it(() => made + 1)
+let table = {"a.b": nothing}
+let looked_up = table["a.b"]()
+try_it(() => looked_up + 1)
+let gotten = table.get(
+    "a.b")()
+try_it(() => gotten + 1)
+// Other objects have methods of these names too.
+let db = {insert: (row) => null, get: (path) => null}
+let id = db.insert("Ada")
+try_it(() => "id " + id)
+let page = db.get("/")
+try_it(() => "page " + page)

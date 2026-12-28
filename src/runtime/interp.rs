@@ -233,10 +233,18 @@ fn named_null_advice(f: &str) -> (bool, String) {
     }
 }
 
-/// The call that gives `value`, the text after `let NAME =`: what it calls and its arguments, as written. `None` for
-/// anything else, such as `f(x).name` or `f(x) ?? 0`, and for a call that goes on past the line.
-fn last_call(value: &str) -> Option<(&str, &str)> {
-    let (mut depth, mut open, mut quote) = (0u32, 0, None);
+/// Why a method that changes a list gave null. (Another object's method of that name isn't told apart here.)
+fn changes_the_list(method: &str) -> String {
+    format!("a list's {method}() changes the list itself and gives null: use the list")
+}
+
+/// The same for `get()`.
+const GET_GAVE_NULL: &str = "get() of a dict or list gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both";
+
+/// The call that gives `value`, a variable's value as written: what it calls, the method's name when that is one, and its
+/// arguments. `None` for anything else, such as `f(x).name` or `f(x) ?? 0`.
+fn last_call(value: &str) -> Option<(&str, Option<&str>, &str)> {
+    let (mut depth, mut open, mut dot, mut quote) = (0u32, 0, None, None);
     let mut chars = value.char_indices();
     while let Some((i, c)) = chars.next() {
         match c {
@@ -255,27 +263,32 @@ fn last_call(value: &str) -> Option<(&str, &str)> {
             }
             ')' | ']' | '}' => {
                 depth = depth.checked_sub(1)?;
-                let rest = value[i + 1..].trim_start();
-                if depth == 0 && (rest.is_empty() || rest.starts_with(';') || rest.starts_with("//")) {
-                    return (c == ')' && open > 0).then(|| (&value[..open], &value[open + 1..i]));
+                if depth == 0 && i + 1 == value.len() {
+                    return (c == ')' && open > 0).then(|| (&value[..open], dot.map(|d| &value[d + 1..open]), &value[open + 1..i]));
                 }
             }
-            '"' | '\'' if depth > 0 => quote = Some(c),
-            _ if depth > 0 || c == '.' || c == '_' || c.is_alphanumeric() => {}
+            '"' | '\'' => quote = Some(c),
+            '.' if depth == 0 => dot = Some(i),
+            _ if depth > 0 || c == '_' || c.is_alphanumeric() => {}
             _ => return None,
         }
     }
     None
 }
 
-/// What the text after `let NAME =` says about where a null came from (5.3), or `None`.
+/// What the variable's value `value`, as written, says about where a null came from (5.3), or `None`.
 fn null_from(name: &str, value: &str) -> Option<String> {
     let value = value.trim();
     if value.starts_with('@') {
         return Some(format!("'{name}' is null: it was set from a block, whose value is its last line: that {LAST_LINE}"));
     }
-    let (callee, args) = last_call(value)?;
-    Some(match callee.rsplit_once('.') {
+    let (callee, method, args) = last_call(value)?;
+    // What is called need not have a name: `(() => { … })()`.
+    let called = method.unwrap_or(callee);
+    if called.starts_with('(') || called.contains('\n') {
+        return None;
+    }
+    Some(match method {
         None if callee == "input" => format!("'{name}' is null: it was set from input(), which gives null when the input has ended"),
         None if callee == "env" => {
             // `env("HOME")` as written: the name between its quotes.
@@ -283,15 +296,17 @@ fn null_from(name: &str, value: &str) -> Option<String> {
             let call = var.map_or("env(…)".to_string(), |v| format!("env({})", quoted_text(v)));
             format!("'{name}' is null: it was set from {call}, and {}", getenv_advice(var))
         }
-        Some((_, m @ ("sort" | "reverse" | "push" | "insert"))) => {
-            format!("'{name}' is null: it was set from {callee}({args}), and {m}() changes the list itself and gives null: use the list")
+        Some(m @ ("sort" | "reverse" | "push" | "insert")) => {
+            // (A value over several lines isn't repeated.)
+            let set = if value.contains('\n') { format!("with .{m}()") } else { format!("from {callee}({args})") };
+            format!("'{name}' is null: it was set {set}, and {}", changes_the_list(m))
         }
-        Some((_, "get")) => format!("'{name}' is null: it was set with .get(), which gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both"),
+        Some("get") => format!("'{name}' is null: it was set with .get(), and {GET_GAVE_NULL}"),
         None => {
             let (always, what) = named_null_advice(callee);
             format!("'{name}' is null: it was set from {callee}(…), which {} null: {what}", if always { "gives" } else { "can give" })
         }
-        Some((_, m)) => format!("'{name}' is null: it was set from {m}(…), which can give null: {}", null_advice(m)),
+        Some(m) => format!("'{name}' is null: it was set from {m}(…), which can give null: {}", null_advice(m)),
     })
 }
 
@@ -2634,12 +2649,8 @@ pub(crate) fn null_source(sm: &SourceMap, e: &Expr) -> Option<String> {
                 (true, what) => format!("{n}() gives null: {what}"),
                 (false, what) => format!("{n}(…) gave null: {what}"),
             },
-            ExprKind::Member { name, .. } if matches!(&*name.text, "sort" | "reverse" | "push" | "insert") => {
-                format!("{}() changes the list itself and gives null: use the list", name.text)
-            }
-            ExprKind::Member { name, .. } if &*name.text == "get" => {
-                "get() gave null: the key or index isn't there, or its value is null: (d.get(k) ?? 0) gives 0 for both".into()
-            }
+            ExprKind::Member { name, .. } if matches!(&*name.text, "sort" | "reverse" | "push" | "insert") => changes_the_list(&name.text),
+            ExprKind::Member { name, .. } if &*name.text == "get" => GET_GAVE_NULL.into(),
             ExprKind::Member { name, .. } => format!("{}(…) gave null: {}", name.text, null_advice(&name.text)),
             _ => format!("the function called gave null: {}", null_advice("it")),
         },
@@ -2647,10 +2658,18 @@ pub(crate) fn null_source(sm: &SourceMap, e: &Expr) -> Option<String> {
         ExprKind::Name(n, _) => {
             // What each value that it can have says, where they say the same.
             let text = &sm.file(e.span.file).text;
-            let values = sm.setters(e.span.file).values(n, e.span.lo).unwrap_or_default();
-            let mut said = values.iter().map(|v| null_from(n, &text[v.lo as usize..v.hi as usize]));
-            let first = said.next().flatten().filter(|f| said.all(|s| s.as_ref() == Some(f)));
-            first.unwrap_or_else(|| format!("'{n}' is null here: {NO_VALUE}"))
+            let say = |v: Span| {
+                let mut lo = v.lo as usize;
+                loop {
+                    match null_from(n, &text[lo..v.hi as usize]) {
+                        // `(a + b).sort()`: its span starts in the brackets.
+                        None => lo = text[..lo].trim_end().strip_suffix('(')?.len(),
+                        said => return said,
+                    }
+                }
+            };
+            let said = sm.setters(e.span.file).said(n, e.span.lo, say);
+            said.map_or_else(|| format!("'{n}' is null here: {NO_VALUE}"), str::to_string)
         }
         _ => return None,
     })

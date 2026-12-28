@@ -1,9 +1,9 @@
 unsupported operand types for +: 'null' and 'str'
   hint: env("NO_SUCH_V2_VAR_X") gave null: that environment variable isn't set: pass a default, as in env("NO_SUCH_V2_VAR_X", "…")
 unsupported operand types for +: 'null' and 'str'
-  hint: get() gave null: the key or index isn't there, or its value is null: (d.get(k) ?? 0) gives 0 for both
+  hint: get() of a dict or list gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both
 unsupported operand types for +: 'null' and 'str'
-  hint: get() gave null: the key or index isn't there, or its value is null: (d.get(k) ?? 0) gives 0 for both
+  hint: get() of a dict or list gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both
 unsupported operand types for +: 'null' and 'int'
   hint: the block gave null: a block's value is its last line, which gave None, undefined, null or nil, or isn't an expression (such as an assignment)
 unsupported operand types for +: 'null' and 'int'

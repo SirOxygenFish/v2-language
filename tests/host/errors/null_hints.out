@@ -1,7 +1,7 @@
 TypeError | unsupported operand types for +: 'null' and 'int'
   hint: doppelt(…) gave null: check for null first, or, if doppelt is a V2 function without return, end it with return …
 TypeError | cannot index null
-  hint: 'sortiert' is null: it was set from xs.sort(), and sort() changes the list itself and gives null: use the list
+  hint: 'sortiert' is null: it was set from xs.sort(), and a list's sort() changes the list itself and gives null: use the list
 TypeError | unsupported operand types for +: 'str' and 'null'
   hint: 'name' is null here: a function without return gives null, and so does input() when the input has ended
 TypeError | cannot iterate over int
@@ -31,7 +31,7 @@ TypeError | unsupported operand types for +: 'null' and 'int'
   hint: one side is null: a function without return gives null, and so does input() when the input has ended
 null 0
 TypeError | unsupported operand types for +: 'null' and 'int'
-  hint: get() gave null: the key or index isn't there, or its value is null: (d.get(k) ?? 0) gives 0 for both
+  hint: get() of a dict or list gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both
 TypeError | unsupported operand types for +: 'null' and 'int'
   hint: find(…) gave null: check for null first, or, if find is a V2 function without return, end it with return …
 TypeError | unsupported operand types for +: 'null' and 'int'
@@ -48,3 +48,27 @@ TypeError | unsupported operand types for +: 'null' and 'int'
   hint: 'kept' is null: it was set from find(…), which can give null: check for null first, or, if find is a V2 function without return, end it with return …
 TypeError | unsupported operand types for +: 'str' and 'null'
   hint: 'who' is null here: a function without return gives null, and so does input() when the input has ended
+TypeError | unsupported operand types for +: 'str' and 'null'
+  hint: 'city' is null: it was set from env("NO_SUCH_V2_CITY"), and that environment variable isn't set: pass a default, as in env("NO_SUCH_V2_CITY", "…")
+TypeError | unsupported operand types for +: 'str' and 'null'
+  hint: 'city' is null here: a function without return gives null, and so does input() when the input has ended
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: 'town' is null: it was set from nothing(…), which can give null: check for null first, or, if nothing is a V2 function without return, end it with return …
+TypeError | cannot index null
+  hint: 'words' is null: it was set from "b a".split(" ").sort(), and a list's sort() changes the list itself and gives null: use the list
+TypeError | cannot index null
+  hint: 'both' is null: it was set from ((xs + [4])).sort(), and a list's sort() changes the list itself and gives null: use the list
+TypeError | cannot index null
+  hint: 'columns' is null: it was set with .sort(), and a list's sort() changes the list itself and gives null: use the list
+TypeError | cannot index null
+  hint: 'copied' is null here: a function without return gives null, and so does input() when the input has ended
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: 'made' is null here: a function without return gives null, and so does input() when the input has ended
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: 'looked_up' is null: it was set from table["a.b"](…), which can give null: check for null first, or, if table["a.b"] is a V2 function without return, end it with return …
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: 'gotten' is null here: a function without return gives null, and so does input() when the input has ended
+TypeError | unsupported operand types for +: 'str' and 'null'
+  hint: 'id' is null: it was set from db.insert("Ada"), and a list's insert() changes the list itself and gives null: use the list
+TypeError | unsupported operand types for +: 'str' and 'null'
+  hint: 'page' is null: it was set with .get(), and get() of a dict or list gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both
