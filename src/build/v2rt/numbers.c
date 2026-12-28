@@ -258,7 +258,7 @@ static int number_hint(T t, int is_int, Buf *h) {
         v2_buf_fmt(h, "%s() reads decimal digits: for hex text, convert it in a block, as in @py(x) { int(x, 16) }", f);
     else if (has_cp(t, 0x2212)) minus_hint(t, is_int, h);
     else if (memchr(t.p, '_', t.n) && number(replaced(&tmp, t, '_', "")))
-        v2_buf_fmt(h, "%s() reads digits without _: %s(x.replace(\"_\", \"\"))", f, f);
+        v2_buf_fmt(h, "%s() reads digits without _: %s(x.replace(\"_\", \"\"))", f, !is_int || parses_i64((T){tmp.p, tmp.len}) ? f : "float");
     else if ((has_cp(t, 0x66B) || has_cp(t, 0x66C)) && number(arabic_marks(t, &tmp, &tmp2))) {
         const char *g = !is_int || parses_i64((T){tmp.p, tmp.len}) ? f : "float";
         int th = has_cp(t, 0x66C), dec = has_cp(t, 0x66B);
@@ -306,9 +306,10 @@ static int number_hint(T t, int is_int, Buf *h) {
         } else if (lead.n && memchr(lead.p, ',', lead.n - 1) && number(replaced(&tmp, lead, ',', ".")))
             v2_buf_str(h, "write the decimal point as a point, as in 3.7: x.replace(\",\", \".\") changes it");
         else if (is_int && !parses_i64(lead) && number(lead)) {
-            v2_buf_str(h, "int() reads whole numbers, as in 13: for ");
-            v2_buf_add(h, lead.p, lead.n);
-            v2_buf_str(h, ", use float(x), or int(float(x)) to drop what is after the point");
+            int all = number(t);
+            v2_buf_str(h, all ? "int() reads whole numbers, as in 13: for " : "int() reads a whole number alone, without other text: float(\"");
+            v2_buf_add(h, t.p, all ? t.n : lead.n);
+            v2_buf_str(h, all ? ", use float(x), or int(float(x)) to drop what is after the point" : "\") would work");
         } else {
             int other = 0, later_numeric = 0, ascii_digit = 0;
             for (size_t i = 0; i < t.n;) {

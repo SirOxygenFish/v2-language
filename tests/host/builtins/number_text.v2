@@ -3,7 +3,7 @@
 func try_it(f) {
     try { f() } catch e { print(e.type, "|", e.message); print("  hint:", e.hint) }
 }
-for t in ["13.5", "13.5 kg", "13 Jahre", "dreizehn", " 7 ", "", "0x1F"] {
+for t in ["13.5", "13.5 kg", "1.5e3", "13 Jahre", "dreizehn", " 7 ", "", "0x1F"] {
     try_it(() => int(t))
 }
 for t in ["3,7", "2,5 kg", "abc", "1.5e3"] {
@@ -11,7 +11,7 @@ for t in ["3,7", "2,5 kg", "abc", "1.5e3"] {
 }
 try_it(() => int(null))
 // Separators and digits of other scripts: what removes them, never "drop the rest".
-for t in ["1_000", "12 345", "1.234,56", "15.655.924", "١٢٣", "１２"] {
+for t in ["1_000", "1_000.5", "12 345", "1.234,56", "15.655.924", "١٢٣", "１２"] {
     try_it(() => int(t))
 }
 try_it(() => float("0x1f"))

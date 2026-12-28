@@ -1068,7 +1068,8 @@ fn number_hint(t: &str, int: bool) -> Option<String> {
         })
     } else if t.contains('_') && number(&t.replace('_', "")) {
         // `1_000`: as a V2 literal it works; as text the _ has to go.
-        Some(format!("{f}() reads digits without _: {f}(x.replace(\"_\", \"\"))"))
+        let g = if reads(&t.replace('_', "")) { f } else { "float" };
+        Some(format!("{f}() reads digits without _: {g}(x.replace(\"_\", \"\"))"))
     } else if t.contains(['\u{66b}', '\u{66c}']) && number(&arabic_marks(t).0) {
         // `12٫5`, `1٬234٫5`: U+066B, the Arabic decimal separator, and U+066C, its thousands one.
         let (plain, replaces) = arabic_marks(t);
@@ -1104,7 +1105,11 @@ fn number_hint(t: &str, int: bool) -> Option<String> {
     } else if lead.find(',').is_some_and(|k| k + 1 < lead.len()) && lead.replace(',', ".").parse::<f64>().is_ok() {
         Some("write the decimal point as a point, as in 3.7: x.replace(\",\", \".\") changes it".to_string())
     } else if int && lead.parse::<i64>().is_err() && lead.parse::<f64>().is_ok() {
-        Some(format!("int() reads whole numbers, as in 13: for {lead}, use float(x), or int(float(x)) to drop what is after the point"))
+        Some(if number(t) {
+            format!("int() reads whole numbers, as in 13: for {t}, use float(x), or int(float(x)) to drop what is after the point")
+        } else {
+            format!("int() reads a whole number alone, without other text: float(\"{lead}\") would work")
+        })
     } else if t.chars().any(|c| c.is_numeric() && !c.is_ascii_digit()) {
         // `١٢٣`, `１２`: digits of another script, which Python reads once what it refuses is out
         // (`other_digits`). For `int()`, U+066B makes the block `float`, and so does a point that

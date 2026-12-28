@@ -1,7 +1,9 @@
 ValueError | invalid int: '13.5'
   hint: int() reads whole numbers, as in 13: for 13.5, use float(x), or int(float(x)) to drop what is after the point
 ValueError | invalid int: '13.5 kg'
-  hint: int() reads whole numbers, as in 13: for 13.5, use float(x), or int(float(x)) to drop what is after the point
+  hint: int() reads a whole number alone, without other text: float("13.5") would work
+ValueError | invalid int: '1.5e3'
+  hint: int() reads whole numbers, as in 13: for 1.5e3, use float(x), or int(float(x)) to drop what is after the point
 ValueError | invalid int: '13 Jahre'
   hint: int() reads the number alone, without other text: '13' would work
 ValueError | invalid int: 'dreizehn'
@@ -20,6 +22,8 @@ TypeError | int() can't convert null
   hint: input() gives null when the input has ended, and a function without return gives null: check for null first
 ValueError | invalid int: '1_000'
   hint: int() reads digits without _: int(x.replace("_", ""))
+ValueError | invalid int: '1_000.5'
+  hint: int() reads digits without _: float(x.replace("_", ""))
 ValueError | invalid int: '12 345'
   hint: if the spaces are between thousands, int(x.replace(" ", "")) reads it; if they are between numbers, x.split().map(int) reads each
 ValueError | invalid int: '1.234,56'
