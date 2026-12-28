@@ -42,3 +42,8 @@ try { print(input().trim()) } catch e { print(e.hint) }
 // Text from input() used as a number.
 try { print("5" + 1) } catch e { print(e.message) }
 try { print("5" < 3) } catch e { print(e.message) }
+// A null message, as from a key that isn't there, isn't one left out.
+let reply = {code: 404}
+for f in [() => error("ApiError", reply.get("message")), () => error(type: "ApiError", message: null), () => error("my \"error\"", data: 1), () => error(type: "ApiError")] {
+    try { f() } catch e { print(e.type, e.message) }
+}

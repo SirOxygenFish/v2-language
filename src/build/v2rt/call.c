@@ -209,6 +209,19 @@ static int bind_plain(const Param *ps, int np, V *pos, int n, int nn, V *a) {
 /* A builtin's or a method's arguments: every parameter gets a value, defaults filled in. */
 static int bind_spec(const char *fname, const Param *ps, int np, V *pos, int n, V *named, Str *const *names, int nn, V *a) {
     if (bind_plain(ps, np, pos, n, nn, a)) return 0;
+    /* `error("my error")`: a message without a type (3.9). */
+    if (np == 3 && n == 1 && pos[0].t == T_STR && (!nn || (nn == 1 && !strcmp(names[0]->p, "data"))) && !strcmp(fname, "error")) {
+        Str *text = (Str *)pos[0].o;
+        Buf m = {0};
+        v2_buf_str(&m, "error() needs a type and a message, as in error(\"ValueError\", ");
+        v2_quoted(&m, text->p, text->len);
+        v2_buf_str(&m, "); throw ");
+        v2_quoted(&m, text->p, text->len);
+        v2_buf_str(&m, " throws a plain Error");
+        release(pos, n);
+        release(named, nn);
+        return v2_fail_str("ArityError", v2_buf_take(&m));
+    }
     BParam bp[MAX_PARAMS];
     if (np > MAX_PARAMS) abort();
     for (int i = 0; i < np; i++) bp[i] = (BParam){ps[i].name->p, ps[i].has_def, ps[i].rest};

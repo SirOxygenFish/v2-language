@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use super::error::{fail, with_suggestion, Exec};
-use super::value::Value;
+use super::value::{quoted_text, Value};
 
 /// A builtin or method parameter. Parameters after the rest parameter are named-only.
 pub struct ParamSpec {
@@ -137,6 +137,13 @@ pub fn bind_spec(fname: &str, specs: &[ParamSpec], pos: Vec<Value>, named: Vec<(
         Ok(args) => return Ok(args),
         Err(given) => given,
     };
+    // `error("my error")`: a message without a type (3.9).
+    if let ("error", [Value::Str(text)]) = (fname, &pos[..]) {
+        if named.iter().all(|(n, _)| &**n == "data") {
+            let text = quoted_text(text);
+            return fail("ArityError", format!("error() needs a type and a message, as in error(\"ValueError\", {text}); throw {text} throws a plain Error"));
+        }
+    }
     let params: Vec<Param> =
         specs.iter().map(|s| Param { name: s.name, has_default: s.default.is_some(), rest: s.rest }).collect();
     let bound = bind(fname, &params, pos, named)?;

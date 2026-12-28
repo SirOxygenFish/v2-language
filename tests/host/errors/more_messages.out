@@ -14,3 +14,7 @@ V2's / always gives a float: write div(a, b) for a whole number, as in xs[div(le
 input() gives null when the input has ended: check it first, as in let line = input(); if line == null { break }
 unsupported operand types for +: 'str' and 'int' — to join text, use "...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)
 cannot compare str and int with '<' — to compare text such as input() gives with a number, convert it: int(x) or float(x)
+TypeError error() argument 'message' must be a str, got null
+TypeError error() argument 'message' must be a str, got null
+ArityError error() needs a type and a message, as in error("ValueError", "my \"error\""); throw "my \"error\"" throws a plain Error
+ArityError error() missing required argument 'message'

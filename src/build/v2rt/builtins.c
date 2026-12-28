@@ -701,16 +701,6 @@ int v2b_error(V *a, int site, V *out) {
     Str *kind, *msg;
     if (v2_arg_str(a[0], "error", "type", &kind)) return 1;
     if (!kind->len) return v2_fail("ValueError", "error() argument 'type' must not be empty");
-    if (a[1].t == T_NULL)
-        {
-            Buf m = {0};
-            v2_buf_str(&m, "error() needs a type and a message, as in error(\"ValueError\", \"");
-            v2_buf_add(&m, kind->p, kind->len);
-            v2_buf_str(&m, "\"); throw \"");
-            v2_buf_add(&m, kind->p, kind->len);
-            v2_buf_str(&m, "\" throws a plain Error");
-            return v2_fail_str("ArityError", v2_buf_take(&m));
-        }
     if (v2_arg_str(a[1], "error", "message", &msg)) return 1;
     kind->h.rc++;
     msg->h.rc++;

@@ -2690,7 +2690,12 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         "parseInt" | "parseFloat" | "Number" => Some("V2 converts with int(s) and float(s)".to_string()),
         "String" => Some("V2 converts with str(x)".to_string()),
         "floor" | "ceil" | "trunc" => Some("V2 has int(x) (toward zero), round(x) and div(a, b); Python's math and JavaScript's Math work in a block".to_string()),
-        "isinstance" => Some("V2 checks a type with type(x) == \"int\"".to_string()),
+        "isinstance" => Some("V2 checks a type with type(x) == \"int\", and an error's with e.type == \"ValueError\"".to_string()),
+        // V2's error types (DOCS 3.9 and 10), which are classes in Python and JavaScript.
+        "Error" | "TypeError" | "ValueError" | "KeyError" | "IndexError" | "NameError" | "ArityError" | "IOError" | "RecursionError" | "ImportError" | "AssertionError"
+        | "UnknownLangError" | "LangNotFoundError" | "LangCrashError" | "TimeoutError" | "ExitError" | "ConvertError" | "BuildError" | "ForeignError" | "ProtocolError" | "LibraryError" => {
+            Some(format!("V2 writes an error's type as text: e.type == \"{name}\", throw error(\"{name}\", \"text\")"))
+        }
         // What a beginner's game or math exercise reaches for, from Python's library.
         "random" | "randint" | "randrange" | "choice" | "shuffle" | "uniform" => {
             Some("V2 gets random numbers from Python: import { randint, choice } from py.random".to_string())

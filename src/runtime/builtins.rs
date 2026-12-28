@@ -43,9 +43,8 @@ pub static BUILTINS: &[BuiltinDef] = &[
     },
     BuiltinDef {
         name: "error",
-        // `message` is checked in `error`, so `error("text")` (JavaScript's `new Error("text")`)
-        // can say what the two arguments are.
-        params: &[ParamSpec::req("type"), ParamSpec::opt("message", || Value::Null), ParamSpec::opt("data", || Value::Null)],
+        // (For `error("text")`, JavaScript's `new Error("text")`, `bind_spec` says what the two arguments are.)
+        params: &[ParamSpec::req("type"), ParamSpec::req("message"), ParamSpec::opt("data", || Value::Null)],
         f: error,
     },
     BuiltinDef {
@@ -2032,9 +2031,6 @@ fn error(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let kind = str_arg(&args[0], "error", "type")?;
     if kind.is_empty() {
         return fail("ValueError", "error() argument 'type' must not be empty");
-    }
-    if matches!(args[1], Value::Null) {
-        return fail("ArityError", format!("error() needs a type and a message, as in error(\"ValueError\", \"{kind}\"); throw \"{kind}\" throws a plain Error"));
     }
     str_arg(&args[1], "error", "message")?;
     let [Value::Str(kind), Value::Str(message), data] = &args[..] else { unreachable!("two strs and any data") };
