@@ -1,0 +1,6 @@
+// exit: 1
+// stderr: unclosed_interpolation.v2:6:14: SyntaxError: `${` is never closed
+// stderr: print("Hello ${name")
+// A ${ without its }: the error is there, not at the quote that ends the string (INTERNALS 3.5).
+let name = "Ada"
+print("Hello ${name")

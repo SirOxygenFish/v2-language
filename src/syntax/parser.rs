@@ -9,7 +9,7 @@ use super::ast::*;
 use super::directives;
 use super::lexer::{decimal_comma_hint, format_hint, lex, KWARGS_HINT, LABEL_HINT, MERGE_HINT, ONLY_FIXED};
 use super::span::{SourceMap, Span};
-use super::token::{BraceKind, FPartTok, Kw, Op, Tok, Token};
+use super::token::{BraceKind, Delim, FPartTok, Kw, Op, Tok, Token};
 use super::Diag;
 use crate::ffi::cdecl;
 
@@ -25,6 +25,39 @@ pub fn parse_program(sm: &SourceMap, toks: Vec<Token>) -> Result<Vec<Stmt>, Diag
     let mut p = Parser { sm, toks, pos: 0, depth: 0, links: 0, peak: 0 };
     let result = p.program();
     result.map_err(|d| misspelled(&p.toks, d.span, sm).unwrap_or_else(|| Diag { hint: d.hint.or_else(|| habit(&p.toks, d.span, sm)), ..d }))
+}
+
+/// The error in a file whose tokens the lexer ended at a bracket that closes nothing, if the ones
+/// before it settle one (3.3): it is where the parser stopped, or at the token before, or others
+/// follow. `try { … }` at the end isn't one, as its `catch` could come, and for `import a, b }` the
+/// bracket says it better.
+pub fn error_before_end(sm: &SourceMap, toks: Vec<Token>) -> Option<Diag> {
+    let mut p = Parser { sm, toks, pos: 0, depth: 0, links: 0, peak: 0 };
+    let d = p.program().err()?;
+    let (lo, i) = (d.span.lo, p.toks.partition_point(|t| t.span.lo < d.span.lo));
+    let follow = p.toks[p.pos..].iter().any(|t| !matches!(t.tok, Tok::Newline | Tok::Semi | Tok::Eof));
+    let settled = follow || (lo >= p.prev_span().lo && p.toks.last().is_some_and(|end| lo < end.span.lo));
+    let after_names = p.toks[i..].iter().map(|t| &t.tok).find(|t| !matches!(t, Tok::Ident(_) | Tok::Op(Op::Comma) | Tok::Kw(Kw::As)));
+    let names = matches!(p.toks[..i].last().map(|t| &t.tok), Some(Tok::Kw(Kw::Import))) && matches!(after_names, Some(Tok::RBrace | Tok::Eof));
+    if !settled || names {
+        return None;
+    }
+    // A block whose `}` stands further in or out than its first line may have ended early, at a `{`
+    // that is missing in its code: V2 reads the rest of that code as its own.
+    let text = &sm.file(d.span.file).text;
+    let indent = |s: Span| text[..s.lo as usize].rsplit('\n').next().map_or(0, |line| line.len() - line.trim_start().len());
+    let head = p.toks.iter().rposition(|t| t.span.lo <= lo && matches!(t.tok, Tok::BlockHead { .. }));
+    let ended = head.and_then(|h| match (&p.toks[h].tok, p.toks[h..].iter().find(|t| matches!(t.tok, Tok::BlockBody(_)))) {
+        (Tok::BlockHead { tag, .. }, Some(Token { tok: Tok::BlockBody(raw), .. })) if raw.delim == Delim::Brace && indent(raw.close) != indent(p.toks[h].span) => {
+            Some((format!("the @{tag} block ended here"), raw.close))
+        }
+        _ => None,
+    });
+    let d = Diag { hint: d.hint.or_else(|| habit(&p.toks, d.span, sm)), ..d };
+    Some(match ended {
+        Some((text, close)) => d.note(text, close),
+        None => d,
+    })
 }
 
 /// Python's `def f(a, **kwargs)`, written as `func f(a, **kw)` or `(**kw) => …` (2.4).

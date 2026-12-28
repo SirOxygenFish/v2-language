@@ -158,6 +158,26 @@ impl Open {
     }
 }
 
+/// For a `//` that takes code with it: a bracket's end, a body's `{` (3.2, 3.3).
+pub const DIVISION_HINT: &str = "`//` starts a comment; integer division is div(a, b)";
+
+fn never_closed(open: Open, span: Span) -> Diag {
+    Diag::new(format!("`{}` is never closed", open.opener()), span)
+}
+
+/// Whether `text`, with what stands in its `"…"` or without, has a `close` that no `open` before it
+/// goes with.
+fn closes_more(text: &str, open: char, close: char) -> bool {
+    let without: String = text.split('"').step_by(2).collect();
+    [text, &without].iter().any(|t| {
+        let mut depth = 0;
+        t.chars().any(|c| {
+            depth += i32::from(c == open) - i32::from(c == close);
+            depth < 0
+        })
+    })
+}
+
 pub fn lex(sm: &SourceMap, file: FileId) -> Result<Vec<Token>, Diag> {
     let text = sm.file(file).text.clone();
     let mut lx = Lexer {
@@ -172,7 +192,15 @@ pub fn lex(sm: &SourceMap, file: FileId) -> Result<Vec<Token>, Diag> {
         interp_depth: 0,
         heads: Vec::new(),
     };
-    lx.run()?;
+    if let Err(d) = lx.run() {
+        // At a bracket that closes nothing: the mistake may be a missing one before it (`if x > 2`
+        // without its `{`), which the parser finds (3.3).
+        let before = d.message.starts_with("unmatched").then(|| {
+            lx.toks.push(Token { tok: Tok::Eof, span: lx.span_here(1) });
+            super::parser::error_before_end(sm, lx.toks)
+        });
+        return Err(before.flatten().unwrap_or(d));
+    }
     Ok(lx.toks)
 }
 
@@ -309,6 +337,22 @@ fn continues_line(t: &Tok) -> bool {
         Tok::Kw(k) => matches!(k, Kw::In | Kw::Not | Kw::As | Kw::From),
         _ => false,
     }
+}
+
+/// Tokens that can end a value; no other value starts right after one.
+fn ends_value(t: &Tok) -> bool {
+    matches!(
+        t,
+        Tok::Op(Op::RParen | Op::RBracket)
+            | Tok::RBrace
+            | Tok::Ident(_)
+            | Tok::Int(_)
+            | Tok::Float(_)
+            | Tok::Str(_)
+            | Tok::FStr(_)
+            | Tok::Bytes(_)
+            | Tok::Kw(Kw::True | Kw::False | Kw::Null)
+    )
 }
 
 impl<'a> Lexer<'a> {
@@ -450,13 +494,9 @@ impl<'a> Lexer<'a> {
 
     fn end_of_file(&mut self) -> Result<Option<u8>, Diag> {
         if let Some(&(open, span)) = self.stack.last() {
-            let line = &self.src[span.lo as usize..];
-            let line = &line[..line.find('\n').unwrap_or(line.len())];
-            let d = Diag::new(format!("`{}` is never closed", open.opener()), span);
-            // A `//` outside a string: an even number of quotes before it.
-            let comment = line.find("//").is_some_and(|p| line[..p].matches('"').count().is_multiple_of(2) && line[..p].matches('\'').count().is_multiple_of(2));
-            return Err(if comment {
-                d.hint("`//` starts a comment; integer division is div(a, b)")
+            let d = never_closed(open, span);
+            return Err(if let Some(hint) = self.comment_hint(open, span) {
+                d.hint(hint)
             } else if let Some((n, word)) = self.missing_close(span).filter(|_| open.opener() == "{") {
                 d.hint(format!("a }} is probably missing before the {word} on line {n}: write }} {word}"))
             } else {
@@ -479,6 +519,19 @@ impl<'a> Lexer<'a> {
         };
         self.toks.push(Token { tok: Tok::Eof, span });
         Ok(None)
+    }
+
+    /// For the open bracket at `span`: the hint where the comment on its line holds what closes it,
+    /// as in `print(7 // half)` (3.2).
+    fn comment_hint(&self, open: Open, span: Span) -> Option<&'static str> {
+        let last = self.toks.iter().rfind(|t| t.span.line == span.line && !matches!(t.tok, Tok::Newline))?.span;
+        let comment = self.src[last.hi as usize..].lines().next()?.trim_start().strip_prefix("//")?;
+        let (o, c) = match open.opener() {
+            "(" => ('(', ')'),
+            "[" => ('[', ']'),
+            _ => ('{', '}'),
+        };
+        closes_more(comment, o, c).then_some(DIVISION_HINT)
     }
 
     /// For a `{` never closed: a later line that starts with `else`, `elif`, `catch` or `finally`,
@@ -609,20 +662,7 @@ impl<'a> Lexer<'a> {
         // `lang NAME {`: its entries are written as a dict's (4.1, 17.2).
         let n = self.toks.len();
         let lang = n >= 2 && matches!(&self.toks[n - 2].tok, Tok::Ident(w) if &**w == "lang") && matches!(self.toks[n - 1].tok, Tok::Ident(_));
-        let body = !lang && matches!(
-            self.toks.last().map(|t| &t.tok),
-            Some(
-                Tok::Op(Op::RParen | Op::RBracket | Op::FatArrow)
-                    | Tok::RBrace
-                    | Tok::Ident(_)
-                    | Tok::Int(_)
-                    | Tok::Float(_)
-                    | Tok::Str(_)
-                    | Tok::FStr(_)
-                    | Tok::Bytes(_)
-                    | Tok::Kw(Kw::True | Kw::False | Kw::Null | Kw::Else | Kw::Try | Kw::Catch | Kw::Finally)
-            )
-        );
+        let body = !lang && self.toks.last().is_some_and(|t| ends_value(&t.tok) || matches!(t.tok, Tok::Op(Op::FatArrow) | Tok::Kw(Kw::Else | Kw::Try | Kw::Catch | Kw::Finally)));
         self.bump();
         let (kind, open) = if body { (BraceKind::Body, Open::Body) } else { (BraceKind::Dict, Open::Dict) };
         self.push(Tok::LBrace(kind), m);
@@ -642,7 +682,7 @@ impl<'a> Lexer<'a> {
             _ => matches!(open, Open::Body | Open::Dict | Open::Interp),
         };
         if !matches {
-            return Err(Diag::new(
+            let d = Diag::new(
                 format!(
                     "found `{c}` but `{}` opened at {}:{} is still open",
                     open.opener(),
@@ -651,7 +691,8 @@ impl<'a> Lexer<'a> {
                 ),
                 here,
             )
-            .note(format!("`{}` opened here", open.opener()), open_span));
+            .note(format!("`{}` opened here", open.opener()), open_span);
+            return Err(Diag { hint: self.comment_hint(open, open_span).map(str::to_string), ..d });
         }
         self.bump();
         self.stack.pop();
@@ -1198,7 +1239,7 @@ impl<'a> Lexer<'a> {
         let saved_nl = self.interp_newlines;
         self.interp_newlines = allow_newlines;
         self.stack.push((Open::Interp, open));
-        let result = self.run();
+        let result = self.run().map_err(|d| self.unclosed(open, d));
         self.interp_depth -= 1;
         self.interp_newlines = saved_nl;
         self.stack = saved_stack;
@@ -1209,6 +1250,45 @@ impl<'a> Lexer<'a> {
             return Err(Diag::new("empty ${} in a string", span));
         }
         Ok(RawPart::Interp { toks, fixed, span })
+    }
+
+    /// The error in the `${…}` at `open`, or "`${` is never closed" where its `}` is missing (3.5): then
+    /// the quote that ends the string was read as the start of another, or the string's text as code.
+    fn unclosed(&self, open: Span, d: Diag) -> Diag {
+        let text = &self.src[open.hi as usize..];
+        let stop = (d.span.lo.max(open.hi) - open.hi) as usize;
+        // (A bracket inside it and `${x // 2}` say so themselves.)
+        if d.message.ends_with("is never closed") || text[stop..].starts_with("//") {
+            return d;
+        }
+        if let Some(&(inner, span)) = self.stack.last() {
+            if let Some(hint) = self.comment_hint(inner, span) {
+                return never_closed(inner, span).hint(hint);
+            }
+        }
+        // The string's end: its closing `"""`, or the quote or the line on which lexing stopped.
+        let end = if self.interp_newlines {
+            text.find("\"\"\"").filter(|&quotes| self.ends_string(open.hi as usize + quotes))
+        } else if text[stop..].starts_with('"') {
+            Some(stop)
+        } else {
+            text.find('\n').or(Some(text.len())).filter(|&end| stop < end)
+        };
+        match end {
+            Some(end) if !closes_more(&text[..end], '{', '}') => never_closed(Open::Interp, open),
+            _ => d,
+        }
+    }
+
+    /// Whether the `"""` at `quotes`, which lexing a `${…}` didn't get past, ends the string around it.
+    /// It does right after a value, and at the start of its line, unless it may open a string of the
+    /// `${…}` itself: after a `+` or in brackets.
+    fn ends_string(&self, quotes: usize) -> bool {
+        let own_line = self.src[..quotes].trim_end_matches([' ', '\t']).ends_with('\n');
+        let Some(last) = self.toks.last() else { return own_line };
+        let Some(between) = self.src.get(last.span.hi as usize..quotes) else { return false };
+        let after_value = ends_value(&last.tok) && between.trim().is_empty();
+        after_value || (own_line && self.stack.len() == 1 && !matches!(last.tok, Tok::Op(Op::Plus)))
     }
 }
 
@@ -2141,6 +2221,72 @@ let n = names
         assert_eq!(err("x)"), "unmatched `)`");
     }
 
+    /// An error's message, its place (line, column) and its hint.
+    fn told(src: &str) -> (String, (u32, u32), Option<String>) {
+        let d = diag(src);
+        (d.message, (d.span.line, d.span.col), d.hint)
+    }
+
+    #[test]
+    fn a_missing_brace_is_told_where_it_is_missing() {
+        // 3.3: the `}` that closes nothing is told only where nothing before it is wrong.
+        let line_end = "expected {, found end of line";
+        for (src, message, place) in [
+            ("let x = 3\nif x > 2\n    print(1)\n}\n", line_end, (2, 9)),
+            ("func area(w, h)\n    let a = w * h\n    if a > 3 {\n        print(a)\n    }\n}\n", line_end, (1, 16)),
+            ("try {\n    f()\n} catch e\n    print(e)\n}\n", line_end, (3, 10)),
+            ("if x {\n    f()\n} else\n    g()\n}\n", line_end, (3, 7)),
+            ("func f(x) {\n    while x > 2\n        x -= 1\n    }\n    return x\n}\n", line_end, (2, 16)),
+            ("print(\"a\" \"b\"))", "expected `,` or `)`, found string", (1, 11)),
+        ] {
+            let (m, at, _) = told(src);
+            assert_eq!((m.as_str(), at), (message, place), "{src}");
+        }
+        for (src, place) in [
+            ("func f(x) {\n    return x\n}\n}\nprint(f(3))\n", (4, 1)),
+            // The mistake after the bracket isn't the first.
+            ("print(1)\n}\nlet 5\n", (2, 1)),
+            // What the tokens before it leave open could go on.
+            ("try {\n    f()\n}\n}\ncatch e {\n}\n", (4, 1)),
+            ("let x = 1 +\n}\n", (2, 1)),
+            // The names would be read as a module's.
+            ("import a, b } from c\n", (1, 13)),
+        ] {
+            assert_eq!(told(src), ("unmatched `}`".into(), place, None), "{src}");
+        }
+        assert_eq!(err("if (x > 2)) {\n}"), "unmatched `)`");
+        // A block that a missing or extra brace of its own ended early: where that was.
+        let early = |src: &str| diag(src).notes.into_iter().map(|(text, at)| (text, at.line, at.col)).collect::<Vec<_>>();
+        assert_eq!(early("@js m {\n    function f() {\n        return 1\n    }\n    }\n    @export { f }\n}\n"), [("the @js block ended here".to_string(), 5, 5)]);
+        assert_eq!(early("let r = @go {\n    func half(n int) int\n        return n / 2\n    }\n    func evens(n int) []int {\n    }\n}\n"), [("the @go block ended here".to_string(), 4, 5)]);
+        assert_eq!(early("@js m {\n    let a = 1\n}\nif x > 2\n    print(1)\n}\n"), []);
+    }
+
+    #[test]
+    fn a_never_closed_interpolation_is_told_at_its_start() {
+        // 3.5: the quote that ends the string was read as the start of one inside the `${`.
+        for (src, place) in [
+            ("print(\"Hello ${name\")", (1, 14)),
+            ("let s = \"Hello ${name\"", (1, 16)),
+            ("print(\"${a} and ${b\")", (1, 17)),
+            ("let d = {a: \"x ${name\", b: 2}", (1, 16)),
+            ("print(\"Hello ${name.\")", (1, 14)),
+            ("print(\"\"\"\n    Hello ${name\n    Bye\n    \"\"\")", (2, 11)),
+            ("print(\"n: ${@py { 1 + 1 }\")", (1, 11)),
+        ] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), (d.span.line, d.span.col), d.hint), ("`${` is never closed", place, None), "{src}");
+        }
+        // Another mistake in a `${…}` that is closed, or not only the `}` missing.
+        for (src, message) in [
+            ("print(\"a ${f(1} b\")", "found `}` but `(` opened at 1:13 is still open"),
+            ("print(\"a ${5x} b\")", "a number can't be followed directly by a letter"),
+            ("print(\"a ${d[\"k]} b\")", "found `)` but `[` opened at 1:13 is still open"),
+        ] {
+            assert_eq!(err(src), message, "{src}");
+        }
+    }
+
     #[test]
     fn keywords_after_dot_are_names() {
         assert_eq!(kinds("h.from"), "h . from EOF");
@@ -2394,6 +2540,28 @@ let n = names
         }
         for src in ["print(x)    // 3", "let n = count    // 3", "let n = 3 // 3 retries", "let d = n // half", "let a = n\n// 2", "let p = x // 100%", "foo() // 2 things", "print(\"a\") // 2", "n // 2", "if x { f(y) // 2\n}"] {
             assert!(lex_str(src).is_ok(), "{src}");
+        }
+        // With a name after the `//`, the comment is told where it took code with it (3.3): a body's `{`, a bracket's end.
+        for (src, message) in [
+            ("print(7 // half)", "`(` is never closed"),
+            ("print(xs.map(x => x // k))", "`(` is never closed"),
+            ("let xs = [1, n // k]", "`[` is never closed"),
+            ("print(\"${n // k}\")", "`${` is never closed"),
+            ("for i in range(n // k) {\n}", "found `}` but `(` opened at 1:15 is still open"),
+        ] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), (message, Some(DIVISION_HINT)), "{src}");
+        }
+        // A comment that took nothing with it isn't the reason.
+        for (src, message) in [
+            ("func f(a) {    // adds one\n    return a + 1\n", "`{` is never closed"),
+            ("print(\"Hello, \" + str(n)    // greet the user\n", "`(` is never closed"),
+            ("print(\"Hello\"    // the text (in English)\n", "`(` is never closed"),
+            ("let xs = [1, 2, 3    // the numbers\nprint(xs)\n", "`[` is never closed"),
+            ("if x > 2 // it is big\n    f()\n}", "expected {, found end of line"),
+        ] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint), (message, None), "{src}");
         }
         assert_eq!(err("rf\"x\""), "unknown string prefix `rf`");
         assert_eq!(err("B\"x\""), "unknown string prefix `B`");

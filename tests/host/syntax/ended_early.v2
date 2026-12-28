@@ -1,0 +1,17 @@
+// exit: 1
+// stderr: ended_early.v2:16:5: SyntaxError: @export is only valid inside an embedded block
+// stderr: note: the @js block ended here (ended_early.v2:15:5)
+// A { left out in a block's code ends the block too early, and V2 reads what is left of it: the
+// error says where the block ended (INTERNALS 3.3).
+@js shapes {
+    function area(w, h) {
+        return w * h
+    }
+    function big(w, h)
+        if (area(w, h) > 9) {
+            return true
+        }
+        return false
+    }
+    @export { area, big }
+}

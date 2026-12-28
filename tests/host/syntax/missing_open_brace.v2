@@ -1,0 +1,9 @@
+// exit: 1
+// stderr: missing_open_brace.v2:7:9: SyntaxError: expected {, found end of line
+// stderr: if x > 2
+// A { left out after a condition: the error is there, not at the } that then closes nothing
+// (INTERNALS 3.3).
+let x = 3
+if x > 2
+    print("big")
+}
