@@ -33,6 +33,9 @@ try {
 } catch e {
     print(e.type, e.message)
 }
+// No @export is named that would be an error itself; a static function can be named, though * leaves it out.
+try { @cpp { template <class T> T twice(T n) { return 2 * n; } } } catch e { print(e.message) }
+try { @cpp { static int thrice(int n) { return 3 * n; } } } catch e { print(e.message) }
 // The review of 2.4: only top-level #include lines move to the top (15.5): one in a raw string,
 // a comment or an initializer stays where it is; decltype and alignof are no function names.
 let raw = @cpp {

@@ -2619,7 +2619,7 @@ does, on a machine without V2: the same output, the same errors with the same me
 the same exit codes. Error messages and traces name the source files as they were when you built it,
 and quote their lines, which the program carries. An `import` that found no V2 file when you built it,
 or one with a syntax error, fails in the program too, even if the file is there and right by then;
-`v2 build` names each `import` that will fail on stderr. `script_dir()` is the folder the program is in (in an
+`v2 build` names each such `import` on stderr. `script_dir()` is the folder the program is in (in an
 imported file, that folder plus where the file was from the script, `fixtures` or `../lib`), so files
 you keep next to the program, in the same folders, are found the same way.
 

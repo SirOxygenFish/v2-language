@@ -99,7 +99,8 @@ fn other_diagnostic(line: &str) -> Option<(&'static str, &str)> {
         let own = ["unit.c:(", "unit.cpp:(", "v2block.", "cgo-gcc-prolog:"].iter().any(|f| line[..i].contains(f));
         return Some(("error", if own { &line[i..] } else { line }));
     }
-    for (needle, severity) in [(": fatal error: ", "fatal error"), (": error: ", "error"), (": warning: ", "warning"), (": note: ", "note")] {
+    // (GNU as writes `x.s: Fatal error: can't write 64 bytes to section .text of x.o: 'No space left on device'`.)
+    for (needle, severity) in [(": fatal error: ", "fatal error"), (": Fatal error: ", "fatal error"), (": error: ", "error"), (": warning: ", "warning"), (": note: ", "note")] {
         if line.contains(needle) {
             return Some((severity, line));
         }
@@ -316,11 +317,13 @@ fn gcc_diagnostics(output: &str, gen: &shims::Generated, body: &str) -> Vec<(Pla
         }
         let mut led = own;
         if severity != "note" {
-            // In the notes right after it: clang's uses of a template (from the inmost on), gcc's of a macro.
+            // In the notes right after it: clang's uses of a template (from the inmost on), gcc's of a default argument or a macro.
             let (mut templates, mut macros) = (None, None);
             for l in lines[i + 1..].iter().filter(|l| !l.starts_with(char::is_whitespace)) {
                 let Some((at, ("note", text))) = gcc_place(l).and_then(|at| Some((at, gcc_severity(at.3)?))) else { break };
-                if text.ends_with("requested here") || text.ends_with("required here") {
+                // (`while substituting deduced template arguments into function template 'get'`.)
+                let starts = ["while ", "during ", "  when instantiating default argument "];
+                if text.ends_with("requested here") || text.ends_with("required here") || starts.iter().any(|s| text.starts_with(s)) {
                     templates = Some(ours(at).or(templates.flatten()));
                 } else if text.starts_with("in expansion of macro ") {
                     macros = ours(at).or(macros);
@@ -373,7 +376,9 @@ fn zig_diagnostics(output: &str, gen: &shims::Generated, body: &str) -> Vec<(Pla
         // `    show: unit.zig:3:20`, in the trace after an error and its notes, from the inmost use outwards; the linker's
         // `    note: referenced by unit.zig:2`, which may go on with ` (/whole/path/unit.zig:2)`.
         let trace = line.split(" (").next().filter(|l| l.starts_with(' ')).and_then(gcc_place).filter(|(file, .., rest)| file.ends_with(&used) && rest.is_empty());
-        if let Some((_, n, col, _)) = trace {
+        // After `other.zig:1:1: error: unable to load "other.zig": FileNotFound`.
+        let imported = gcc_place(line).filter(|(file, .., rest)| *file == gen.file && *rest == " note: file imported here");
+        if let Some((_, n, col, _)) = trace.or(imported) {
             if let Some(error) = out.iter_mut().rfind(|(_, severity, _)| severity == "error").filter(|(at, ..)| matches!(at, Place::Other)) {
                 *error = (place(n, col), "error".into(), error.2.replacen(": error: ", ": ", 1));
             }
@@ -717,9 +722,10 @@ fn linking(lang: Lang, why: &str) -> String {
 }
 
 /// Whether a compiler or a linker says that a disk has no room left, or a user's share of it (zig: `unable to write …: NoSpaceLeft`).
+/// rust-lld writes its output through memory, where a full disk is a bus error.
 fn disk_full(message: &str) -> bool {
     let message = message.to_lowercase();
-    ["no space left on device", "disk quota exceeded", ": nospaceleft", ": diskquota"].iter().any(|t| message.contains(t))
+    ["no space left on device", "disk quota exceeded", ": nospaceleft", ": diskquota", "ld terminated with signal 7 "].iter().any(|t| message.contains(t))
 }
 
 /// What to do about a full disk: the one with the build folder or, when a compiler says so, that or the temp folder's.
@@ -1047,20 +1053,26 @@ impl Interp {
         // A Rust block may define helpers without main: they are legal inside it (15.5); C,
         // C++, Zig and Go have no named functions inside functions.
         if lang != Lang::Rust && !has_main && !defs.is_empty() {
-            let mut names: Vec<&str> = Vec::new();
+            // `by_name`: one that `*` leaves out but that can be exported (static, inline).
+            let (mut names, mut by_name): (Vec<&str>, Option<&str>) = (Vec::new(), None);
             for d in &defs {
                 let all: Vec<&c::Def> = defs.iter().filter(|x| x.name == d.name).collect();
                 if !names.contains(&&*d.name) && c::star_skip(&all).is_none() {
                     names.push(&d.name);
+                } else if c::lowered(&all).is_ok() {
+                    by_name = by_name.or(Some(&d.name));
                 }
             }
             let names = match names.len() {
-                0 => defs[0].name.clone(),
-                1..=3 => names.join(", "),
-                _ => "*".into(),
+                0 => by_name.map(str::to_string),
+                1..=3 => Some(names.join(", ")),
+                _ => Some("*".into()),
             };
-            let msg = format!("{} defines functions but no main: add @export {{ {names} }} to call them from V2, or write main to run the block as a program", self.block_name(b));
-            return Err(self.raise(flow("BuildError", msg), b.tag.span));
+            let write = match names {
+                Some(names) => format!("add @export {{ {names} }} to call them from V2, or write main to run the block as a program"),
+                None => "write main to run the block as a program, or a function for V2 to call, one that takes and returns numbers, bool or text, and name it in @export { … }".into(),
+            };
+            return Err(self.raise(flow("BuildError", format!("{} defines functions but no main: {write}", self.block_name(b))), b.tag.span));
         }
         let gen = match lang {
             Lang::C => shims::c_program(&b.body, has_main, "unit.c"),
@@ -2304,6 +2316,20 @@ cc1plus: all warnings being treated as errors
             "7:16 error: p/sub.h:2:9: unused variable 'y' [-Werror=unused-variable]",
             "1 error: p/sub.h:7:15: 'x' is used uninitialized [-Werror=uninitialized]",
         ]);
+        // clang's other words for a template's use; gcc's for one of a default argument.
+        let deduced = "In file included from __v2_body:1:
+/usr/include/c++/16/tuple:2478:21: error: static assertion failed due to requirement '5UL < sizeof...(_Types)': tuple index must be in range
+/usr/include/c++/16/bits/utility.h:89:5: note: in instantiation of template class 'std::tuple_element<5, std::tuple<int, int>>' requested here
+__v2_body:7:12: note: while substituting deduced template arguments into function template 'get' [with __i = 5, _Elements = <int, int>]
+/usr/include/c++/16/tuple:2478:25: note: expression evaluates to '5 < 2'
+";
+        assert_eq!(shown(gcc_diagnostics(deduced, &lines_of("unit.cpp", 1, 0), cpp))[0], "7:12 error: /usr/include/c++/16/tuple:2478:21: static assertion failed due to requirement '5UL < sizeof...(_Types)': tuple index must be in range");
+        let default = "In file included from __v2_body:1:
+p/sub.h: In function 'int count_of(T, int) [with T = double]':
+p/sub.h:4:49: error: 'size' is not a member of 'double'
+__v2_body:10:20: note:   when instantiating default argument for call to 'int count_of(T, int) [with T = double]'
+";
+        assert_eq!(shown(gcc_diagnostics(default, &lines_of("unit.cpp", 1, 0), cpp))[0], "10:20 error: p/sub.h:4:49: 'size' is not a member of 'double'");
         // A template of V2's own, at the wrapper that uses it.
         let own = "__v2_gen: In instantiation of 'char* __v2_text(T) [with T = K]':\n__v2_gen:41:20:   required from here\n__v2_gen:12:9: error: no match for 'operator<<'\n";
         assert_eq!(shown(gcc_diagnostics(own, &lines_of("unit.cpp", 1, 0), cpp)), ["g41 error: no match for 'operator<<'"]);
@@ -2340,7 +2366,10 @@ cc1plus: all warnings being treated as errors
         // An older Go links the C part by itself first.
         let go = "# v2prog\n/usr/bin/ld: $WORK/b001/_x002.o: in function `_cgo_5a1f_Cfunc_nope':\n/tmp/go-build/cgo-gcc-prolog:49: undefined reference to `nope'\ncollect2: error: ld returned 1 exit status\n";
         assert_eq!(shown(go_diagnostics(go, "a\n", true)), ["- error: undefined reference to `nope'", "- error: collect2: error: ld returned 1 exit status"]);
-        for full in ["/usr/bin/ld: final link failed: No space left on device", "unable to write \"/h/.cache/zig/b/builtin.zig\": NoSpaceLeft", "v2go: write v2.h: no space left on device"] {
+        // The assembler names the disk first and then the file that it couldn't make.
+        let gas = "/tmp/ccA.s: Assembler messages:\n/tmp/ccA.s: Fatal error: can't write 64 bytes to section .text of /tmp/ccB.o: 'No space left on device'\n/tmp/ccA.s: Fatal error: /tmp/ccB.o: No such file or directory\n";
+        assert_eq!(shown(gcc_diagnostics(gas, &lines_of("unit.c", 1, 0), "a\n"))[0], "- fatal error: /tmp/ccA.s: Fatal error: can't write 64 bytes to section .text of /tmp/ccB.o: 'No space left on device'");
+        for full in ["linking with `cc` failed: collect2: fatal error: ld terminated with signal 7 [Bus error], core dumped", "/usr/bin/ld: final link failed: No space left on device", "unable to write \"/h/.cache/zig/b/builtin.zig\": NoSpaceLeft", "v2go: write v2.h: no space left on device"] {
             assert!(disk_full(full), "{full}");
         }
         assert!(!disk_full("expected type 'error{Full}![]u8', found 'error{NoSpaceLeft}![]u8'"));
@@ -2354,6 +2383,8 @@ cc1plus: all warnings being treated as errors
         let body = "const std = @import(\"std\");\nfn show(n: i64) void {\n    std.debug.print(\"{s}\", .{n});\n}\n";
         let zig = "/z/std/fmt.zig:9:5: error: invalid format string 's' for type 'i64'\n    @compileError(\"x\");\n    ^~~~\n/z/std/fmt.zig:3:1: note: called here\nreferenced by:\n    print: /z/std/debug.zig:3:39\n    show: unit.zig:3:20\n    f: unit.zig:9:9\n";
         assert_eq!(shown(zig_diagnostics(zig, &lines_of("unit.zig", 1, 6), body)), ["3:20 error: /z/std/fmt.zig:9:5: invalid format string 's' for type 'i64'", "- note: /z/std/fmt.zig:3:1: note: called here"]);
+        let missing = "nope.zig:1:1: error: unable to load \"nope.zig\": FileNotFound\nunit.zig:1:19: note: file imported here\nconst x = @import(\"nope.zig\");\n                  ^~~~~~~~~~\n";
+        assert_eq!(shown(zig_diagnostics(missing, &lines_of("unit.zig", 1, 6), body)), ["1:19 error: nope.zig:1:1: unable to load \"nope.zig\": FileNotFound"]);
         for by in ["unit.zig:3", "unit.zig:3 (/h/.tmp-1/unit.zig:3)"] {
             let ld = format!("error: ld.lld: undefined symbol: crc32\n    note: referenced by {by}\n    note:               unit.o:(start.main)\n");
             assert_eq!(shown(zig_diagnostics(&ld, &lines_of("unit.zig", 1, 6), body)), ["3 error: ld.lld: undefined symbol: crc32"]);

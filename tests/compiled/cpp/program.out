@@ -2,6 +2,8 @@ sum 6
 abab
 42
 BuildError @cpp block at program.v2:29 defines functions but no main: add @export { helper } to call them from V2, or write main to run the block as a program
+@cpp block at program.v2:37 defines functions but no main: write main to run the block as a program, or a function for V2 to call, one that takes and returns numbers, bool or text, and name it in @export { … }
+@cpp block at program.v2:38 defines functions but no main: add @export { thrice } to call them from V2, or write main to run the block as a program
 19
 commented
 2
