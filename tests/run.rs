@@ -3863,6 +3863,7 @@ fn block_head_and_close_errors() {
         ("@cxx(x: 1) {\n}\n", &["b.v2:1:5: ", no_args]),
         ("@rust(x: 1) {\n}\n", &["b.v2:1:6: ", no_args]),
         ("@rs(x: 1) {\n}\n", &["b.v2:1:4: ", no_args]),
+        ("let xs = [1, 2]\n@c(len(xs)) {\n    int x;\n}\n", &["b.v2:2:3: ", no_args]),
     ];
     for (src, parts) in cases {
         let (code, stdout, stderr) = run_generated("b.v2", src);

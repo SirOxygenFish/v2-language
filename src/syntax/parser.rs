@@ -332,6 +332,22 @@ fn head_len(toks: &[Token], i: usize) -> Option<usize> {
     None
 }
 
+/// The bracket still open before `toks[i]` (`(`, `[` or a dict's `{`), and the first token of the
+/// statement it is in.
+fn around(toks: &[Token], i: usize) -> (Option<usize>, usize) {
+    let (mut depth, mut open) = (0usize, None);
+    for j in (0..i).rev() {
+        match toks[j].tok {
+            Tok::Op(Op::RParen | Op::RBracket) | Tok::RBrace => depth += 1,
+            Tok::Op(Op::LParen | Op::LBracket) | Tok::LBrace(_) if depth > 0 => depth -= 1,
+            Tok::Newline | Tok::Semi | Tok::LBrace(BraceKind::Body) if depth == 0 => return (open, j + 1),
+            Tok::Op(Op::LParen | Op::LBracket) | Tok::LBrace(BraceKind::Dict) if open.is_none() => open = Some(j),
+            _ => {}
+        }
+    }
+    (open, 0)
+}
+
 /// The word whose body the `}` before `toks[i]` closed (`if`, `else`, `for`, `try`, …), on the same
 /// line or above it; `None` for a short function's or a dict's, and where no `}` comes before.
 fn closed_by(toks: &[Token], i: usize) -> Option<Kw> {
@@ -1175,6 +1191,44 @@ impl<'a> Parser<'a> {
         self.expr()
     }
 
+    /// After a `{` that follows an operator, so that it reads as a dict's (3.3): that operator,
+    /// where the `{` is the body's of an `if`, `elif`, `while` or `for` with a value missing before
+    /// it (`if age >= {`).
+    fn value_missing(&self) -> Option<&'static str> {
+        let at = self.pos - 1;
+        let sign = match self.toks[at.checked_sub(1)?].tok {
+            Tok::Kw(Kw::In) => "in",
+            Tok::Op(Op::Eq | Op::Colon | Op::Comma | Op::LParen | Op::LBracket) => return None,
+            Tok::Op(op) => op.as_str(),
+            _ => return None,
+        };
+        // What it holds starts as a dict's entry, or as a statement (an empty body over two lines).
+        let entry = match (self.peek(), self.peek_at(1)) {
+            (Tok::RBrace, _) => self.span().line == self.toks[at].span.line,
+            (Tok::Kw(Kw::True | Kw::False | Kw::Null), _) | (Tok::Kw(_), Tok::Op(Op::Colon)) => true,
+            (Tok::Ident(_), Tok::Op(Op::Colon | Op::Comma | Op::FatArrow) | Tok::RBrace) => true,
+            (first, _) => !matches!(first, Tok::Kw(_) | Tok::Ident(_) | Tok::BlockHead { .. }),
+        };
+        if entry {
+            return None;
+        }
+        let (open, start) = around(&self.toks, at);
+        if open.is_some() || !matches!(self.toks[start].tok, Tok::Kw(Kw::If | Kw::Elif | Kw::While | Kw::For)) {
+            return None;
+        }
+        // Its `}` ends the statement; after a dict's, the head goes on (`if p == {x = 1} {`).
+        let mut depth = 1usize;
+        let end = self.toks[self.pos..].iter().position(|t| {
+            match t.tok {
+                Tok::LBrace(_) => depth += 1,
+                Tok::RBrace => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })?;
+        matches!(self.peek_at(end + 1), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof | Tok::Kw(Kw::Elif | Kw::Else)).then_some(sign)
+    }
+
     /// `( params ) body` of a `func` statement.
     fn func_rest(&mut self, name: Name, start: Span) -> Result<FuncDecl, Diag> {
         // `func hallo {`: the brackets are needed, empty or not.
@@ -1634,6 +1688,9 @@ impl<'a> Parser<'a> {
         let mut args: Vec<(Name, Expr)> = Vec::new();
         if self.at_op(Op::LParen) {
             let open = self.bump().span;
+            if directives::compiled_tag(&tag) && !self.at_op(Op::RParen) {
+                return Err(Diag::new("compiled blocks take no args — @export a function and call it with arguments", open));
+            }
             loop {
                 if self.at_op(Op::RParen) {
                     self.bump();
@@ -1657,9 +1714,6 @@ impl<'a> Parser<'a> {
                 }
                 args.push((name, value));
                 self.comma_or(self.at_op(Op::RParen), ')').map_err(|d| d.hint(args_hint))?;
-            }
-            if directives::compiled_tag(&tag) && !args.is_empty() {
-                return Err(Diag::new("compiled blocks take no args — @export a function and call it with arguments", open));
             }
         }
         let body_tok = self.bump();
@@ -2027,7 +2081,10 @@ impl<'a> Parser<'a> {
                 }
                 ExprKind::List(items)
             }
-            Tok::LBrace(BraceKind::Dict) => ExprKind::Dict(self.dict_entries()?),
+            Tok::LBrace(BraceKind::Dict) => match self.value_missing() {
+                Some(sign) => return Err(Diag::new(format!("expected a value after `{sign}`, found `{{`"), t.span)),
+                None => ExprKind::Dict(self.dict_entries()?),
+            },
             // A block is a whole `expr`; as an operand it needs parentheses (4.1, DOCS 4.5).
             Tok::BlockHead { tag, .. } => {
                 return Err(Diag::new("a block value must be in parentheses here", t.span)
@@ -2329,6 +2386,13 @@ extern "m" as m { double cos(double x); }
         );
         assert_eq!(err("@c(x) { int y; }"), "compiled blocks take no args — @export a function and call it with arguments");
         assert_eq!(err("@zig(x) { _ = 1; }"), "compiled blocks take no args — @export a function and call it with arguments");
+        // Also where V2 wouldn't take the args of any block: that hint would lead here.
+        for src in ["@c(len(xs)) { int y; }", "@c(3) { int y; }", "@rust(5) { let _ = 1; }", "@go(a = 1) { }", "@cpp fast(n: 1) { int y; }"] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), ("compiled blocks take no args — @export a function and call it with arguments", None), "{src}");
+            assert_eq!(&src[d.span.lo as usize..d.span.hi as usize], "(", "{src}");
+        }
+        assert!(parse_str("@c() { int y; }").is_ok());
         assert_eq!(err("@py(a, a: 1) { a }"), "block arg 'a' is given twice");
         assert_eq!(err("@py(m) {\n  @import { mean as m } from py.statistics\n}"), "'m' is already declared in this block");
         assert_eq!(err("@py(np) {\n  @import py.numpy as np\n}"), "the whole-module form, import PACKAGE as NAME, is only valid in V2 code");
@@ -2580,6 +2644,43 @@ if x and x {
         // Not where a try's catch goes, and not for a mistake further in.
         assert_eq!(err("try {\n}\nwhlie true {\n}"), "try needs a catch or a finally");
         assert_eq!(err("tyrr(() => {\n    let = 5\n})"), "expected a name after `let`, found `=`");
+    }
+
+    #[test]
+    fn a_head_that_misses_its_last_value_is_where_the_error_is() {
+        // 4.1: the `{` after an operator reads as a dict's, and the next line would be blamed.
+        for (src, sign, at) in [
+            ("let age = 5\nif age >= {\n    print(\"a\")\n}", ">=", (2, 11)),
+            ("if a > 3 && {\n    a = 3\n}", "&&", (1, 13)),
+            ("if a > { print(\"a\") }", ">", (1, 8)),
+            ("if a > {\n    @py { 1 }\n}", ">", (1, 8)),
+            ("if ! {\n    return 1\n}", "!", (1, 6)),
+            ("if a {\n} elif a == {\n    let b = 3\n}", "==", (2, 13)),
+            ("if a > {\n    b()\n} else {\n}", ">", (1, 8)),
+            ("while a < {\n}", "<", (1, 11)),
+            ("for x in {\n    print(x)\n}", "in", (1, 10)),
+            ("for i in 0.. {\n    print(i)\n}", "..", (1, 14)),
+        ] {
+            let d = diag(src);
+            assert_eq!(d.message, format!("expected a value after `{sign}`, found `{{`"), "{src}");
+            assert_eq!((d.span.line, d.span.col), at, "{src}");
+        }
+        // A dict there is a value, and a mistake in one keeps its place.
+        for src in [
+            "if p == {a: 1} {\n}",
+            "if p == {} {\n}",
+            "if p == {\n    a: 1\n} {\n}",
+            "if p == {\n} && x {\n}",
+            "if 0 == {\n}.len() {\n}",
+            "for k in {} { }",
+            "if x in {if: 1} { }",
+            "let d = {\n}",
+        ] {
+            assert!(parse_str(src).is_ok(), "{src}");
+        }
+        assert_eq!(err("if p == {a = 1} {\n}"), "expected `:`, found `=`");
+        assert_eq!(err("if p == {a = 1} && x {\n}"), "expected `:`, found `=`");
+        assert_eq!(err("let b = a + {\n    print(\"x\")\n}"), "expected `:`, found `(`");
     }
 
     #[test]

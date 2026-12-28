@@ -1,0 +1,9 @@
+// exit: 1
+// stderr: missing_value.v2:7:11: SyntaxError: expected a value after `>=`, found `{`
+// stderr:     if age >= {
+// A condition without its right side is the error, not the line after it, though the { would
+// start a dict there (INTERNALS 4.1).
+let age = 5
+if age >= {
+    print("a")
+}
