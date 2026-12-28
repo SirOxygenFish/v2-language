@@ -148,6 +148,8 @@ impl Interp {
         // A compiled library can call V2 back (15.9), and so can any library once it holds a
         // callback (16.9), and a call whose arguments may make one; before that, an `extern`
         // call needs no scope.
+        let call = super::crash::Call::new(self, f, at);
+        let running = call.enter();
         let r = match &f.compiled {
             Some(c) => {
                 // Go's threads aren't in a copy, and a call that waits for one would never end (5.15).
@@ -156,12 +158,12 @@ impl Interp {
                     let what = format!("call {}(): Go's threads aren't copied", f.sig.name);
                     return Err(self.raise(crate::runtime::parallel::refused(&what), at));
                 }
-                let _calling = crate::build::Calling::enter(f);
                 self.native_call_scope(Some(c.unit), at, || super::call::call_native(f, args, named))
             }
             None if super::callback::any() || f.is_rich() => self.native_call_scope(None, at, || super::call::call_native(f, args, named)),
             None => Ok(super::call::call_native(f, args, named)),
         };
+        drop(running);
         self.xdepth -= 1;
         // `exit(n)` inside a reverse call: on the way out, as V2's own exit (15.9).
         let r = r?;
@@ -183,6 +185,16 @@ impl Interp {
         }
     }
 
+    /// The place of an error in a compiled function: its own line of the block, else the one that defines the
+    /// function (15.4).
+    pub(crate) fn place_in_block(&self, c: &super::call::Compiled, line: u32) -> (crate::syntax::span::FileId, u32, u32) {
+        let o = &c.origin;
+        let inside = |line: &u32| *line >= 1 && *line <= o.line_count;
+        let line = o.first_line + [line, c.def_line].into_iter().find(inside).unwrap_or(1) - 1;
+        let col = self.sm.line_text(o.file, line).chars().take_while(|c| c.is_whitespace()).count() as u32 + 1;
+        (o.file, line, col)
+    }
+
     /// An error a compiled block's code raised (a Rust panic, a C++ exception, 15.4): at its
     /// line in the block (a panic's; else the block's first line), with the frame
     /// `f (main.v2:L, in @rust fast)` above the V2 frames of the call.
@@ -194,13 +206,9 @@ impl Interp {
             crate::engines::process::exit_broken_pipe();
         }
         let o = &c.origin;
-        // The error's own line, else the line that defines the function (15.4).
-        let line = if line >= 1 && line <= o.line_count { line } else { c.def_line };
-        let v2_line = if line >= 1 && line <= o.line_count { o.first_line + line - 1 } else { o.first_line };
-        let display = self.sm.file(o.file).display.clone();
-        let text = self.sm.line_text(o.file, v2_line);
-        let col = text.chars().take_while(|c| c.is_whitespace()).count() as u32 + 1;
-        if let Some(span) = self.sm.span_at(o.file, v2_line, col) {
+        let (file, v2_line, col) = self.place_in_block(c, line);
+        let display = self.sm.file(file).display.clone();
+        if let Some(span) = self.sm.span_at(file, v2_line, col) {
             let _ = e.span.set(span);
         }
         let mut trace: Vec<Rc<str>> = vec![format!("{} ({display}:{v2_line}, in {})", f.sig.name, o.desc).into()];

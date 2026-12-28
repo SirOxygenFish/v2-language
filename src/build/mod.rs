@@ -1623,25 +1623,6 @@ thread_local! {
     /// `PENDING_EXIT` or `PENDING_PANIC` may be set: a native call's way out checks this one
     /// flag (a plain thread-local with no destructor), not both.
     static PENDING_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The compiled functions being called on this thread, innermost last: where a Zig panic is
-    /// reported (15.9's `fatal`).
-    static CALLING: std::cell::RefCell<Vec<*const NativeFn>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Around a call of a compiled function: it is the innermost one `fatal` reports at.
-pub(crate) struct Calling;
-
-impl Calling {
-    pub(crate) fn enter(f: &NativeFn) -> Calling {
-        CALLING.with(|c| c.borrow_mut().push(f));
-        Calling
-    }
-}
-
-impl Drop for Calling {
-    fn drop(&mut self) {
-        let _ = CALLING.try_with(|c| c.borrow_mut().pop());
-    }
 }
 
 /// 15.9's `fatal`: a Zig panic, which can't unwind. What V2 and the libraries printed goes out,
@@ -1658,23 +1639,12 @@ unsafe extern "C" fn host_fatal(_unit: u64, message: *const u8, len: usize) -> !
         let mut e = ErrorValue::new("ForeignError", text.as_str());
         e.lang = Some("zig".into());
         e.foreign_type = Some("panic".into());
-        let calling = CALLING.try_with(|c| c.borrow().last().copied()).ok().flatten();
-        match (active(), calling) {
-            (Some((it, at)), Some(f)) => {
-                // SAFETY: as host_call's: the interpreter is inside this native call, on this
-                // thread, holding no borrow of its state across it (15.9).
-                let it: &mut Interp = unsafe { &mut *it };
-                let f: &NativeFn = unsafe { &*f };
-                let _ = it.out.flush();
-                let _ = crate::ffi::call::flush_native();
-                if let Flow::Error(e) = it.slot_raise(f, Flow::Error(Rc::new(e)), 0, at) {
-                    crate::runtime::builtins::start_line();
-                    stderr!("{}", crate::runtime::error::render_error(&it.sm, &e));
-                }
-            }
+        // SAFETY: the panic is inside that call.
+        match unsafe { crate::ffi::crash::running() } {
+            Some(call) => crate::ffi::crash::report(call, e),
             // Another thread (one the block started): no place; what V2 printed goes out as the
             // interrupt path writes it, from any thread (6.5).
-            _ => {
+            None => {
                 crate::runtime::builtins::write_pending(std::time::Duration::from_millis(300));
                 stderr!("v2: ForeignError: panic: {}\n", crate::syntax::span::shown_text(&text));
             }
@@ -1733,6 +1703,7 @@ fn result_json(v: &Value) -> Result<String, String> {
 /// array; the result's JSON text (valid until the next call into V2 on this thread), or NULL
 /// with `v2_last_error()` set.
 unsafe extern "C" fn host_call(unit: u64, route: *const c_char, args: *const c_char) -> *const c_char {
+    crate::ffi::crash::now(crate::ffi::crash::Stage::V2);
     // Wrapped whole: no panic, not even a thread-local's, unwinds into C frames.
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match host_call_inner(unit, route, args) {
         Ok(p) => p,
@@ -1741,6 +1712,7 @@ unsafe extern "C" fn host_call(unit: u64, route: *const c_char, args: *const c_c
             std::ptr::null()
         }
     }));
+    crate::ffi::crash::now(crate::ffi::crash::Stage::Native);
     r.unwrap_or_else(|payload| {
         let _ = PENDING_PANIC.try_with(|p| *p.borrow_mut() = Some(payload));
         PENDING_ANY.set(true);

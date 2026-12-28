@@ -1,0 +1,4 @@
+5 4 3
+ForeignError panic runtime error: invalid memory address or nil pointer dereference
+ForeignError panic runtime error: integer divide by zero
+2

@@ -1,0 +1,19 @@
+// requires: c go
+// INTERNALS 16.7: V2's handler for crashes in native code, there since the C library loaded, doesn't get
+// what Go's runtime makes a panic of.
+@c {
+    int half(int n) { return n / 2; }
+    @export { half }
+}
+@go {
+    type T struct{ x int }
+    func Field(ok bool) int { var p *T; if ok { p = &T{4} }; return p.x }
+    func Divide(a, b int) int { return a / b }
+    @export { Field, Divide }
+}
+import { half } from @c
+import { Field, Divide } from @go
+print(half(10), Field(true), Divide(9, 3))
+try { Field(false) } catch e { print(e.type, e.foreign_type, e.message) }
+try { Divide(1, 0) } catch e { print(e.type, e.foreign_type, e.message) }
+print(half(Field(true)))

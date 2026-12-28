@@ -10,6 +10,7 @@ use std::rc::Rc;
 use libffi::low::{closure_alloc, ffi_cif, prep_closure};
 use libffi::middle::Cif;
 
+use super::crash::{now, Stage};
 use super::types::{CTy, FnTy};
 use crate::runtime::error::{flow, Flow};
 use crate::runtime::value::Value;
@@ -89,7 +90,9 @@ pub(crate) fn make(v: &Value, f: &Rc<FnTy>) -> Result<*const c_void, String> {
 /// What C calls. No panic crosses into C: one is resumed once the native call returns.
 unsafe extern "C" fn trampoline(_cif: &ffi_cif, result: &mut u64, args: *const *const c_void, data: &Callback) {
     *result = 0;
+    now(Stage::Reads);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(result, args, data)));
+    now(Stage::Native);
     if let Err(payload) = r {
         crate::build::pend_panic(payload);
         *result = 0;
@@ -118,6 +121,7 @@ fn run(result: &mut u64, args: *const *const c_void, data: &Callback) {
             Err(why) => return pend(marshal(format!("a callback's argument {}: {why}", i + 1))),
         }
     }
+    now(Stage::V2);
     // SAFETY: the interpreter that set ACTIVE is inside a native call on this thread and holds no
     // borrow of its state across it (15.9).
     let it: &mut crate::runtime::interp::Interp = unsafe { &mut *it };

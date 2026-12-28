@@ -2123,8 +2123,11 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
 
 ### 11.7 Limits
 
-- A crash in C or C++ code (a bad pointer, a segfault) takes down the whole V2 process — native
-  code is not sandboxed. So does native code calling `exit()` or `abort()`.
+- A crash in native code (a bad pointer, an integer divided by zero, `abort()`) ends the whole V2
+  process: native code is not sandboxed. V2 prints it as an uncaught `ForeignError` with the function
+  V2 had called, its line and what happened, and the process ends by the signal (exit status 139 in a
+  shell for a bad pointer); `try` can't catch it. A crash on a thread that the native code started
+  ends the process without that report. Native code that calls `exit()` ends V2 too.
 - Exported functions run inside the V2 process, so `call_timeout` doesn't apply to them
   ([14](#14-project-file-v2toml)), and they share standard input with V2's `input()` — don't read
   stdin from them.
@@ -2198,8 +2201,8 @@ extern "sqlite3" as sq {
 print(sq.sqlite3_libversion())    // 3.45.1
 ```
 
-`extern` is trusted: a wrong declaration can crash the program. See
-[chapter 16](#16-security-and-trust).
+`extern` is trusted: a wrong declaration can crash the program, which V2 reports as it does a crash
+in a compiled block ([11.7](#117-limits)). See [chapter 16](#16-security-and-trust).
 
 ### 12.1 Structs
 
@@ -2263,7 +2266,8 @@ print(c.localeconv().decimal_point)   // .
 ```
 
 V2 can't check a pointer: reading past the end of what it points at, or through a pointer the
-library has freed, can crash the program, as in C. V2 never frees memory C gives it.
+library has freed, can crash the program, as in C; V2 then prints the line that did it. V2 never
+frees memory C gives it.
 
 ### 12.3 Callbacks
 

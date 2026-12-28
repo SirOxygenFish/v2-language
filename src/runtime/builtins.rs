@@ -201,11 +201,16 @@ pub fn wrote_stderr(text: &[u8]) {
 /// with stdout and stderr one terminal, pipe or file (`2>&1`) the line either wrote last. Call it
 /// after `Out` is flushed.
 pub fn start_line() {
-    let unfinished = |b: u8| b != 0 && b != b'\n';
-    let (any, err) = (LAST_BYTE.load(std::sync::atomic::Ordering::Relaxed), LAST_ERR_BYTE.load(std::sync::atomic::Ordering::Relaxed));
-    if (unfinished(any) || unfinished(err)) && unfinished(if same_stream() { any } else { err }) {
+    if line_unfinished() {
         stderr!("\n");
     }
+}
+
+/// (Async-signal-safe.)
+pub(crate) fn line_unfinished() -> bool {
+    let unfinished = |b: u8| b != 0 && b != b'\n';
+    let (any, err) = (LAST_BYTE.load(std::sync::atomic::Ordering::Relaxed), LAST_ERR_BYTE.load(std::sync::atomic::Ordering::Relaxed));
+    (unfinished(any) || unfinished(err)) && unfinished(if same_stream() { any } else { err })
 }
 
 /// Whether stdout and stderr are the same terminal, pipe or file: the same device and inode.

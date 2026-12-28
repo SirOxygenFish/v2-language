@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use libffi::middle::{arg, Arg, Cif, CodePtr, Ret, Type};
 
+use super::crash::{during, Stage};
 use super::lib::LoadedLib;
 use super::mem::{c_bytes, c_string, int_range, knowable, not_const, Keep};
 use super::types::{CTy, CType, Param, Sig};
@@ -514,7 +515,7 @@ fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot]) -> Result<Value, Na
     // SAFETY: V2 generated this shim with exactly this signature (15.4), in a library that is
     // never unloaded; the arguments live in `words` and the caller's strings until it returns.
     let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(f.code) };
-    unsafe { entry(words.as_ptr(), &mut ret, &mut err) };
+    during(Stage::Native, || unsafe { entry(words.as_ptr(), &mut ret, &mut err) });
     if !err.is_null() {
         return Err(error_slot(err, c));
     }
@@ -550,7 +551,7 @@ unsafe fn word_result(ret: Word, c: &Compiled, sig: &Sig) -> Exec<Value> {
             let p = ret.p as *mut c_void;
             let r = str_result(p, &sig.name);
             if !p.is_null() && !in_a_library(p) {
-                (c.free)(p.cast());
+                during(Stage::Frees, || (c.free)(p.cast()));
             }
             r?
         }
@@ -653,7 +654,7 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, NativeFail> {
         match &sig.ret_c {
             CTy::Struct(def) => {
                 let mut buf = vec![0u64; def.size.div_ceil(8).max(1)];
-                cif.call_return_into(code, &ffi_args, Ret::new(&mut buf[..]));
+                during(Stage::Native, || cif.call_return_into(code, &ffi_args, Ret::new(&mut buf[..])));
                 super::mem::read(buf.as_ptr().cast::<u8>(), &sig.ret_c).map_err(|why| format!("the result of '{}': {why}", sig.name))
             }
             _ => Ok(plain_result(cif, code, &ffi_args, sig)?),
@@ -738,7 +739,7 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
     // SAFETY: V2 generated this shim with exactly this signature (15.4); the arguments and the
     // result's room live in `words` and `keep` until it returns.
     let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(f.code) };
-    unsafe { entry(words.as_ptr(), &mut ret, &mut err) };
+    during(Stage::Native, || unsafe { entry(words.as_ptr(), &mut ret, &mut err) });
     if !err.is_null() {
         return Err(error_slot(err, c));
     }
@@ -800,18 +801,21 @@ fn slice_arg(p: &Param, v: &Value, keep: &mut Keep) -> Result<Slot, String> {
 /// # Safety
 /// As `Cif::call`: the declaration matches the function.
 unsafe fn plain_result(cif: &Cif, code: CodePtr, args: &[Arg<'_>], sig: &Sig) -> Exec<Value> {
+    unsafe fn call<R>(cif: &Cif, code: CodePtr, args: &[Arg<'_>]) -> R {
+        during(Stage::Native, || cif.call(code, args))
+    }
     Ok(match sig.ret {
         CType::Void => {
-            cif.call::<()>(code, args);
+            call::<()>(cif, code, args);
             Value::Null
         }
         // libffi widens small integer results to a full ffi_arg (16.7).
-        CType::Bool => Value::Bool(cif.call::<u64>(code, args) as u8 != 0),
-        CType::Int { size, signed } => int_result(cif.call::<u64>(code, args), size, signed, &sig.name)?,
-        CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, args))),
-        CType::F64 => Value::Float(cif.call::<f64>(code, args)),
-        CType::Str | CType::OwnedStr => str_result(cif.call::<*mut c_void>(code, args), &sig.name)?,
-        CType::Ptr => pointer_result(cif.call::<*mut c_void>(code, args) as usize, sig),
+        CType::Bool => Value::Bool(call::<u64>(cif, code, args) as u8 != 0),
+        CType::Int { size, signed } => int_result(call::<u64>(cif, code, args), size, signed, &sig.name)?,
+        CType::F32 => Value::Float(f64::from(call::<f32>(cif, code, args))),
+        CType::F64 => Value::Float(call::<f64>(cif, code, args)),
+        CType::Str | CType::OwnedStr => str_result(call::<*mut c_void>(cif, code, args), &sig.name)?,
+        CType::Ptr => pointer_result(call::<*mut c_void>(cif, code, args) as usize, sig),
         CType::Struct => unreachable!("a struct result goes through call_rich"),
     })
 }

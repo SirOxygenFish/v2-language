@@ -175,6 +175,7 @@ const DIRS: [&str; 7] = ["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "
 /// A library by its path, or by a name the system looks for.
 fn open(file: impl libloading::AsFilename) -> Result<libloading::Library, libloading::Error> {
     use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
+    super::crash::watch();
     // SAFETY: loading runs the library's initializers; `extern` is trusted code (DOCS 16).
     unsafe { Library::open(Some(file), RTLD_NOW | RTLD_LOCAL) }.map(Into::into)
 }

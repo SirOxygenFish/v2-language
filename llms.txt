@@ -542,7 +542,9 @@ c.free(p)
 - Errors: `LibraryError` (the library or a function isn't there; the message lists every place
   tried), `ConvertError`, and a `SyntaxError` for a declaration V2 can't read (in a body with an
   `#include` or another `#` line, a `LibraryError` when the program reaches it). A wrong declaration
-  can crash the program: `extern` is trusted code, with no timeout.
+  can crash the program: `extern` is trusted code, with no timeout. A crash in native code (a
+  compiled block's too) or through a bad pointer prints the function V2 called, its line and the
+  reason, then ends V2 by the signal: `try` can't catch it.
 
 ## `v2.toml`
 

@@ -207,7 +207,8 @@ impl Interp {
     }
 
     /// A typed native pointer's own operation (16.8), its error raised at `at`.
-    fn typed<T>(&self, r: Result<T, (&'static str, String)>, at: Span) -> Exec<T> {
+    pub(crate) fn typed<T>(&mut self, at: Span, op: impl FnOnce() -> Result<T, (&'static str, String)>) -> Exec<T> {
+        let r = crate::ffi::crash::through_pointer(self, at, op);
         r.or_else(|(kind, msg)| fail(kind, msg).map_err(|f| self.raise(f, at)))
     }
 
@@ -222,7 +223,7 @@ impl Interp {
     /// `h.name` (11.3).
     pub fn handle_getattr(&mut self, h: &HandleRef, name: &str, at: Span) -> Exec<Value> {
         if let Some(to) = h.typed() {
-            return self.typed(crate::ffi::mem::get_field(h, to, name), at);
+            return self.typed(at, || crate::ffi::mem::get_field(h, to, name));
         }
         self.native_op(h, at)?;
         let what = format!("reading '{name}' of {}", h.text());
@@ -232,7 +233,7 @@ impl Interp {
     /// `h.name = v` (11.3).
     pub fn handle_setattr(&mut self, h: &HandleRef, name: &str, v: &Value, at: Span) -> Exec<()> {
         if let Some(to) = h.typed() {
-            return self.typed(crate::ffi::mem::set_field(h, to, name, v), at);
+            return self.typed(at, || crate::ffi::mem::set_field(h, to, name, v));
         }
         self.native_op(h, at)?;
         let value = self.encode_for(h, v, "value", at)?;
@@ -244,7 +245,7 @@ impl Interp {
     /// `h[k]` (11.3).
     pub fn handle_getitem(&mut self, h: &HandleRef, k: &Value, at: Span) -> Exec<Value> {
         if let Some(to) = h.typed() {
-            return self.typed(crate::ffi::mem::get_item(h, to, k), at);
+            return self.typed(at, || crate::ffi::mem::get_item(h, to, k));
         }
         self.native_op(h, at)?;
         let key = self.encode_for(h, k, "key", at)?;
@@ -255,7 +256,7 @@ impl Interp {
     /// `h[k] = v` (11.3).
     pub fn handle_setitem(&mut self, h: &HandleRef, k: &Value, v: &Value, at: Span) -> Exec<()> {
         if let Some(to) = h.typed() {
-            return self.typed(crate::ffi::mem::set_item(h, to, k, v), at);
+            return self.typed(at, || crate::ffi::mem::set_item(h, to, k, v));
         }
         self.native_op(h, at)?;
         let key = self.encode_for(h, k, "key", at)?;

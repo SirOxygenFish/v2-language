@@ -1035,7 +1035,7 @@ unsafe extern "C" fn host_get(id: u64, attr: c_int, key: *const u8, n: usize, at
         let r = match (kept(id), &key, attr != 0) {
             (h, Value::List(ends), true) => {
                 let ends: Vec<Option<Value>> = ends.borrow().iter().map(|v| Some(v.clone()).filter(|v| !matches!(v, Value::Null))).collect();
-                it.slice(&h, ends[0].as_ref(), ends[1].as_ref())
+                it.slice(&h, ends[0].as_ref(), ends[1].as_ref(), at)
             }
             (Value::Handle(h), Value::Str(name), true) => it.handle_getattr(&h, name, at),
             (Value::Handle(h), _, _) => it.handle_getitem(&h, &key, at),

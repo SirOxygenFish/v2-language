@@ -3,6 +3,7 @@
 pub mod call;
 pub mod callback;
 pub mod cdecl;
+pub mod crash;
 pub mod exec;
 pub mod header;
 pub mod lib;
