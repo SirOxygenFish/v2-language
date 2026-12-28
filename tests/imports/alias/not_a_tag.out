@@ -1,0 +1,19 @@
+UnknownLangError | unknown language '@stats'
+  hint: stats is the label of a @py block: write from stats, or from @py.stats
+UnknownLangError | unknown language '@stats'
+  hint: stats is the label of a @py block: write from stats, or from @py.stats
+UnknownLangError | unknown language '@stats'
+  hint: stats is the label of a @py block: write from stats, or from @py.stats
+1.5
+1.5
+UnknownLangError | unknown language '@fixtures'
+  hint: another .v2 file is imported whole: import "./fixtures/lib.v2" as lib
+UnknownLangError | unknown language '@fixtures'
+  hint: another .v2 file is imported whole: import "./fixtures/lib.v2" as lib, then lib.total(…)
+UnknownLangError | unknown language '@fixtures'
+  hint: in V2 code, another .v2 file is imported whole: import "./fixtures/lib.v2" as lib, then lib.total(…)
+3
+UnknownLangError | unknown language '@imageio'
+  hint: a Python module is imported with import py.imageio.v2 as iio; another .v2 file is imported whole: import "./imageio.v2" as iio
+UnknownLangError | unknown language '@imageio'
+  hint: a Python module's names are imported from py.imageio.v2; another .v2 file is imported whole: import "./imageio.v2" as imageio, then imageio.imread(…)

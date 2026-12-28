@@ -1,0 +1,21 @@
+ForeignError | ModuleNotFoundError | No module named 'zz_rows'
+  hint: there is a fixtures/zz_rows.py in a folder below: import it as fixtures.zz_rows
+ImportError | null | No module named 'zz_rows'
+  hint: there is a fixtures/zz_rows.py in a folder below: import it as py.fixtures.zz_rows
+3
+ForeignError | ModuleNotFoundError | No module named 'zz_dash'
+  hint: Python module names use _: rename zz-dash.py to zz_dash.py and import zz_dash
+ForeignError | ModuleNotFoundError | No module named 'winreg'
+  hint: 'winreg' is only in Python on Windows
+ForeignError | ModuleNotFoundError | No module named 'json.nothing_here'
+  hint: 'json' is there, but has no 'nothing_here': check the name after 'json.'
+ForeignError | ModuleNotFoundError | No module named 'winsound'
+  hint: 'winsound' is only in Python on Windows
+no sound | null | No module named 'winsound' | 'winsound' is only in Python on Windows
+No module named 'zz_statistcs'
+No module named 'statistcs'. Did you mean: 'statistics'?
+No module named 'statistcs'. Did you mean: 'statistics'?
+true
+true true
+ForeignError | ModuleNotFoundError | my own words
+  hint: null

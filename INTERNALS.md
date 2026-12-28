@@ -580,7 +580,7 @@ A language starts only when needed; once its session exists (`Dead` too) it is r
 
 ### 13.1 Selectors
 
-DOCS 6.2's table (`Selector`). js and ts are one engine (`Interp::engine_key`).
+DOCS 6.2's table (`Selector`). js and ts are one engine (`Interp::engine_key`). When a selector's first name is no tag, `selector_hint` says what to write for what its form means: a block's label, another `.v2` file or a Python module.
 
 ### 13.2 Loaded units' exports
 
@@ -601,7 +601,7 @@ An `import` from blocks or packages binds like `const` and re-resolves each run 
 
 ### 13.5 Module units
 
-One unit per module per session, imported once (a bare name's first import wins). Only bridged engines with `modules` take them (`ImportError: module imports need a language with an adapter — 'c' is compiled`). Missing modules get hints (`missing_package_hint`, `npm_hint`).
+One unit per module per session, imported once (a bare name's first import wins). Only bridged engines with `modules` take them (`ImportError: module imports need a language with an adapter — 'c' is compiled`). Missing modules get hints (`missing_package_hint`, `npm_hint`), a @py or @js block's own `import` or `require()` of one too (`package_hint`, `block_module_hint`). Python says the same of a package and of a file of your own that aren't there, so the hint names both. In a built program it names the Python it uses: there may be no `v2 doctor` there.
 
 ### 13.6 Routes
 

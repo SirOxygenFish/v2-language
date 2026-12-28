@@ -1,0 +1,56 @@
+// requires: py
+// A block's own `import x` of a module Python doesn't have gets the hint that `import py.x` gets, in
+// the block's words, which have no py. (INTERNALS 13.5).
+func show(f) {
+    try {
+        f()
+    } catch e {
+        print(e.type, "|", e.foreign_type, "|", e.message)
+        print("  hint:", e.hint)
+    }
+}
+// A file in a folder below, and the import that finds it.
+show(() => @py { import zz_rows })
+show(() => {
+    import { rows } from py.zz_rows
+    return rows()
+})
+print(@py { import fixtures.zz_rows; fixtures.zz_rows.rows() })
+// One with a - in its name, which no import reaches.
+show(() => @py { from zz_dash import x })
+// Python's own: one only Windows has, and a name that isn't in a module that is there.
+show(() => @py { import winreg })
+show(() => @py { import json.nothing_here })
+// Later, in a function the block exports, and as the cause of another error.
+@py later {
+    def load():
+        import winsound
+    def wrap():
+        try:
+            import winsound
+        except ImportError as e:
+            raise RuntimeError("no sound") from e
+    @export { load, wrap }
+}
+import { load, wrap } from later
+show(load)
+try {
+    wrap()
+} catch e {
+    print(e.message, "|", e.hint, "|", e.cause.message, "|", e.cause.hint)
+}
+// A near name, and what isn't there at all: the hints are the same line for line.
+let hints = []
+for f in [() => @py { import zz_statistcs, statistcs }, () => @py { import statistcs }, () => {
+    import { mean } from py.statistcs
+    return mean
+}] {
+    try { f() } catch e {
+        print(e.message)
+        hints.push(e.hint)
+    }
+}
+print(hints[1] == hints[2])
+print("if 'statistcs' isn't misspelled, install it " in hints[1], "; or, if it is a file of your own, put statistcs.py " in hints[1])
+// An error that Python didn't raise for a module has none.
+show(() => @py { raise ModuleNotFoundError("my own words", name="winreg") })

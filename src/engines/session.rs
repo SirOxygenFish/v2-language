@@ -1089,21 +1089,26 @@ impl Interp {
             let hint = crate::build::packed::hint(&self.sessions[s].key, &err, "", Some(hint.into()));
             let _ = err.hint.set(hint.unwrap_or_default().into());
         }
+        let frames = self.foreign_frames(s, e);
         if &*err.kind == "ForeignError" {
             // A foreign exception's own simple fields (Node's `code: "ENOENT"`, the n of
             // `sys.exit(n)` as `exit_code`) are its data (9.6).
             if let Some(data) = e.get("data").filter(|d| d.as_object().is_some_and(|o| !o.is_empty())) {
                 err.data = self.wire(s).decode(data)?;
             }
-            // A block's own require() or import() of a package Node didn't find: the hints an
-            // @import of it gets (13.5).
+            // A block's own require() or import() of a package Node didn't find, or import of a
+            // module Python has not: the hints an @import of it gets (13.5).
             let code = e.get("data").and_then(|d| d.get("code")).and_then(Json::as_str);
-            let hint = code.filter(|_| err.hint.get().is_none() && &*self.tag(s) == "js").and_then(|c| super::imports::block_module_hint(message, c));
+            let hint = match (&*self.tag(s), &frames.at) {
+                _ if err.hint.get().is_some() => None,
+                ("js", _) => code.and_then(|c| super::imports::block_module_hint(message, c)),
+                ("py", Some((_, b, true))) if err.foreign_type.as_deref() == Some("ModuleNotFoundError") => self.package_hint(s, b.unit_id.file, message, true),
+                _ => None,
+            };
             if let Some(hint) = crate::build::packed::hint(&self.sessions[s].key, &err, code.unwrap_or_default(), hint) {
                 let _ = err.hint.set(hint.into());
             }
         }
-        let frames = self.foreign_frames(s, e);
         err.lang = Some(self.tag(s));
         if let Some((span, b, innermost)) = frames.at {
             let lang = crate::syntax::scan::canonical_tag(&b.tag.text);

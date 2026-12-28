@@ -482,7 +482,7 @@ fn star_tag(b: &EngineBlock) -> Option<&str> {
     b.directives.exports.as_ref().filter(|x| x.star.is_some()).map(|_| canonical_tag(&b.tag.text))
 }
 
-/// Where an `@import` of a module is, for its hints (13.5).
+/// Where an import of a module is, for its hints (13.5).
 struct Site<'a> {
     /// The importing .v2 file's folder, and that file as messages show it.
     dir: &'a Path,
@@ -490,6 +490,10 @@ struct Site<'a> {
     /// The run's project root (18.1), in `dir`'s form (canonical), and whether a v2.toml is there.
     root: &'a Path,
     toml: bool,
+    /// A @py block's own `import x`, in its words, rather than V2's `import py.x as x`.
+    block: bool,
+    /// In a built program, the Python it uses: where it runs there may be no V2 (15.4).
+    built: Option<&'a str>,
 }
 
 /// Whom an `ImportError`'s install line is for (13.5).
@@ -596,6 +600,7 @@ fn no_ensurepip_line(venv: &Path, run: &str, name: &str) -> String {
 fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> Option<String> {
     let dir = site.dir;
     let venv_set = matches!(python, Some(PipFor::Told(_)));
+    let (py, in_block) = if site.block { ("", "") } else { ("py.", " in a @py block") };
     // A package whose `exports` offer only `import`, which `require` can't load: a block can.
     if let Some(rest) = message.split("No \"exports\" main defined in ").nth(1) {
         let parts: Vec<String> = Path::new(rest.trim()).iter().map(|c| c.to_string_lossy().into_owned()).collect();
@@ -618,9 +623,10 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
         // A helper of the project's own in a folder below: `py.stages.clean` for stages/clean.py.
         if let Some((file, dotted)) = module_below(dir, &name) {
             return Some(match dotted {
-                Ok(dotted) => format!("there is a {file} in a folder below: import it as py.{dotted}"),
+                Ok(dotted) => format!("there is a {file} in a folder below: import it as {py}{dotted}"),
                 Err(folder) => format!(
-                    "there is a {file} in a folder below, but {folder} isn't a Python name, so no py. name reaches it: rename the folder, or put it on sys.path in a @py block first"
+                    "there is a {file} in a folder below, but {folder} isn't a Python name, so no {} reaches it: rename the folder, or put it on sys.path{in_block} first",
+                    if site.block { "import" } else { "py. name" }
                 ),
             });
         }
@@ -639,12 +645,12 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
             let folder = above.parent().unwrap_or(dir);
             // In a folder of the project, below its root: `py.lib.rooth`, when that is a name.
             if let Some(dotted) = folder.strip_prefix(site.root).ok().filter(|_| folder != site.root).and_then(py_dotted) {
-                return Some(format!("there is a {} in a folder above: from the project folder, {}, it is py.{dotted}.{name}", above.display(), site.root.display()));
+                return Some(format!("there is a {} in a folder above: from the project folder, {}, it is {py}{dotted}.{name}", above.display(), site.root.display()));
             }
             if !site.toml && site.root.starts_with(folder) {
                 // The entry script's folder or one above it: a v2.toml there makes it the root.
                 return Some(format!(
-                    "there is a {} in a folder above: a v2.toml in {} (it may be empty) makes that the project folder, where py.{name} is found",
+                    "there is a {} in a folder above: a v2.toml in {} (it may be empty) makes that the project folder, where {py}{name} is found",
                     above.display(),
                     folder.display()
                 ));
@@ -654,7 +660,7 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
             let above_project = site.root.starts_with(folder) && dir.starts_with(site.root);
             if folder != site.root && !above_project {
                 return Some(format!(
-                    "there is a {} in a folder above, which isn't on Python's path: move it next to the .v2 file or into the project folder, or put its folder on sys.path in a @py block first",
+                    "there is a {} in a folder above, which isn't on Python's path: move it next to the .v2 file or into the project folder, or put its folder on sys.path{in_block} first",
                     above.display()
                 ));
             }
@@ -664,8 +670,20 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
             Some(PipFor::Told(argv) | PipFor::OnPath(argv, _)) => format!("if '{name}' isn't misspelled, install it for the Python V2 uses{}", install_line(argv, package)),
             // Not another Python's pip: the activated venv, which V2 couldn't use, is the one meant.
             Some(PipFor::Passed(_, problem)) => problem.clone(),
-            None if package != name => format!("if '{name}' isn't misspelled, install its package, {package}, with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps"),
-            None => format!("if '{name}' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps"),
+            None => {
+                let it = if package == name { "it".to_string() } else { format!("its package, {package},") };
+                match site.built {
+                    Some(python) => format!("if '{name}' isn't misspelled, install {it} with pip for the Python this program uses, {python}"),
+                    None => format!("if '{name}' isn't misspelled, install {it} with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps"),
+                }
+            }
+        };
+        // Python says the same of a file of your own that isn't there; V2 can't tell which it is.
+        let own = match (python, site.built) {
+            (Some(PipFor::Passed(..)), _) => String::new(),
+            _ if package != name => String::new(),
+            (_, Some(_)) => format!("; or, if it is a file of your own, put {name}.py in {}", dir.display()),
+            (_, None) => format!("; or, if it is a file of your own, put {name}.py next to {}", site.file),
         };
         // A virtual environment made in the project (the file's folder or up to three above it),
         // but not named in a v2.toml; not another project's, whose v2.toml this run doesn't read.
@@ -673,7 +691,7 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
         let venv = (!venv_set)
             .then(|| dir.ancestors().take(4).filter(ours).flat_map(|d| [d.join(".venv"), d.join("venv")]).find(|v| v.join("pyvenv.cfg").is_file()))
             .flatten();
-        return Some(match (venv, python) {
+        let hint = match (venv, python) {
             // That one is the activated venv V2 couldn't use: what is wrong with it.
             (Some(v), Some(PipFor::Passed(active, _))) if crate::engines::resolve::same_path(&v, active) => install,
             // That one is the venv of the Python V2 uses (found on PATH), or was made on Windows,
@@ -688,7 +706,8 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
                 if matches!(python, Some(PipFor::Passed(..))) { "and" } else { "or" }
             ),
             (None, _) => install,
-        });
+        };
+        return Some(hint + &own);
     }
     // `js."fs.extra"`, which js.js `builtinMember` says fs lacks, may be an npm package's name.
     let lacks = || message.strip_suffix('\'')?.split_once("' is Node's built-in module, and has no '").map(|(head, last)| format!("{}.{last}", head.trim_start_matches('\'')));
@@ -1303,15 +1322,45 @@ impl Interp {
             };
             let _ = e.hint.set(hint.into());
         }
-        // Python's `import os.path as p` (11.8): `os` is no language. Not for a near tag (`pyy`)
-        // or a tool's name (`npm`), whose message says what to write.
-        if let (false, true, Selector::Module { path, .. }, ImportItems::Module(alias)) = (block, about && &*e.kind == "UnknownLangError", &imp.selector, &imp.items) {
-            if !e.message.contains("did you mean '@py'") && !e.message.contains(" imported with ") {
-                let dotted: Vec<&str> = path.iter().map(|n| &*n.text).collect();
-                let _ = e.hint.set(format!("a Python module is imported with import py.{a}.{} as {}", dotted.join("."), alias.text).into());
-            }
+        if let Some(hint) = (about && &*e.kind == "UnknownLangError").then(|| self.selector_hint(imp, a, block, &e.message)).flatten() {
+            let _ = e.hint.set(hint.into());
         }
         f
+    }
+
+    /// The hint of an import whose selector starts with `a`, no language's tag, where its form tells
+    /// what was meant (13.1): a block's label, another .v2 file or a Python module. `message`: the error's.
+    fn selector_hint(&self, imp: &EngineImport, a: &str, block: bool, message: &str) -> Option<String> {
+        let (name, alias) = match &imp.items {
+            ImportItems::Names(list) => (list.first().map(|i| &*i.name), None),
+            ImportItems::Module(alias) => (None, Some(&*alias.text)),
+        };
+        // `from @stats` for `@py stats { … }`.
+        let labeled = self.files.get(&imp.span.file).and_then(|s| s.blocks.iter().find(|b| b.label.as_ref().is_some_and(|l| &*l.text == a)));
+        if let (Some(_), Some(b)) = (name, labeled) {
+            return Some(format!("{a} is the label of a @{0} block: write from {a}, or from @{0}.{a}", b.tag.text));
+        }
+        let Selector::Module { path, .. } = &imp.selector else { return None };
+        let module = path.iter().fold(a.to_string(), |m, n| m + "." + &n.text);
+        // `import util.v2 as util`, `import { hi } from util.v2`: another .v2 file, when it is there.
+        let file = module.strip_suffix(".v2").map(|m| format!("./{}.v2", m.replace('.', "/")));
+        let whole = |file: &str| format!("{}{}", if block { "in V2 code, " } else { "" }, crate::syntax::parser::v2_file_hint(file, alias, name));
+        if let Some(file) = file.as_ref().filter(|f| self.sm.folder(imp.span.file).join(f).is_file()) {
+            return Some(whole(file));
+        }
+        // A near tag (`pyy`) or a tool's name (`npm`): the message says what to write.
+        if message.contains("did you mean '@py'") || message.contains(" imported with ") {
+            return None;
+        }
+        // Python's `import os.path as p` (11.8): `os` is no language. Python has an imageio.v2, too.
+        let python = match alias {
+            Some(alias) => format!("a Python module is imported with import py.{module} as {alias}"),
+            None => format!("a Python module's names are imported from py.{module}"),
+        };
+        match file {
+            Some(file) => Some(format!("{python}; {}", whole(&file))),
+            None => alias.filter(|_| !block).map(|_| python),
+        }
     }
 
     fn loaded(&self, b: &EngineBlock) -> Option<&Rc<[Export]>> {
@@ -1654,6 +1703,22 @@ impl Interp {
         ": Python finds a module by its dotted name in the .v2 file's folder, the project folder or its own path (a venv's packages): write that name, or put the file's folder on sys.path in a @py block before this import".into()
     }
 
+    /// The hint of a module that `message`, from session `s`, says isn't there (13.5): an import in
+    /// `file`, or in a @py block of its (`block`).
+    pub(crate) fn package_hint(&self, s: SessionId, file: FileId, message: &str, block: bool) -> Option<String> {
+        let (engine, config) = (&self.sessions[s].engine, self.registry.config());
+        let python = pip_for(engine, std::env::var_os("VIRTUAL_ENV").filter(|v| !v.is_empty()).map(PathBuf::from));
+        let root = crate::runtime::module::canonical(&config.root).unwrap_or_else(|| config.root.clone());
+        let program = engine.argv.first().map(|p| p.to_string_lossy()).unwrap_or_default();
+        let site = Site { dir: &self.sm.folder(file), file: &self.sm.file(file).display, root: &root, toml: config.file.is_some(), block, built: self.carried.then_some(&*program) };
+        let hint = missing_package_hint(message, &site, python.as_ref());
+        // V2_LANG_PY, left set, wins over the project's venv (18.3).
+        match (&*engine.spec.id == "py").then(|| crate::engines::resolve::unused_venv(config)).flatten() {
+            Some(unused) => unused_venv_hint(message, &unused, hint),
+            None => hint,
+        }
+    }
+
     /// One `module` frame (13.5): the module handle (or null), the exports of the requested
     /// `names` (a list, or null) and the requested names the module lacks.
     fn import_module(&mut self, file: FileId, sel: &Selector, names: Json, at: Span) -> Exec<ModuleAnswer> {
@@ -1670,23 +1735,10 @@ impl Interp {
         let frame = json!({"t": "module", "unit": unit, "name": joined, "from": from, "names": names});
         let what = format!("import from '{}'", self.selector_text(sel));
         let dir = self.sm.folder(file);
-        let engine = &self.sessions[s].engine;
-        let python = pip_for(engine, std::env::var_os("VIRTUAL_ENV").filter(|v| !v.is_empty()).map(PathBuf::from));
-        // V2_LANG_PY, left set, wins over the project's venv (18.3).
-        let unused = (&*engine.spec.id == "py").then(|| crate::engines::resolve::unused_venv(self.registry.config())).flatten();
-        let (root, toml) = (self.registry.config().root.clone(), self.registry.config().file.is_some());
-        let shown = self.sm.file(file).display.clone();
         let reply = self.request(s, frame, &what, at).inspect_err(|f| {
             if let Flow::Error(e) = f {
                 let hint = match &*e.kind {
-                    "ImportError" => {
-                        let root = crate::runtime::module::canonical(&root).unwrap_or(root);
-                        let hint = missing_package_hint(&e.message, &Site { dir: &dir, file: &shown, root: &root, toml }, python.as_ref());
-                        match &unused {
-                            Some(unused) => unused_venv_hint(&e.message, unused, hint),
-                            None => hint,
-                        }
-                    }
+                    "ImportError" => self.package_hint(s, file, &e.message, false),
                     "ForeignError" => nested_commonjs_hint(&e.message, &joined, &dir)
                         .or_else(|| ts_import_hint(&e.message))
                         .or_else(|| commonjs_hint(&e.message, &joined, &dir)),
@@ -1907,7 +1959,13 @@ mod tests {
 
     /// A .v2 file in `dir` that is the entry script, with no v2.toml.
     fn site(dir: &Path) -> Site<'_> {
-        Site { dir, file: "m.v2", root: dir, toml: false }
+        Site { dir, file: "m.v2", root: dir, toml: false, block: false, built: None }
+    }
+
+    /// The hint for a module Python hasn't, without its end, which says where a file of your own goes.
+    fn to_install(name: &str, dir: &Path, python: Option<&PipFor>) -> String {
+        let hint = missing_package_hint(&format!("No module named '{name}'"), &site(dir), python).unwrap();
+        hint.strip_suffix(&format!("; or, if it is a file of your own, put {name}.py next to m.v2")).unwrap_or_else(|| panic!("{hint}")).to_string()
     }
 
     #[test]
@@ -1917,7 +1975,7 @@ mod tests {
         let hint = |m: &str, dir: &Path| missing_package_hint(m, &site(dir), None).unwrap();
         assert_eq!(hint("No module named 'os.pathh'; 'os' is not a package", &d), "'os' is a module, not a package, so it has no 'pathh': check the name after 'os.'");
         assert_eq!(hint("No module named 'xml.etreee'", &d), "'xml' is there, but has no 'etreee': check the name after 'xml.'");
-        let pip = "if 'numpy' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps";
+        let pip = "if 'numpy' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is a file of your own, put numpy.py next to m.v2";
         assert_eq!(hint("No module named 'numpy'", &d), pip);
         // A virtual environment V2 isn't told about, in the file's folder or above it.
         let proj = temp("venv");
@@ -1936,7 +1994,7 @@ mod tests {
         let venv_python = proj.join(".venv").join("bin").join("python");
         assert_eq!(
             missing_package_hint("No module named 'numpy'", &site(&proj), Some(&PipFor::Told(vec![venv_python.clone().into_os_string()]))),
-            Some(format!("if 'numpy' isn't misspelled, install it for the Python V2 uses: {} -m pip install numpy", venv_python.display()))
+            Some(format!("if 'numpy' isn't misspelled, install it for the Python V2 uses: {} -m pip install numpy; or, if it is a file of your own, put numpy.py next to m.v2", venv_python.display()))
         );
         // A helper of the project's own in a folder below.
         std::fs::create_dir_all(proj.join("stages").join("deep")).unwrap();
@@ -2014,11 +2072,52 @@ mod tests {
     }
 
     #[test]
+    fn a_blocks_own_import_is_hinted_in_its_words() {
+        // 13.5: `import clean` in a @py block has no `py.` in it.
+        let d = temp("blocks-import");
+        for file in ["stages/clean.py", "2024/old.py", "lib/rooth.py", "lib/sub/m.v2", "other/v2.toml"] {
+            std::fs::create_dir_all(d.join(file).parent().unwrap()).unwrap();
+            std::fs::write(d.join(file), "").unwrap();
+        }
+        let hint = |name: &str, dir: &Path, root: &Path, toml: bool| {
+            missing_package_hint(&format!("No module named '{name}'"), &Site { dir, file: "m.v2", root, toml, block: true, built: None }, None).unwrap()
+        };
+        assert_eq!(hint("clean", &d, &d, false), "there is a stages/clean.py in a folder below: import it as stages.clean");
+        assert_eq!(hint("old", &d, &d, false), "there is a 2024/old.py in a folder below, but 2024 isn't a Python name, so no import reaches it: rename the folder, or put it on sys.path first");
+        let (lib, sub) = (d.join("lib"), d.join("lib").join("sub"));
+        let above = format!("there is a {} in a folder above", lib.join("rooth.py").display());
+        assert_eq!(hint("rooth", &sub, &d, true), format!("{above}: from the project folder, {}, it is lib.rooth", d.display()));
+        assert_eq!(hint("rooth", &sub, &sub, false), format!("{above}: a v2.toml in {} (it may be empty) makes that the project folder, where rooth is found", lib.display()));
+        assert_eq!(
+            hint("rooth", &sub, &d.join("other"), true),
+            format!("{above}, which isn't on Python's path: move it next to the .v2 file or into the project folder, or put its folder on sys.path first")
+        );
+        assert_eq!(
+            hint("numpy", &sub, &sub, false),
+            "if 'numpy' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is a file of your own, put numpy.py next to m.v2"
+        );
+    }
+
+    #[test]
+    fn a_built_programs_hint_names_no_v2_doctor() {
+        // 13.5: where a built program runs there may be no V2, and no m.v2 to put a file next to.
+        let d = temp("built-import");
+        let hint = |name: &str| {
+            missing_package_hint(&format!("No module named '{name}'"), &Site { dir: &d, file: "m.v2", root: &d, toml: false, block: false, built: Some("/usr/bin/python3") }, None).unwrap()
+        };
+        assert_eq!(
+            hint("prices"),
+            format!("if 'prices' isn't misspelled, install it with pip for the Python this program uses, /usr/bin/python3; or, if it is a file of your own, put prices.py in {}", d.display())
+        );
+        assert_eq!(hint("bs4"), "if 'bs4' isn't misspelled, install its package, beautifulsoup4, with pip for the Python this program uses, /usr/bin/python3");
+    }
+
+    #[test]
     fn the_install_line_is_a_command_that_works_for_that_python() {
         // Round 19 (L1, L2): for a Python V2 was told to use, a command that works there.
         let d = temp("pipfor");
         let told = |argv: &[&Path]| PipFor::Told(argv.iter().map(|p| p.as_os_str().to_os_string()).collect());
-        let hint = |p: &PipFor| missing_package_hint("No module named 'tabulate'", &site(&d), Some(p)).unwrap();
+        let hint = |p: &PipFor| to_install("tabulate", &d, Some(p));
         let head = "if 'tabulate' isn't misspelled, install it for the Python V2 uses";
         // A command with arguments: all of it, each word quoted as a shell needs it.
         let (exec, python) = (Path::new("exec"), Path::new("python"));
@@ -2067,7 +2166,7 @@ mod tests {
             "if 'bs4' isn't misspelled, install its package, beautifulsoup4, with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps"
         );
         // Others: the module's name, and no note.
-        assert!(hint("tabulate", Some(&told(&[&python]))).ends_with(" -m pip install tabulate"));
+        assert!(to_install("tabulate", &d, Some(&told(&[&python]))).ends_with(" -m pip install tabulate"));
         assert!(hint("tabulate", None).starts_with("if 'tabulate' isn't misspelled, install it with pip"));
         // A venv uv made: uv pip install.
         let venv = d.join(".venv");
@@ -2119,7 +2218,7 @@ mod tests {
         let d = temp("onpath");
         let (venv, python) = venv_at(&d, ".venv", "home = x\n");
         let on_path = PipFor::OnPath(vec![python.clone().into_os_string()], venv.clone());
-        let hint = |dir: &Path| missing_package_hint("No module named 'requests'", &site(dir), Some(&on_path)).unwrap();
+        let hint = |dir: &Path| to_install("requests", dir, Some(&on_path));
         let install = format!("if 'requests' isn't misspelled, install it for the Python V2 uses: {} -m pip install requests", python.display());
         assert_eq!(hint(&d), install);
         assert_eq!(hint(&temp("onpath-elsewhere")), install);
@@ -2182,7 +2281,7 @@ mod tests {
         let p = pip_for(&engine, None);
         assert!(matches!(&p, Some(PipFor::OnPath(_, v)) if *v == prefix));
         assert_eq!(
-            missing_package_hint("No module named 'cowsay'", &site(&d), p.as_ref()).unwrap(),
+            to_install("cowsay", &d, p.as_ref()),
             format!("if 'cowsay' isn't misspelled, install it for the Python V2 uses: {} -m pip install cowsay", python.display())
         );
     }
@@ -2203,7 +2302,7 @@ mod tests {
         std::fs::write(&base, "").unwrap();
         let (venv, python) = venv_at(&d, ".venv", &format!("home = {}\nversion = 3.12.3\n", home.display()));
         std::fs::create_dir_all(venv.join("lib").join("python3.12").join("site-packages")).unwrap();
-        let hint = || missing_package_hint("No module named 'tabulate'", &site(&d), Some(&PipFor::Told(vec![python.clone().into_os_string()]))).unwrap();
+        let hint = || to_install("tabulate", &d, Some(&PipFor::Told(vec![python.clone().into_os_string()])));
         let head = "if 'tabulate' isn't misspelled, install it for the Python V2 uses";
         let first = format!(" (on Debian and Ubuntu: {}): then ", if unsafe { libc::geteuid() } == 0 { "apt update && apt install python3-venv" } else { "sudo apt install python3-venv" });
         let (v, p, py) = (venv.display(), python.display(), base.display());
@@ -2258,7 +2357,7 @@ mod tests {
         // A .v2 file of another project (its own v2.toml): the run uses the entry's.
         let (mono, glue) = (base.join("mono"), base.join("glue"));
         let sub = mono.join("scripts").join("sub");
-        let shared = Site { dir: &sub, file: "../mono/scripts/sub/rootlib.v2", root: &glue, toml: true };
+        let shared = Site { dir: &sub, file: "../mono/scripts/sub/rootlib.v2", root: &glue, toml: true, block: false, built: None };
         assert_eq!(
             missing_package_hint("No module named 'zzroot'", &shared, None).unwrap(),
             format!("../mono/scripts/sub/rootlib.v2 belongs to another project ({}, with its own v2.toml), but a run uses the entry script's project ({}): run it from that project, or put the module where this one finds it", mono.display(), glue.display())
@@ -2266,7 +2365,7 @@ mod tests {
         // In a folder of the run's project, below its root: the dotted name from the root.
         let proj = base.join("proj");
         let deep = proj.join("lib").join("sub").join("deep");
-        let inside = Site { dir: &deep, file: "lib/sub/deep/m.v2", root: &proj, toml: true };
+        let inside = Site { dir: &deep, file: "lib/sub/deep/m.v2", root: &proj, toml: true, block: false, built: None };
         assert_eq!(
             missing_package_hint("No module named 'rooth'", &inside, None).unwrap(),
             format!("there is a {} in a folder above: from the project folder, {}, it is py.lib.rooth", proj.join("lib").join("rooth.py").display(), proj.display())
@@ -2277,10 +2376,10 @@ mod tests {
         let off_path = |file: &Path| {
             format!("there is a {} in a folder above, which isn't on Python's path: move it next to the .v2 file or into the project folder, or put its folder on sys.path in a @py block first", file.display())
         };
-        let outside = Site { dir: &x, file: "../other/x/m.v2", root: &proj, toml: true };
+        let outside = Site { dir: &x, file: "../other/x/m.v2", root: &proj, toml: true, block: false, built: None };
         assert_eq!(missing_package_hint("No module named 'h'", &outside, None).unwrap(), off_path(&base.join("other").join("h.py")));
         let noproj = base.join("noproj");
-        let no_project = Site { dir: &x, file: "../other/x/m.v2", root: &noproj, toml: false };
+        let no_project = Site { dir: &x, file: "../other/x/m.v2", root: &noproj, toml: false, block: false, built: None };
         assert_eq!(missing_package_hint("No module named 'h'", &no_project, None).unwrap(), off_path(&base.join("other").join("h.py")));
         // A folder whose name is no Python name (`2024`, `class`) gives no dotted name, which
         // module_unit would reject.
@@ -2288,18 +2387,18 @@ mod tests {
             let file = proj.join(folder).join(format!("{module}.py"));
             std::fs::create_dir_all(proj.join(folder).join("sub")).unwrap();
             std::fs::write(&file, "").unwrap();
-            let site = Site { dir: &proj.join(folder).join("sub"), file: "m.v2", root: &proj, toml: true };
+            let site = Site { dir: &proj.join(folder).join("sub"), file: "m.v2", root: &proj, toml: true, block: false, built: None };
             assert_eq!(missing_package_hint(&format!("No module named '{module}'"), &site, None).unwrap(), off_path(&file));
         }
         // Above the root of the project the .v2 file is in: the install line, as for any other.
         std::fs::write(base.join("zzabove.py"), "").unwrap();
         let lib_dir = proj.join("lib");
-        let in_project = Site { dir: &lib_dir, file: "lib/m.v2", root: &proj, toml: true };
+        let in_project = Site { dir: &lib_dir, file: "lib/m.v2", root: &proj, toml: true, block: false, built: None };
         assert!(missing_package_hint("No module named 'zzabove'", &in_project, None).unwrap().starts_with("if 'zzabove' isn't misspelled, install it"));
         // Another project's module that isn't there either: the install line, not that project.
         let lib = mono.join("lib");
         std::fs::create_dir_all(&lib).unwrap();
-        let third = Site { dir: &lib, file: "../mono/lib/third.v2", root: &glue, toml: true };
+        let third = Site { dir: &lib, file: "../mono/lib/third.v2", root: &glue, toml: true, block: false, built: None };
         assert!(missing_package_hint("No module named 'requestz'", &third, None).unwrap().starts_with("if 'requestz' isn't misspelled, install it"));
         // One in the venv the other project's v2.toml names (pip's dist-info, or the package's
         // folder), or a package folder at its root: that project has it.
@@ -2309,7 +2408,7 @@ mod tests {
             std::fs::create_dir_all(root.join("scripts")).unwrap();
             std::fs::write(root.join("v2.toml"), "[python]\nvenv = \".venv\"\n").unwrap();
             let scripts = root.join("scripts");
-            let site = Site { dir: &scripts, file: "lib.v2", root: &glue, toml: true };
+            let site = Site { dir: &scripts, file: "lib.v2", root: &glue, toml: true, block: false, built: None };
             let hint = missing_package_hint("No module named 'acme'", &site, None).unwrap();
             assert!(hint.starts_with(&format!("lib.v2 belongs to another project ({}, ", root.display())), "{entry}: {hint}");
             // One it hasn't: its v2.toml, which this run doesn't read, isn't where to name that venv.
@@ -2320,9 +2419,9 @@ mod tests {
         std::fs::create_dir_all(pkg.join("acme")).unwrap();
         std::fs::create_dir_all(pkg.join("s")).unwrap();
         std::fs::write(pkg.join("v2.toml"), "").unwrap();
-        let hint = missing_package_hint("No module named 'acme'", &Site { dir: &pkg.join("s"), file: "s.v2", root: &glue, toml: true }, None).unwrap();
+        let hint = missing_package_hint("No module named 'acme'", &Site { dir: &pkg.join("s"), file: "s.v2", root: &glue, toml: true, block: false, built: None }, None).unwrap();
         assert!(hint.starts_with("s.v2 belongs to another project"), "{hint}");
-        assert!(missing_package_hint("No module named 'acmex'", &Site { dir: &pkg.join("s"), file: "s.v2", root: &glue, toml: true }, None).unwrap().starts_with("if 'acmex'"));
+        assert!(missing_package_hint("No module named 'acmex'", &Site { dir: &pkg.join("s"), file: "s.v2", root: &glue, toml: true, block: false, built: None }, None).unwrap().starts_with("if 'acmex'"));
     }
 
     #[test]

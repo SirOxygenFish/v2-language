@@ -1155,6 +1155,12 @@ if __name__ == "__main__":
         if data:
             out["data"] = data
         hint = shadow_hint(e) or decode_hint(e) or library_hint(e)
+        missing = isinstance(e, ModuleNotFoundError) and isinstance(e.name, str) and message.startswith("No module named ")
+        if missing and not hint and trace and trace[0]["file"] in _lines:
+            # A block's own `import x`: what V2's import of it says (13.5).
+            more, hint = missing_module(e, lead_dirs(trace[0]["file"]), "")
+            if message == "No module named %r" % e.name:
+                out["message"] = well_formed(message + more)
         if hint:
             out["hint"] = hint
         return out
@@ -1370,12 +1376,14 @@ if __name__ == "__main__":
     _root = [None]
     units = {}  # wire unit id -> (namespace, {name: kind}); modules: (module, None) (14.2)
 
+    def lead_dirs(path):
+        d, root = os.path.dirname(path), _root[0]
+        return [d] if root is None or d == root else [d, root]
+
     def add_file_dir(path):
         """A .v2 file's folder, then the project root, lead sys.path at each load and module of
         that file, so its own folder wins over another .v2 file's (9.3, DOCS 7)."""
-        d = os.path.dirname(path)
-        root = _root[0]
-        lead = [d] if root is None or d == root else [d, root]
+        lead = lead_dirs(path)
         for p in lead:
             while p in sys.path:
                 sys.path.remove(p)
@@ -1554,10 +1562,9 @@ if __name__ == "__main__":
     def near_module(name):
         """An importable top-level module one edit from `name`, when `name` has six or more
         characters (13.5): the standard library's, the built-in ones, and what sys.path holds."""
-        pkgutil = stdlib("pkgutil")
         try:
-            found = {m.name for m in pkgutil.iter_modules()}
-        except Exception:
+            found = {m.name for m in stdlib("pkgutil").iter_modules()}
+        except Exception:  # a packed program's Python may have no pkgutil (23.7)
             found = set()
         names = set(getattr(sys, "stdlib_module_names", ())) | set(sys.builtin_module_names) | found
         target = name.lower()
@@ -1588,7 +1595,14 @@ if __name__ == "__main__":
         apt = "apt update && apt install" if os.geteuid() == 0 else "sudo apt install"
         return hint + ": on Debian and Ubuntu, %s python3-tk" % apt
 
-    def package_hint(name, lead):
+    def missing_module(e, lead, py="py."):
+        """What to add to a ModuleNotFoundError's message, in the words of Python's own suggestions,
+        and its hint (13.5): for V2's `import py.x as x`, or a block's own `import x` (`py`: "")."""
+        hint = package_hint(e.name, lead, py)
+        near = near_module(e.name) if "." not in e.name and not hint else None
+        return ". Did you mean: %r?" % near if near else "", hint
+
+    def package_hint(name, lead, py="py."):
         """An ImportError's hint for a name Python has no module of (13.5): your own my-helper.py
         in the .v2 file's folders (`lead`), which no module name reaches; a module of the standard
         library this Python doesn't have (stdlib_hint); else a distribution of that name,
@@ -1604,12 +1618,12 @@ if __name__ == "__main__":
                     mine = os.path.isfile(path) if entry.endswith(".py") else os.path.isfile(os.path.join(path, "__init__.py"))
                     if "-" in stem and mine:
                         new = under + (".py" if entry.endswith(".py") else "")
-                        return "Python module names use _: rename %s to %s and import py.%s" % (entry, new, under)
+                        return "Python module names use _: rename %s to %s and import %s%s" % (entry, new, py, under)
         if name in getattr(sys, "stdlib_module_names", ()):
             return stdlib_hint(name)
-        return installed_as(name)
+        return installed_as(name, py)
 
-    def installed_as(name):
+    def installed_as(name, py):
         """`PyYAML is installed, and its module is named yaml: import py.yaml as yaml`, for
         py.pyyaml, py.PyYAML or py."opencv-python": a distribution this Python has, found by pip's
         normalized name, whose modules are named otherwise (13.5)."""
@@ -1621,8 +1635,8 @@ if __name__ == "__main__":
             if not mods or name in mods:
                 return None
             listed = mods[0] if len(mods) == 1 else ", ".join(mods[:-1]) + " and " + mods[-1]
-            return "%s is installed, and its module%s named %s: import py.%s as %s" % (
-                shown, " is" if len(mods) == 1 else "s are", listed, mods[0], mods[0].rsplit(".", 1)[-1])
+            return "%s is installed, and its module%s named %s: import %s%s" % (
+                shown, " is" if len(mods) == 1 else "s are", listed, py, mods[0]) + (" as " + mods[0].rsplit(".", 1)[-1] if py else "")
         except Exception:
             return None
 
@@ -1894,12 +1908,8 @@ if __name__ == "__main__":
                     member = member_error(name, m.get("names")) if e.name == name else None
                     if member:
                         raise Fail("ImportError", member[0], member[1])
-                    message = str(e)
-                    hint = package_hint(e.name, lead)
-                    near = near_module(e.name) if "." not in e.name and not hint else None
-                    if near:
-                        message += ". Did you mean: %r?" % near  # as Python's own suggestions read
-                    raise Fail("ImportError", message, hint)
+                    more, hint = missing_module(e, lead)
+                    raise Fail("ImportError", str(e) + more, hint)
                 raise
             units[unit] = (mod, None)
         clash = shadowed(m["name"], lead)

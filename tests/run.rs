@@ -813,7 +813,7 @@ fn cross_language_mistakes_say_what_to_do() {
         (
             "nomod.v2",
             "import { thing } from py.no_such_module_xyz\nprint(thing())\n",
-            "  hint: if 'no_such_module_xyz' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps\n",
+            "  hint: if 'no_such_module_xyz' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is a file of your own, put no_such_module_xyz.py next to nomod.v2\n",
         ),
         ("nonpm.v2", "import { chunk } from js.no_such_package_xyz\nprint(chunk([1], 1))\n", "  hint: if 'no_such_package_xyz' isn't misspelled, install it with npm install no_such_package_xyz in "),
         ("noexport.v2", "@py tools {\n    def a():\n        return 1\n}\nimport { a } from tools\nprint(a())\n", "ImportError: block 'tools' exports nothing: add @export { a } inside it\n"),
@@ -832,6 +832,26 @@ fn cross_language_mistakes_say_what_to_do() {
     let src = "let n = 10\ntry {\n    @py { n }\n} catch e {\n    print(e.message)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("caught.v2", src)], &["caught.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "name 'n' is not defined\n"), "{stderr}");
+}
+
+#[test]
+fn a_blocks_own_import_of_a_missing_package_is_hinted_as_v2s_import() {
+    // INTERNALS 13.5: here, a virtual environment beside the file, which V2 isn't told about.
+    needs!("py");
+    let home = home_with(&[
+        (".venv/pyvenv.cfg", "home = /usr/bin\nversion = 3.14.0\n"),
+        ("imports.v2", "import py.no_such_module_xyz as m\nprint(m)\n"),
+        ("block.v2", "@py {\n    import no_such_module_xyz\n}\n"),
+        ("expression.v2", "print(@py { __import__(\"no_such_module_xyz\").x })\n"),
+    ]);
+    let venv = real_path(&home.0.join(".venv"));
+    for name in ["imports.v2", "block.v2", "expression.v2"] {
+        let (code, _, stderr) = run_in_home(&home.0, &[name], &[]);
+        let hint = format!(
+            "\n  hint: there is a virtual environment in {venv}, which V2 isn't using: name it in a v2.toml next to it, [python] venv = \".venv\"; or if 'no_such_module_xyz' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps; or, if it is a file of your own, put no_such_module_xyz.py next to {name}\n"
+        );
+        assert!(code == Some(1) && stderr.contains("No module named 'no_such_module_xyz'\n") && stderr.contains(&hint), "{name}: {stderr}");
+    }
 }
 
 #[test]
@@ -6721,6 +6741,10 @@ fn a_package_imported_by_its_pip_name_gets_the_module_it_provides() {
     for (line, name) in rest.iter().zip(["zz_data_only", "zz_edit_bare", "myhelper"]) {
         assert!(line.starts_with(&format!("No module named '{name}' | if '{name}' isn't misspelled, install it for the Python V2 uses")) && !line.contains("is installed"), "{line}");
     }
+    // A block's own import, in its words.
+    std::fs::write(home.0.join("b.v2"), "try { @py { import pyzzyaml } } catch e { print(e.hint) }\ntry { @py { import my_helper } } catch e { print(e.hint) }\n").unwrap();
+    let hints = ok(run_in_home(&home.0, &["b.v2"], &[])).0;
+    assert_eq!(hints, "PyZzYAML is installed, and its module is named zzyaml: import zzyaml\nPython module names use _: rename my-helper.py to my_helper.py and import my_helper\n");
     // Uncaught: the hint, and no install line.
     std::fs::write(home.0.join("m.v2"), "import py.pyzzyaml as m\nprint(m.x)\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["m.v2"], &[]);
@@ -9380,6 +9404,26 @@ fn a_built_program_with_blocks_carries_the_runtime() {
     assert!(err.contains("v2.toml"), "{err}");
 }
 
+/// 13.5: a built program without a .py file of the script's says where that file goes, for V2's import
+/// and a block's, and doesn't send its user to `v2 doctor`: there may be no V2 where it runs.
+#[test]
+fn a_built_program_says_where_a_missing_file_of_your_own_goes() {
+    needs!("py");
+    let src = "try {\n    import { total } from py.zz_prices\n    print(total([1, 2]))\n} catch e {\n    print(e.hint)\n}\ntry {\n    @py { import zz_prices; print(zz_prices.total([3])) }\n} catch e {\n    print(e.hint)\n}\n";
+    let home = home_with(&[("app.v2", src), ("zz_prices.py", "def total(xs):\n    return sum(xs)\n")]);
+    ok(build_in(&home.0, &home.0, &["app.v2"]));
+    let other = TempHome::new();
+    std::fs::rename(home.0.join("app"), other.0.join("app")).unwrap();
+    let out = ok(run_built(&other, "app", &[])).0;
+    let own = format!("; or, if it is a file of your own, put zz_prices.py in {}", real_path(&other.0));
+    assert_eq!(out.lines().count(), 2, "{out}");
+    for hint in out.lines() {
+        assert!(hint.starts_with("if 'zz_prices' isn't misspelled, install it ") && hint.ends_with(&own) && !hint.contains("v2 doctor") && !hint.contains("README"), "{hint}");
+    }
+    std::fs::rename(home.0.join("zz_prices.py"), other.0.join("zz_prices.py")).unwrap();
+    assert_eq!(ok(run_built(&other, "app", &[])).0, "3\n3\n");
+}
+
 /// A payload's sum as `build/carried.rs` `sum` makes it: eight bytes at a time, then one.
 fn payload_sum(bytes: &[u8]) -> u64 {
     let odd = 0x9e37_79b9_7f4a_7c15;
@@ -10056,6 +10100,7 @@ if f != "-" {
     }
     try { import { x } from py.colorsys } catch e { print(e.type + ": " + e.hint) }
     try { import { y } from py.winreg } catch e { print(e.type + ": " + e.hint) }
+    try { import { z } from py.v2_no_such } catch e { print(e.message + ": " + e.hint) }
 }
 "#);
     let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2", "--", "given.txt", "data", "--conf=conf.ini", "."]);
@@ -10069,7 +10114,7 @@ if f != "-" {
     let carried = "this program has only what its trial runs used, and not what it found through variables like PYTHONPATH: build it again with v2 build --pack, with arguments after -- that reach this place";
     let other = TempHome::new();
     let (code, out, err) = run_packed(&app, Some(&other.0), &["-", "colorsys", "v2_no_such", "winreg"], &[]);
-    assert_eq!((code, out), (Some(0), format!("No module named 'colorsys': {carried}\nNo module named 'v2_no_such': {carried}\nNo module named 'winreg': {carried}\nImportError: {carried}\nImportError: 'winreg' is only in Python on Windows\n")), "{err}");
+    assert_eq!((code, out), (Some(0), format!("No module named 'colorsys': {carried}\nNo module named 'v2_no_such': {carried}\nNo module named 'winreg': 'winreg' is only in Python on Windows\nImportError: {carried}\nImportError: 'winreg' is only in Python on Windows\nNo module named 'v2_no_such': {carried}\n")), "{err}");
     // The shell it started isn't in the copy: its libraries wouldn't be there.
     assert!(!find_dir(&other.0.join(".v2/cache/packed"), "bin").is_some_and(|bin| bin.join("sh").exists()));
 }

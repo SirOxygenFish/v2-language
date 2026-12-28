@@ -1,0 +1,63 @@
+// requires: py js
+// An import whose selector starts with a word that is no language's tag: its form tells what was
+// meant, a block's label or another .v2 file, and the hint says how that is written (INTERNALS 13.1).
+@py stats {
+    def mean(xs):
+        return sum(xs) / len(xs)
+    @export { mean }
+}
+func show(f) {
+    try {
+        print(f())
+    } catch e {
+        print(e.type, "|", e.message.split(" — ")[0])
+        print("  hint:", e.hint)
+    }
+}
+show(() => {
+    import { mean } from @stats
+    return mean([1, 2])
+})
+show(() => {
+    import { mean } from stats.mean
+    return mean([1, 2])
+})
+show(() => @js {
+    @import { mean } from @stats
+    mean([1, 2])
+})
+// What the hint says.
+show(() => {
+    import { mean } from stats
+    return mean([1, 2])
+})
+show(() => {
+    import { mean } from @py.stats
+    return mean([1, 2])
+})
+// fixtures/lib.v2 is there.
+show(() => {
+    import fixtures.lib.v2 as lib
+    return lib.total([1, 2])
+})
+show(() => {
+    import { total } from fixtures.lib.v2
+    return total([1, 2])
+})
+show(() => @js {
+    @import { total } from fixtures.lib.v2
+    total([1, 2])
+})
+show(() => {
+    import "./fixtures/lib.v2" as lib
+    return lib.total([1, 2])
+})
+// No such .v2 file: Python has modules named so, as imageio.v2.
+show(() => {
+    import imageio.v2 as iio
+    return iio
+})
+show(() => {
+    import { imread } from imageio.v2
+    return imread
+})

@@ -611,7 +611,7 @@ fn package_selector(text: &str) -> Option<String> {
 
 /// Another .v2 file, named where a package goes: V2's own import of it, the whole file, with
 /// `alias` or the file's name, and how a name from it is reached (2.4).
-fn v2_file_hint(path: &str, alias: Option<&str>, name: Option<&str>) -> String {
+pub(crate) fn v2_file_hint(path: &str, alias: Option<&str>, name: Option<&str>) -> String {
     let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".v2");
     let alias = alias.map_or_else(|| alias_for(stem), str::to_string);
     let then = name.map(|n| format!(", then {alias}.{n}(…)")).unwrap_or_default();

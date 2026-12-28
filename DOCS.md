@@ -1470,7 +1470,8 @@ the first one, and V2 says so on standard error; `require()` in a `@js` block ge
 A module that doesn't exist is an `ImportError` with the language's own message
 (`No module named 'pandas'`) and a hint, raised at the `import`, or when the language starts or at
 the first call if the `import` [waited](#when-a-language-starts). What a package prints as it loads
-comes then too.
+comes then too. A `@py` or `@js` block's own `import` or `require()` of a package that isn't there
+gets the same hint, on a `ForeignError`.
 
 ---
 
@@ -2639,9 +2640,10 @@ and imports run as they do under `v2 app.v2`: `v2 build` writes a copy of the `v
 with the program's compiled code and its source files after it (about 8 MB more), and that copy
 runs the blocks. So for such a program:
 
-- The languages of its blocks must be installed where it runs, as for a script: Python for `@py`,
-  Node.js for `@js`. One that isn't there is the same `LangNotFoundError` (exit 3). `--pack`,
-  below, puts them in the program instead.
+- The languages of its blocks, and the packages they use, must be installed where it runs, as for a
+  script: Python for `@py`, Node.js for `@js`. A language that isn't there is the same
+  `LangNotFoundError` (exit 3). Your own `.py`, `.js` and `.lua` files must be next to the program,
+  in the same folders. `--pack`, below, puts all of them in the program instead.
 - Compiled blocks (`@c`, `@cpp`, `@rust`, `@zig`, `@go`) and the blocks of `build:` languages
   are compiled by `v2 build` and carried in the program, which needs no compiler where it runs. A
   language with both `run:` and `build:` is compiled here: `v2 app.v2` runs it with `run:`. The
