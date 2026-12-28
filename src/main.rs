@@ -95,7 +95,9 @@ fn main() {
     // glibc gives each thread that allocates an arena of its own, each holding 64 MiB of address
     // space: under `ulimit -v` they, not the program, would use it up. One arena then.
     if sys::address_limit().is_some() {
-        sys::one_malloc_arena();
+        #[allow(unsafe_code)] // it needs what only this place knows
+        // SAFETY: no other thread runs yet.
+        unsafe { sys::one_malloc_arena() };
     }
     // A program `v2 build` made with this runtime in it (23.6): every argument is the program's,
     // and none of what follows about `v2`'s own command line applies.

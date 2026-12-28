@@ -2024,7 +2024,8 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
         Vec::new()
     } else {
         // Bytes that aren't UTF-8 are a ConvertError, never replaced (0.1, 15.4).
-        // SAFETY: NUL-terminated too: a wrapper's copy, or the text a C block gave its import.
+        // SAFETY: NUL-terminated too: a wrapper's copy (Rust, Go), the text a C or C++ block gave its import, or a Zig
+        // block's, whose type (`[:0]const u8`) has the 0.
         let text = unsafe { std::ffi::CStr::from_ptr(args) }.to_str().map_err(|e| format!("ConvertError: args_json is not valid UTF-8 (at byte {})", e.valid_up_to()))?;
         match crate::codec::json::parse_compiled(text) {
             Ok(Value::List(l)) => l.borrow().clone(),

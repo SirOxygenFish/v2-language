@@ -59,9 +59,11 @@ pub fn no_core_file() {
 }
 
 /// glibc's `malloc` makes no arena besides its first, each of which would hold 64 MiB of address space.
-pub fn one_malloc_arena() {
-    // SAFETY: it sets a number of malloc's own under malloc's lock; `main` calls it before another thread runs.
-    unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
+///
+/// # Safety
+/// No other thread runs yet: one that allocates would read the number that this sets.
+pub unsafe fn one_malloc_arena() {
+    libc::mallopt(libc::M_ARENA_MAX, 1);
 }
 
 /// This process gets `sig` when the thread that started it ends. (Async-signal-safe.)
@@ -150,9 +152,11 @@ pub fn session_of(pid: pid_t) -> Option<pid_t> {
 /// this thread ends (8.3). It gets `keep`, at most 8 descriptors, at 3, 4, … in order.
 pub fn spawn_in_session(mut cmd: Command, keep: &[BorrowedFd]) -> io::Result<Child> {
     let host = std::process::id();
+    // With 3, 4, … in use, the socket by which std hears from the new process that `exec` failed isn't one of them.
+    let _taken = keep.iter().map(|fd| fd.try_clone_to_owned()).collect::<io::Result<Vec<_>>>()?;
     let keep: Vec<RawFd> = keep.iter().map(|fd| fd.as_raw_fd()).collect();
     // SAFETY: only async-signal-safe calls between fork and exec, on what was made before: they take numbers and change
-    // the new process alone, where nothing else uses the descriptors that `dup2` closes.
+    // the new process alone, where nothing else uses the descriptors that `dup2` closes (`_taken`).
     unsafe {
         cmd.pre_exec(move || {
             checked(libc::setsid())?;
@@ -230,8 +234,8 @@ pub fn action(sig: c_int) -> Action {
 /// `sig` does `new` from now on: what it did before. (Async-signal-safe.)
 pub fn set_action(sig: c_int, new: &Action) -> Action {
     let mut old = Action::DEFAULT;
-    // SAFETY: an `Action` has no handler, one that this process had before, or one that the caller of `handle` or
-    // `handle_crash` answers for.
+    // SAFETY: an `Action` has no handler, one that this process had before (whose code is still there: V2 never unloads a
+    // library, `ffi/lib.rs`), or one that the caller of `handle` or `handle_crash` answers for.
     unsafe { libc::sigaction(sig, &new.0, &mut old.0) };
     old
 }
@@ -366,7 +370,11 @@ const fn standard(fd: RawFd) -> BorrowedFd<'static> {
 
 /// `stream`, a standard one, is `file` from now on. (Async-signal-safe.)
 pub fn redirect(stream: BorrowedFd<'static>, file: impl AsFd) -> io::Result<()> {
-    // SAFETY: the number goes from one open file to the other at once, so whoever has it borrowed has an open one.
+    if stream.as_raw_fd() > libc::STDERR_FILENO {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: a standard stream belongs to nobody (`standard`), and its number goes from one open file to the other at
+    // once, so whoever has it borrowed has an open one.
     checked(unsafe { libc::dup2(file.as_fd().as_raw_fd(), stream.as_raw_fd()) }).map(drop)
 }
 
@@ -551,16 +559,22 @@ pub fn stack() -> Option<Range<usize>> {
 /// This thread's signal handlers that ask for it (`SA_ONSTACK`) run on a stack of their own from now on, of `bytes`:
 /// whether that could be done.
 pub fn handlers_own_stack(bytes: usize) -> bool {
-    let Ok(stack) = Pages::new(bytes) else { return false };
+    let Ok(stack) = Pages::new(4096 + bytes) else { return false };
     let stack = ManuallyDrop::new(stack);
-    // SAFETY: pages that nothing else uses, and that are never given back.
-    unsafe { libc::sigaltstack(&libc::stack_t { ss_sp: stack.start.cast(), ss_flags: 0, ss_size: bytes }, null_mut()) == 0 }
+    // SAFETY: pages that nothing else uses, and that are never given back. The lowest one is closed: a handler that needs
+    // more than `bytes` ends there, not in other memory.
+    unsafe {
+        libc::mprotect(stack.start.cast(), 4096, libc::PROT_NONE) == 0
+            && libc::sigaltstack(&libc::stack_t { ss_sp: stack.start.add(4096).cast(), ss_flags: 0, ss_size: bytes }, null_mut()) == 0
+    }
 }
 
 /// Whether the memory at `address` can be read. (Async-signal-safe.)
 pub fn can_read(address: usize) -> bool {
+    // (0 is no signal set to it, which isn't read.)
+    let set = (address & !7).max(8);
     // SAFETY: the kernel reads a signal set there, if it can, and then refuses to do `!0` with it: nothing changes.
-    unsafe { libc::syscall(libc::SYS_rt_sigprocmask, !0usize, address & !7, 0usize, 8usize) };
+    unsafe { libc::syscall(libc::SYS_rt_sigprocmask, !0usize, set, 0usize, 8usize) };
     io::Error::last_os_error().raw_os_error() != Some(libc::EFAULT)
 }
 
@@ -579,5 +593,34 @@ impl Deref for SharedWords {
     fn deref(&self) -> &[AtomicU64] {
         // SAFETY: that many words from a page's start on, there until `self` is dropped and only ever used as atomics.
         unsafe { std::slice::from_raw_parts(self.0.start.cast(), self.0.len / 8) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_safe_code_can_ask_for_harms_nothing() {
+        let word = 7u64;
+        assert!(can_read(&word as *const u64 as usize));
+        // The page at 0, which nothing has; its first word is no address to the kernel.
+        assert_eq!([0, 7, 8].map(can_read), [false; 3]);
+        // A descriptor with an owner of its own can't be given another file.
+        let owned: &'static File = Box::leak(Box::new(File::open("/dev/null").unwrap()));
+        assert_eq!(redirect(owned.as_fd(), STDIN).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// What std hears of a program that can't be started comes by a socket, which takes the lowest free numbers: those that
+    /// the kept descriptors go to, if nothing else has them.
+    #[test]
+    fn a_program_that_is_not_there_is_an_error_whatever_numbers_are_free() {
+        let low: Vec<_> = (0..8).map(|_| File::open("/dev/null").unwrap()).collect();
+        let (r, w) = io::pipe().unwrap();
+        drop(low);
+        // (Other tests open and close files meanwhile, so 3 and 4 aren't free at every try.)
+        for _ in 0..20 {
+            assert!(spawn_in_session(Command::new("/no/such/program"), &[r.as_fd(), w.as_fd()]).is_err());
+        }
     }
 }

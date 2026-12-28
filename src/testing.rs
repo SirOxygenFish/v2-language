@@ -16,8 +16,8 @@ extern "C" fn remove_all() {
 pub fn temp(name: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
     let all = ALL.get_or_init(|| {
+        #[allow(unsafe_code)] // for the tests alone
         // SAFETY: the function only removes files.
-        #[allow(unsafe_code)]
         unsafe { libc::atexit(remove_all) };
         let d = std::env::temp_dir().join(format!("v2unit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);

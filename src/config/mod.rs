@@ -816,7 +816,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
 }
 
 #[cfg(test)]
-#[allow(unsafe_code)]
+#[allow(unsafe_code)] // the tests' own system calls
 mod tests {
     use super::*;
     use crate::testing::temp;

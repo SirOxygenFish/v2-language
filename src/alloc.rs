@@ -9,7 +9,6 @@
 //! Here `unsafe` is normal: an allocator writes into memory that came back to it and gives it out
 //! again, and the compiler can't tell whose a block is meanwhile. The lists rest on one promise,
 //! given where a `Freed` is made, and what they do with one is safe code.
-#![warn(clippy::undocumented_unsafe_blocks)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;

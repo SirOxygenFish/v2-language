@@ -176,7 +176,7 @@ fn make_private(dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-#[allow(unsafe_code)]
+#[allow(unsafe_code)] // the tests' own system calls
 mod tests {
     use super::*;
 

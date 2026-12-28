@@ -2835,7 +2835,7 @@ impl Interp {
             code = a.code;
             base = a.base;
             captured = a.captured;
-            // SAFETY: the caller's now, which its own callee value holds: that call hasn't ended.
+            // SAFETY: the caller's now, as in `vm_loop`: its run hasn't ended.
             flow = match self.unwind(unsafe { &*code }, base, a.site, flow) {
                 Unwound::Caught(pc) => return Thrown::Caught { code, base, pc: pc as usize, captured: a.captured },
                 Unwound::Out(flow) => flow,
@@ -2987,10 +2987,11 @@ impl Interp {
             };
         }
         loop {
-            // SAFETY: the code and the frame chain belong to a callee value that this call's
-            // caller holds (an `Activation`, or the walker's caller) until the call ends.
+            // SAFETY: a call's code belongs to a callee value that its caller holds (an `Activation`, or the walker's caller)
+            // until the call ends, and a loop's to the program's tree, which `run_region`'s caller borrows.
             let code: &Code = unsafe { &*code_at };
-            // SAFETY: as for `code`.
+            // SAFETY: the frame chain is held the same way, or is the frame that framed code made, which holds itself until
+            // the call ends (`env::lend`, `end_framed`).
             let captured: &Env = unsafe { &*captured_at };
             // SAFETY: jump targets are within `ops`, and the last op returns (checked when built).
             let op = unsafe { *code.ops.get_unchecked(pc) };
