@@ -74,15 +74,27 @@ static int lower_is(const char *s, size_t n, const char *word) {
     return 1;
 }
 
-/* The words of a command line, one after the other. */
-static void joined(const V *words, size_t n, Buf *line) {
+static int has_any(const char *s, size_t n, const char *chars) {
+    for (size_t i = 0; i < n; i++)
+        if (s[i] && strchr(chars, s[i])) return 1;
+    return 0;
+}
+
+static int has_space(const char *s, size_t n) {
+    for (size_t i = 0; i < n;)
+        if (v2_is_space(v2_utf8_next(s, n, &i))) return 1;
+    return 0;
+}
+
+/* Items of an exec, each after a space. */
+static void joined(const V *items, size_t n, Buf *line) {
     for (size_t i = 0; i < n; i++) {
-        if (i) v2_buf_add(line, " ", 1);
-        v2_buf_add(line, ((Str *)words[i].o)->p, ((Str *)words[i].o)->len);
+        v2_buf_add(line, " ", 1);
+        v2_buf_add(line, ((Str *)items[i].o)->p, ((Str *)items[i].o)->len);
     }
 }
 
-/* The same as items of an exec call. */
+/* Words as items of an exec call. */
 static void quoted_items(const V *words, size_t n, Buf *out) {
     for (size_t i = 0; i < n; i++) {
         if (i) v2_buf_str(out, ", ");
@@ -90,22 +102,30 @@ static void quoted_items(const V *words, size_t n, Buf *out) {
     }
 }
 
-/* A command of the shell (`cd`, `export`), not a program: what to write instead. */
-static int shell_command_hint(const V *words, size_t nw, Buf *h) {
-    Str *name = (Str *)words[0].o;
+/* A command of the shell (`cd`, `export`), not a program: what to write instead. The `n` bytes at `rest` are what follows
+ * it, `more` what comes after that. */
+static int shell_command_hint(const Str *name, const char *rest, size_t n, const Buf *more, Buf *h) {
     static const char *const SH[] = {"alias", "cd", "eval", "export", "set", "source", "ulimit", "umask", "unalias", "unset"};
-    int found = 0;
-    for (size_t i = 0; i < sizeof SH / sizeof *SH && !found; i++) found = lower_is(name->p, name->len, SH[i]);
-    if (!found) return 0;
-    int cd = lower_is(name->p, name->len, "cd");
+    const char *lower = NULL;
+    for (size_t i = 0; i < sizeof SH / sizeof *SH; i++)
+        if (lower_is(name->p, name->len, SH[i])) lower = SH[i];
+    if (!lower) return 0;
+    /* `cd` ends with its shell: the program to run there goes after it, in the same command. */
+    int cd = !strcmp(lower, "cd") && !has_any(rest, n, "&;\n");
     Buf line = {0};
     if (cd) {
-        v2_buf_str(&line, "cd ");
-        if (nw > 1) v2_buf_add(&line, ((Str *)words[1].o)->p, ((Str *)words[1].o)->len);
-        else v2_buf_str(&line, "folder");
-        v2_buf_str(&line, " && program");
+        const char *bar = n ? memchr(rest, '|', n) : NULL; /* `cd web || exit 1` */
+        if (bar) n = bar - rest;
+        v2_trim(&rest, &n);
+        const char *q = has_space(rest, n) && !has_any(rest, n, "$`'\"\\") ? "'" : "";
+        v2_buf_fmt(&line, "cd %s", q);
+        v2_buf_add(&line, n ? rest : "folder", n ? n : 6);
+        v2_buf_fmt(&line, "%s && program", q);
+    } else {
+        v2_buf_str(&line, lower);
+        v2_buf_add(&line, rest, n);
+        v2_buf_add(&line, more->p, more->len);
     }
-    if (!cd) joined(words, nw, &line);
     v2_buf_add(h, "'", 1);
     v2_buf_add(h, name->p, name->len);
     v2_buf_fmt(h, "' is a command of the shell, not a program: %swrite exec([\"sh\", \"-c\", ",
@@ -116,13 +136,19 @@ static int shell_command_hint(const V *words, size_t nw, Buf *h) {
     return 1;
 }
 
+/* What follows its first word `first` in a command line. */
+static const char *after(const Str *line, const Str *first, size_t *n) {
+    const char *p = line->p;
+    *n = line->len;
+    v2_trim(&p, n);
+    *n -= first->len;
+    return p + first->len;
+}
+
 /* Whether only a shell reads the command line `line`, whose first word is `first`, as it is meant: a pipe, a quote, a
  * `*`, a variable, `NAME=value` before the program. */
 static int shell_line(const Str *line, const Str *first) {
-    if (memchr(first->p, '=', first->len)) return 1;
-    for (size_t i = 0; i < line->len; i++)
-        if (line->p[i] && strchr("|&;<>()$`\\\"'*?[]{}~", line->p[i])) return 1;
-    return 0;
+    return has_any(line->p, line->len, "|&;<>()$`\\\"'*?[]{}~") || memchr(first->p, '=', first->len);
 }
 
 /* A program's name that holds its arguments too (`ls -l`): what to write instead. */
@@ -130,53 +156,52 @@ static int words_hint(const List *argv, const char *path, const char *cwd, Buf *
     const Str *name = (Str *)argv->items[0].o;
     V words, any = V2_NULLV;
     v2m_str_split(&argv->items[0], &any, 0, &words);
-    List *w = (List *)words.o;
-    size_t own = w->len;
+    const List *w = (List *)words.o;
     int found = 0;
-    if (own && ((Str *)w->items[0].o)->len < name->len) {
-        for (size_t i = 1; i < argv->len; i++) {
-            v2_inc(argv->items[i]);
-            v2_list_push(w, argv->items[i]);
-        }
+    if (w->len && ((Str *)w->items[0].o)->len < name->len) {
         const Str *first = (Str *)w->items[0].o;
-        Buf at = {0}, line = {0};
-        if (shell_command_hint(w->items, w->len, h)) found = 1;
+        Buf at = {0}, more = {0};
+        if (argv->len > 1) v2_buf_str(&more, " \xE2\x80\xA6");
+        size_t n;
+        const char *rest = after(name, first, &n);
+        if (shell_command_hint(first, rest, n, &more, h)) found = 1;
         else if (memchr(first->p, '=', first->len) || first_program(first->p, first->len, path, cwd, &at)) {
             found = 1;
             if (shell_line(name, first)) {
-                joined(w->items, w->len, &line);
+                Buf line = {0};
+                v2_buf_add(&line, name->p, name->len);
+                v2_buf_add(&line, more.p, more.len);
                 v2_buf_str(h, "exec runs a program, without a shell: write exec([\"sh\", \"-c\", ");
                 v2_quoted(h, line.p, line.len);
                 v2_buf_str(h, "])");
+                free(line.p);
             } else {
                 v2_buf_str(h, "a program and its arguments are separate items, as in exec([");
-                quoted_items(w->items, own, h);
+                quoted_items(w->items, w->len, h);
                 v2_buf_str(h, argv->len > 1 ? ", \xE2\x80\xA6])" : "])");
             }
         }
         free(at.p);
-        free(line.p);
+        free(more.p);
     }
     v2_rel(&words);
     return found;
 }
 
-/* The start of `file` when it has a `#!` line, as much as the kernel reads of it; 0 for a file without one. */
-static int hash_bang(const char *file, char start[257]) {
+/* The start of a file, as much of it as the kernel reads for a `#!` line; empty when it can't be read. */
+static void start_of(const char *file, char start[257]) {
     int fd = open(file, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    ssize_t n = read(fd, start, 256);
-    close(fd);
-    if (n < 2 || memcmp(start, "#!", 2)) return 0;
-    start[n] = 0;
-    return 1;
+    ssize_t n = fd < 0 ? 0 : read(fd, start, 256);
+    if (fd >= 0) close(fd);
+    start[n > 0 ? n : 0] = 0;
 }
 
 /* The program that a script's `#!` line names when it isn't there: then the script doesn't start, and the OS says so
  * of the script. Its name, or NULL. */
 static Str *lost_interpreter(const char *file) {
     char start[257];
-    if (!hash_bang(file, start)) return NULL;
+    start_of(file, start);
+    if (strncmp(start, "#!", 2)) return NULL;
     char *p = start + 2 + strspn(start + 2, " \t");
     p[strcspn(p, " \t\n")] = 0;
     struct stat st;
@@ -201,7 +226,7 @@ static int script_call(const char *name, size_t n, Buf *call, Buf *ext) {
     else if (!strcmp(t, "js") || !strcmp(t, "mjs") || !strcmp(t, "cjs") || !strcmp(t, "ts") || !strcmp(t, "mts") || !strcmp(t, "cts"))
         v2_buf_fmt(call, "exec([\"node\", %s])", q.p);
     else if (!strcmp(t, "lua")) v2_buf_fmt(call, "exec([\"lua\", %s])", q.p);
-    else if (!strcmp(t, "sh")) v2_buf_fmt(call, "exec([\"sh\", %s])", q.p);
+    else if (!strcmp(t, "sh") || !strcmp(t, "bash") || !strcmp(t, "zsh")) v2_buf_fmt(call, "exec([\"%s\", %s])", t, q.p);
     else if (!strcmp(t, "v2")) v2_buf_fmt(call, "exec([\"v2\", %s])", q.p);
     else {
         free(x.p);
@@ -228,12 +253,19 @@ static int unmarked_hint(const char *file, const char *shown, size_t sn, int bar
     } else
         v2_buf_fmt(&mark, "mark it once with chmod +x %s", word.p);
     v2_buf_add(h, shown, sn);
-    char line[257];
+    v2_buf_str(h, " isn't marked as a program: ");
+    /* Once marked, a script with a `#!` line and a compiled program start by themselves; any other file is read by sh,
+     * whatever its language is. */
+    char start[257];
+    start_of(file, start);
+    int by_itself = !strncmp(start, "#!", 2) || !strncmp(start, "\x7f" "ELF", 4);
+    size_t k, e;
     if (script_call(shown, sn, &call, &ext)) {
-        v2_buf_fmt(h, " isn't marked as a program: write %s", call.p);
-        /* Once marked, a file without a `#!` line is read by sh, whatever its language is. */
-        if (!strcmp(ext.p, "sh") || hash_bang(file, line)) v2_buf_fmt(h, ", or %s", mark.p);
-    } else v2_buf_fmt(h, " isn't marked as a program: %s, or run it through its program, as in exec([\"sh\", %s])", mark.p, q.p);
+        v2_buf_fmt(h, "write %s", call.p);
+        if (by_itself || !strcmp(ext.p, "sh")) v2_buf_fmt(h, ", or %s", mark.p);
+    } else if (by_itself) v2_buf_str(h, mark.p);
+    else if (v2_extension(shown, sn, &k, &e)) v2_buf_fmt(h, "run it through its program, as in exec([\"PROGRAM\", %s])", q.p);
+    else v2_buf_fmt(h, "%s, or run it through its program, as in exec([\"sh\", %s])", mark.p, q.p);
     free(word.p);
     free(q.p);
     free(mark.p);
@@ -526,8 +558,10 @@ int v2b_exec(V *a, int site, V *out) {
         if (whole) words = v2_obj(T_LIST, v2_list_from(&a[0], 1));
         else v2m_str_split(&a[0], &any, site, &words);
         List *w = (List *)words.o;
-        Buf h = {0}, msg = {0};
-        if (!w->len || shell_command_hint(w->items, w->len, &h)) {
+        Buf h = {0}, msg = {0}, more = {0};
+        size_t rn = 0;
+        const char *rest = whole || !w->len ? "" : after(s, (Str *)w->items[0].o, &rn);
+        if (!w->len || shell_command_hint((Str *)w->items[0].o, rest, rn, &more, &h)) {
             v2_fail("TypeError", "exec() argument 'argv' must be a list, got str");
             if (h.p) v2_err->hint = v2_buf_take(&h);
         } else {
@@ -610,7 +644,10 @@ int v2b_exec(V *a, int site, V *out) {
             v2_buf_add(&dotted, name->p, name->len);
             int python3 = !unset && name->len == 6 && !memcmp(name->p, "python", 6) && first_program("python3", 7, path, cwd, &p3);
             int is_here = first_program(dotted.p, dotted.len, path, cwd, &here);
-            if (shell_command_hint(l->items, n, &h)) {
+            Buf rest = {0}, more = {0};
+            if (n > 1) joined(l->items + 1, 1, &rest);
+            if (n > 2) joined(l->items + 2, n - 2, &more);
+            if (shell_command_hint(name, rest.p, rest.len, &more, &h)) {
             } else if (python3)
                 v2_buf_str(&h, "this system names it python3: write exec([\"python3\", \xE2\x80\xA6])");
             else if (is_here) {
@@ -625,6 +662,8 @@ int v2b_exec(V *a, int site, V *out) {
                 v2_quoted(&h, name->p, name->len);
                 v2_buf_str(&h, ", \xE2\x80\xA6])");
             } else if (!words_hint(l, path, cwd, &h)) v2_unexpanded_hint(name->p, name->len, &h);
+            free(rest.p);
+            free(more.p);
             free(p3.p);
             free(here.p);
             free(dotted.p);

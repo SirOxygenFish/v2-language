@@ -526,9 +526,8 @@ int v2_shorthand(const char *p, size_t n, Buf *msg, Buf *hint) {
     if (fl == 1 && p[0] == '~') {
         if (n == 1) v2_buf_str(&write, "env(\"HOME\")");
         else {
-            v2_buf_str(&write, "env(\"HOME\") + \"");
-            v2_buf_add(&write, p + 1, n - 1);
-            v2_buf_str(&write, "\"");
+            v2_buf_str(&write, "env(\"HOME\") + ");
+            v2_quoted(&write, p + 1, n - 1);
         }
     } else if (user) {
         v2_buf_str(&write, "the path of ");

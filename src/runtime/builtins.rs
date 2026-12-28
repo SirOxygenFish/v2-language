@@ -682,7 +682,7 @@ fn shorthand(path: &str) -> Option<(String, String)> {
     let write = if first == "~" {
         match &path[1..] {
             "" => "env(\"HOME\")".to_string(),
-            rest => format!("env(\"HOME\") + \"{rest}\""),
+            rest => format!("env(\"HOME\") + {}", quoted_text(rest)),
         }
     } else if let Some(user) = other_home(path) {
         format!("the path of {user}'s home folder (what {first} is in a shell)")
@@ -703,20 +703,27 @@ fn other_home(path: &str) -> Option<&str> {
     crate::engines::resolve::home_of(name).map(|_| name)
 }
 
-/// A command of the shell (`cd`, `export`), not a program on PATH: what to write instead (5.10).
-fn shell_command_hint(name: &str, argv: &[Value]) -> Option<String> {
+/// A command of the shell (`cd`, `export`), not a program on PATH: what to write instead (5.10). `rest` is what follows
+/// it, `more` what comes after that.
+fn shell_command_hint(name: &str, rest: &str, more: &str) -> Option<String> {
     const SH: &[&str] = &["alias", "cd", "eval", "export", "set", "source", "ulimit", "umask", "unalias", "unset"];
     let lower = name.to_ascii_lowercase();
     if !SH.contains(&lower.as_str()) {
         return None;
     }
     // `cd` ends with its shell: the program to run there goes after it, in the same command.
-    if lower == "cd" {
-        let folder = if let Some(Value::Str(s)) = argv.get(1) { &**s } else { "folder" };
-        let line = format!("cd {folder} && program");
-        return Some(format!("'{name}' is a command of the shell, not a program: to run a program in another folder, write exec([\"sh\", \"-c\", {}])", quoted_text(&line)));
-    }
-    Some(format!("'{name}' is a command of the shell, not a program: write exec([\"sh\", \"-c\", {}])", quoted_text(&joined(argv))))
+    let (what, line) = if lower == "cd" && !rest.contains(['&', ';', '\n']) {
+        // (The folder's name ends at a bar: `cd web || exit 1`.)
+        let folder = match rest.split('|').next().unwrap_or_default().trim() {
+            "" => "folder".to_string(),
+            dir if dir.contains(char::is_whitespace) && !dir.contains(['$', '`', '\'', '"', '\\']) => format!("'{dir}'"),
+            dir => dir.to_string(),
+        };
+        ("to run a program in another folder, ", format!("cd {folder} && program"))
+    } else {
+        ("", format!("{lower}{rest}{more}"))
+    };
+    Some(format!("'{name}' is a command of the shell, not a program: {what}write exec([\"sh\", \"-c\", {}])", quoted_text(&line)))
 }
 
 /// Whether only a shell reads the command line `line` as it is meant: a pipe, a quote, a `*`, a
@@ -728,39 +735,40 @@ fn shell_line(line: &str) -> bool {
 /// A program's name that holds its arguments too (`ls -l`): what to write instead (5.10).
 fn words_hint(name: &str, argv: &[Value], lookup: &Lookup) -> Option<String> {
     let first = name.split_whitespace().next().filter(|w| *w != name)?;
-    let words: Vec<Value> = name.split_whitespace().map(Value::str).chain(argv[1..].iter().cloned()).collect();
-    if let Some(h) = shell_command_hint(first, &words) {
+    let more = if argv.len() > 1 { " …" } else { "" };
+    if let Some(h) = shell_command_hint(first, name.trim().strip_prefix(first)?, more) {
         return Some(h);
     }
     if !first.contains('=') {
         first_program(first, lookup)?;
     }
     if shell_line(name) {
-        return Some(format!("exec runs a program, without a shell: write exec([\"sh\", \"-c\", {}])", quoted_text(&joined(&words))));
+        return Some(format!("exec runs a program, without a shell: write exec([\"sh\", \"-c\", {}])", quoted_text(&format!("{name}{more}"))));
     }
     let list = name.split_whitespace().map(quoted_text).collect::<Vec<_>>().join(", ");
     let more = if argv.len() > 1 { ", …" } else { "" };
     Some(format!("a program and its arguments are separate items, as in exec([{list}{more}])"))
 }
 
-/// The words of a command line, one after the other.
-fn joined(words: &[Value]) -> String {
-    words.iter().map(|v| if let Value::Str(s) = v { &**s } else { "" }).collect::<Vec<_>>().join(" ")
+/// Items of an `exec`, each after a space.
+fn joined(items: &[Value]) -> String {
+    items.iter().map(|v| if let Value::Str(s) = v { format!(" {s}") } else { String::new() }).collect()
 }
 
-/// A script's `#!` line, as much of it as the kernel reads; `None` for a file without one.
-fn hash_bang(file: &std::path::Path) -> Option<Vec<u8>> {
+/// The start of a file, as much of it as the kernel reads for a `#!` line; empty when it can't be read.
+fn start_of(file: &std::path::Path) -> Vec<u8> {
     use std::io::Read;
     let mut start = Vec::new();
-    std::fs::File::open(file).ok()?.take(256).read_to_end(&mut start).ok()?;
-    Some(start.strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?.to_vec())
+    let _ = std::fs::File::open(file).map(|f| f.take(256).read_to_end(&mut start));
+    start
 }
 
 /// The program that a script's `#!` line names when it isn't there: then the script doesn't
 /// start, and the OS says so of the script (5.10).
 fn lost_interpreter(file: &std::path::Path) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
-    let line = hash_bang(file)?;
+    let start = start_of(file);
+    let line = start.strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?;
     let program = line.split(|b| matches!(b, b' ' | b'\t')).find(|w| !w.is_empty())?;
     let there = std::fs::metadata(std::ffi::OsStr::from_bytes(program));
     there.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound).then(|| String::from_utf8_lossy(program).into_owned())
@@ -781,7 +789,7 @@ fn script_call(name: &str) -> Option<(String, String)> {
         "py" => format!("exec([\"python3\", {path}]), or run its code in a @py block"),
         "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => format!("exec([\"node\", {path}])"),
         "lua" => format!("exec([\"lua\", {path}])"),
-        "sh" => format!("exec([\"sh\", {path}])"),
+        "sh" | "bash" | "zsh" => format!("exec([\"{ext}\", {path}])"),
         "v2" => format!("exec([\"v2\", {path}])"),
         _ => return None,
     };
@@ -808,12 +816,18 @@ fn unmarked_hint(file: &std::path::Path, shown: &str, bare: bool) -> Option<Stri
     } else {
         ("", format!("mark it once with chmod +x {word}"))
     };
-    Some(match script_call(shown) {
-        // Once marked, a file without a `#!` line is read by sh, whatever its language is.
-        Some((ext, call)) if ext != "sh" && hash_bang(file).is_none() => format!("{start}{shown} isn't marked as a program: write {call}"),
-        Some((_, call)) => format!("{start}{shown} isn't marked as a program: write {call}, or {mark}"),
-        None => format!("{start}{shown} isn't marked as a program: {mark}, or run it through its program, as in exec([\"sh\", {q}])"),
-    })
+    // Once marked, a script with a `#!` line and a compiled program start by themselves; any other file is read by sh,
+    // whatever its language is.
+    let begins = start_of(file);
+    let by_itself = begins.starts_with(b"#!") || begins.starts_with(b"\x7fELF");
+    let what = match script_call(shown) {
+        Some((ext, call)) if by_itself || ext == "sh" => format!("write {call}, or {mark}"),
+        Some((_, call)) => format!("write {call}"),
+        None if by_itself => mark,
+        None if std::path::Path::new(shown).extension().is_some() => format!("run it through its program, as in exec([\"PROGRAM\", {q}])"),
+        None => format!("{mark}, or run it through its program, as in exec([\"sh\", {q}])"),
+    };
+    Some(format!("{start}{shown} isn't marked as a program: {what}"))
 }
 
 /// How a block reads a file in an old Windows code page: the one of the Windows that saved it (the
@@ -1662,8 +1676,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
                 return type_error("exec() argument 'argv' must be a list, got str");
             }
             // `exec("cd web")`: a command of the shell needs the shell, so the list alone won't do.
-            let given: Vec<Value> = words.iter().map(|w| Value::str(w)).collect();
-            if let Some(h) = shell_command_hint(words[0], &given) {
+            if let Some(h) = shell_command_hint(words[0], s.trim().strip_prefix(words[0]).unwrap_or_default(), "") {
                 return Err(flow("TypeError", "exec() argument 'argv' must be a list, got str").hint(Some(h)));
             }
             let list = if !whole && shell_line(s) { format!("\"sh\", \"-c\", {}", quoted_text(s)) } else { words.iter().map(|w| quoted_text(w)).collect::<Vec<_>>().join(", ") };
@@ -1719,7 +1732,8 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
             let python3 = (name == "python" && !unset).then(|| first_program("python3", &lookup)).flatten();
             // A program in the current folder: V2 looks only on PATH, as a shell does (5.10).
             let here = first_program(&format!("./{name}"), &lookup).and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()));
-            let hint = if let Some(hint) = shell_command_hint(name, &items) {
+            let (rest, more) = items[1..].split_at(items.len().min(2) - 1);
+            let hint = if let Some(hint) = shell_command_hint(name, &joined(rest), &joined(more)) {
                 Some(hint)
             } else if python3.is_some() {
                 Some("this system names it python3: write exec([\"python3\", …])".to_string())

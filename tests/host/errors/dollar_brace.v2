@@ -1,0 +1,14 @@
+// Code that a message proposes can be pasted: a `${` of the text is `\${` there, as "…" would fill it in. str() of a list
+// or a dict shows the text as it is.
+func say(f) {
+    try { f() } catch e { print(e.hint ?? e.message) }
+}
+let x = 5
+say(() => read_file('~/${x}/"a".txt'))
+say(() => write_file('${x}.txt/', "a"))
+say(() => error('no ${x} here'))
+say(() => env('A_${x}') + "a")
+let filled = env("A_${x}")
+say(() => filled + "a")
+try { to_json({'${x}': [() => 1]}) } catch e { print(e.message) }
+print(['${x}'], {'${x}': "$"}, str(['${x}']))

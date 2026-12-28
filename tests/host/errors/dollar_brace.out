@@ -1,0 +1,7 @@
+write env("HOME") + "/\${x}/\"a\".txt", or ./~ for a folder that is really named ~
+leave out the slash at its end: write_file("\${x}.txt", …)
+error() needs a type and a message, as in error("ValueError", "no \${x} here"); throw "no \${x} here" throws a plain Error
+env("A_\${x}") gave null: that environment variable isn't set: pass a default, as in env("A_\${x}", "…")
+'filled' is null: it was set from env(…), and that environment variable isn't set: pass a default, as in env(name, "…")
+cannot convert func to JSON at ["\${x}"][0]
+["${x}"] {"${x}": "$"} ["${x}"]

@@ -1093,11 +1093,11 @@ pub fn quoted(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// `s` as a V2 string literal.
+/// `s` as a V2 string literal, for a message: as `quoted`, with `\${` for the `${` that `"…"` would fill in.
 pub fn quoted_text(s: &str) -> String {
     let mut out = String::new();
     quoted(s, &mut out);
-    out
+    out.replace("${", "\\${")
 }
 
 /// Scalars as `str()` would print them inside a container; containers only by size (tests and

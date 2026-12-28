@@ -5455,8 +5455,8 @@ fn exec_of_a_file_not_marked_as_a_program_says_what_works() {
     let expected = concat!(
         "IOError exec: cannot start 'job.sh': not found on PATH | V2 doesn't look in the current folder for a bare name, and ./job.sh isn't marked as a program: write exec([\"sh\", \"./job.sh\"]), or mark it once with chmod +x ./job.sh and write exec([\"./job.sh\"])\n",
         "IOError exec: cannot start './job.sh': Permission denied | ./job.sh isn't marked as a program: write exec([\"sh\", \"./job.sh\"]), or mark it once with chmod +x ./job.sh\n",
-        "IOError exec: cannot start 'tool': not found on PATH | V2 doesn't look in the current folder for a bare name, and ./tool isn't marked as a program: mark it once with chmod +x ./tool and write exec([\"./tool\"]), or run it through its program, as in exec([\"sh\", \"./tool\"])\n",
-        "IOError exec: cannot start './tool': Permission denied | ./tool isn't marked as a program: mark it once with chmod +x ./tool, or run it through its program, as in exec([\"sh\", \"./tool\"])\n",
+        "IOError exec: cannot start 'tool': not found on PATH | V2 doesn't look in the current folder for a bare name, and ./tool isn't marked as a program: mark it once with chmod +x ./tool and write exec([\"./tool\"])\n",
+        "IOError exec: cannot start './tool': Permission denied | ./tool isn't marked as a program: mark it once with chmod +x ./tool\n",
         "IOError exec: cannot start 'job.py': not found on PATH | V2 doesn't look in the current folder for a bare name, and ./job.py isn't marked as a program: write exec([\"python3\", \"./job.py\"]), or run its code in a @py block\n",
         "IOError exec: cannot start './bang.py': Permission denied | ./bang.py isn't marked as a program: write exec([\"python3\", \"./bang.py\"]), or run its code in a @py block, or mark it once with chmod +x ./bang.py\n",
         "hi\n",

@@ -1,0 +1,22 @@
+// What exec proposes works as it stands (INTERNALS 5.10).
+let home = env("HOME")
+func why(argv) {
+    try { print(exec(argv).stdout) } catch e { print((e.hint ?? e.message).replace(home, "HOME")) }
+}
+// A command line where the name goes: sh gets it as it is written, and … stands for the other items.
+for argv in [["printf '[%s]' *.tmp", "old file.txt"], ["cat *.log", "|", "wc", "-l"], ["echo 'a   b' | cat"], ['echo ${HOME}'], 'echo ${HOME} | wc -c'] { why(argv) }
+// A command of the shell: a line that goes on after cd is shown whole, and a folder with a space in its name is quoted.
+for argv in [["cd", "my folder"], ["cd", "Files (old)"], ["cd", "web", "npm", "test"], ["cd 'my folder'", "ls"], ["cd web && npm", "test"], "cd 'my folder' && ls", "cd web || exit 1", "cd 'my folder'", "cd my folder", ["CD"]] { why(argv) }
+for argv in [["export", "A=1", "B=2"], ["export", "A=1", "&&", "env"], ["export A='b   c'", "env"], "export A='b   c'", ["export", 'A=${HOME}']] { why(argv) }
+// A file that isn't marked as a program: chmod +x where it starts by itself then, else the program that reads it.
+func file(name, text) {
+    write_file(home + "/" + name, text)
+    return [home + "/" + name]
+}
+why(file("job.pl", "print \"hi\\n\";\n"))
+why(file("bang.pl", "#!/usr/bin/perl\nprint \"hi\\n\";\n"))
+why(file("app.bin", b"\x7fELF\x02\x01"))
+why(file("job.bash", "echo hi\n"))
+why(file("bang.bash", "#!/bin/bash\necho hi\n"))
+why(file("job", "echo hi\n"))
+print(exec(["sh", home + "/job"]).stdout.trim())

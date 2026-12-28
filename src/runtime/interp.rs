@@ -292,7 +292,7 @@ fn null_from(name: &str, value: &str) -> Option<String> {
         None if callee == "input" => format!("'{name}' is null: it was set from input(), which gives null when the input has ended"),
         None if callee == "env" => {
             // `env("HOME")` as written: the name between its quotes.
-            let var = args.trim_start().strip_prefix('"').and_then(|r| r.split_once('"')).map(|(v, _)| v).filter(|v| !v.contains('\\'));
+            let var = args.trim_start().strip_prefix('"').and_then(|r| r.split_once('"')).map(|(v, _)| v).filter(|v| !v.contains('\\') && !v.contains("${"));
             let call = var.map_or("env(…)".to_string(), |v| format!("env({})", quoted_text(v)));
             format!("'{name}' is null: it was set from {call}, and {}", getenv_advice(var))
         }

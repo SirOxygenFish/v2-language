@@ -1482,7 +1482,8 @@ void v2_float_text(Buf *b, double x) {
 
 /* -- quoting (5.10) ---------------------------------------------------------------------------- */
 
-void v2_quoted(Buf *b, const char *s, size_t n) {
+/* As str() shows a string in a list or a dict. */
+static void quoted(Buf *b, const char *s, size_t n) {
     v2_buf_add(b, "\"", 1);
     uint32_t last = 0;
     for (size_t i = 0; i < n;) {
@@ -1513,6 +1514,18 @@ void v2_quoted(Buf *b, const char *s, size_t n) {
         v2_buf_add(b, s + start, i - start);
     }
     v2_buf_add(b, "\"", 1);
+}
+
+/* As a V2 string literal, for a message: with `\${` for the `${` that "…" would fill in. */
+void v2_quoted(Buf *b, const char *s, size_t n) {
+    Buf q = {0};
+    quoted(&q, s, n);
+    for (const char *p = q.p, *at; p; p = at) {
+        at = strstr(p + 1, "${");
+        v2_buf_add(b, p, at ? (size_t)(at - p) : strlen(p));
+        if (at) v2_buf_add(b, "\\", 1);
+    }
+    free(q.p);
 }
 
 static void bytes_repr(Buf *b, Bytes *x) {
@@ -1560,7 +1573,7 @@ static int repr_at(Buf *b, V v, Objs *path) {
     case T_BOOL: v2_buf_str(b, v.i ? "true" : "false"); return 0;
     case T_INT: v2_buf_int(b, v.i); return 0;
     case T_FLOAT: v2_float_text(b, v.f); return 0;
-    case T_STR: v2_quoted(b, ((Str *)v.o)->p, ((Str *)v.o)->len); return 0;
+    case T_STR: quoted(b, ((Str *)v.o)->p, ((Str *)v.o)->len); return 0;
     case T_BYTES: bytes_repr(b, (Bytes *)v.o); return 0;
     case T_FUNC: {
         Func *f = (Func *)v.o;
@@ -1593,7 +1606,7 @@ static int repr_at(Buf *b, V v, Objs *path) {
             if (!list && !d->e[i].k) continue;
             if (shown++) v2_buf_add(b, ", ", 2);
             if (!list) {
-                v2_quoted(b, d->e[i].k->p, d->e[i].k->len);
+                quoted(b, d->e[i].k->p, d->e[i].k->len);
                 v2_buf_add(b, ": ", 2);
             }
             r = repr_at(b, list ? v2_it(l, i) : d->e[i].v, path);

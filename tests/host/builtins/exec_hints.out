@@ -1,0 +1,27 @@
+exec runs a program, without a shell: write exec(["sh", "-c", "printf '[%s]' *.tmp …"])
+exec runs a program, without a shell: write exec(["sh", "-c", "cat *.log …"])
+exec runs a program, without a shell: write exec(["sh", "-c", "echo 'a   b' | cat"])
+exec runs a program, without a shell: write exec(["sh", "-c", "echo \${HOME}"])
+exec() argument 'argv' must be a list, got str — as in exec(["sh", "-c", "echo \${HOME} | wc -c"]): exec runs a program, without a shell
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd 'my folder' && program"])
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd 'Files (old)' && program"])
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd web && program"])
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd 'my folder' && program"])
+'cd' is a command of the shell, not a program: write exec(["sh", "-c", "cd web && npm …"])
+'cd' is a command of the shell, not a program: write exec(["sh", "-c", "cd 'my folder' && ls"])
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd web && program"])
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd 'my folder' && program"])
+'cd' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd 'my folder' && program"])
+'CD' is a command of the shell, not a program: to run a program in another folder, write exec(["sh", "-c", "cd folder && program"])
+'export' is a command of the shell, not a program: write exec(["sh", "-c", "export A=1 B=2"])
+'export' is a command of the shell, not a program: write exec(["sh", "-c", "export A=1 && env"])
+'export' is a command of the shell, not a program: write exec(["sh", "-c", "export A='b   c' …"])
+'export' is a command of the shell, not a program: write exec(["sh", "-c", "export A='b   c'"])
+'export' is a command of the shell, not a program: write exec(["sh", "-c", "export A=\${HOME}"])
+HOME/job.pl isn't marked as a program: run it through its program, as in exec(["PROGRAM", "HOME/job.pl"])
+HOME/bang.pl isn't marked as a program: mark it once with chmod +x HOME/bang.pl
+HOME/app.bin isn't marked as a program: mark it once with chmod +x HOME/app.bin
+HOME/job.bash isn't marked as a program: write exec(["bash", "HOME/job.bash"])
+HOME/bang.bash isn't marked as a program: write exec(["bash", "HOME/bang.bash"]), or mark it once with chmod +x HOME/bang.bash
+HOME/job isn't marked as a program: mark it once with chmod +x HOME/job, or run it through its program, as in exec(["sh", "HOME/job"])
+hi
