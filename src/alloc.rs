@@ -603,6 +603,21 @@ mod tests {
         .unwrap();
     }
 
+    /// Runs a test again for each of `ways`, in a process of its own: what the others let go of teaches malloc, and a thread may get the
+    /// heap that one of theirs had. Gives the way there, and None here.
+    fn alone(test: &str, ways: &[&str]) -> Option<String> {
+        if let Ok(way) = std::env::var("V2_ALLOC_WAY") {
+            return Some(way);
+        }
+        for way in ways {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            let out = cmd.args(["--exact", &format!("alloc::tests::{test}"), "--nocapture"]).env("V2_ALLOC_WAY", way).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{test} {way}: {said}{}", String::from_utf8_lossy(&out.stderr));
+        }
+        None
+    }
+
     /// Blocks of malloc's heap lie 16 bytes into a page too, 1 in 256: they don't count as mapped by themselves.
     #[test]
     fn a_block_of_the_heap_is_not_a_mapped_one() {
@@ -623,6 +638,9 @@ mod tests {
     /// malloc makes its heap longer meanwhile.
     #[test]
     fn a_chunk_comes_from_the_heap_whatever_is_free_there() {
+        if alone("a_chunk_comes_from_the_heap_whatever_is_free_there", &[""]).is_none() {
+            return;
+        }
         let own = std::thread::spawn(|| unsafe {
             let mut chunks = Chunks { first: null_mut(), len: 0, look_at: 128, taught: false };
             let mut own = vec![];
@@ -644,22 +662,13 @@ mod tests {
     /// of neither back to the kernel. So too where the first holes it finds have no multiple of 64 KB.
     #[test]
     fn chunks_in_two_heaps_keep_their_pages() {
-        // In a process of its own: a thread here may get the heap that another test's thread had.
-        let Some(holes) = std::env::var_os("V2_ALLOC_HOLES") else {
-            for holes in ["0", "3"] {
-                let out = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", "alloc::tests::chunks_in_two_heaps_keep_their_pages", "--nocapture"])
-                    .env("V2_ALLOC_HOLES", holes)
-                    .output()
-                    .unwrap();
-                assert!(out.status.success(), "{holes} holes: {}", String::from_utf8_lossy(&out.stderr));
-            }
+        let Some(holes) = alone("chunks_in_two_heaps_keep_their_pages", &["0", "3"]) else {
             return;
         };
         let pages = std::thread::spawn(move || unsafe {
             mine();
             // (What lies between them stays.)
-            let holes: Vec<_> = (0..holes.to_str().unwrap().parse().unwrap())
+            let holes: Vec<_> = (0..holes.parse().unwrap())
                 .map(|_| (System.alloc(layout(100_000)), std::hint::black_box(System.alloc(layout(2_000)))).0)
                 .collect();
             for hole in holes {
