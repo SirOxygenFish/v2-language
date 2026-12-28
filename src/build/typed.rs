@@ -356,7 +356,7 @@ impl<'a> Index<'a> {
 
 /// What a unit of typed code uses, for its entry's checks.
 #[derive(Default, Clone)]
-struct Uses {
+struct Uses<'a> {
     /// Names of a file's top level it reads or writes (as C statics, `g<id>`).
     globals: BTreeSet<Var>,
     /// Names it assigns (the top level's and the outer ones).
@@ -366,7 +366,7 @@ struct Uses {
     /// The typed functions it calls.
     callees: BTreeSet<usize>,
     /// The names it calls, each with the function it must hold.
-    fns: BTreeMap<Var, usize>,
+    fns: BTreeMap<Var, &'a FuncDecl>,
 }
 
 struct Spec<'a> {
@@ -374,18 +374,18 @@ struct Spec<'a> {
     args: Vec<Ty>,
     ret: Ty,
     ok: bool,
-    uses: Uses,
+    uses: Uses<'a>,
     /// The whole C function `tw<k>`.
     c: String,
 }
 
 /// A loop with typed code: `tr<k>`.
-pub(super) struct Region {
+pub(super) struct Region<'a> {
     k: usize,
     range: bool,
     /// The scopes open at the loop, outermost (its file's top level) first.
     stack: Vec<Scope>,
-    uses: Uses,
+    uses: Uses<'a>,
     /// Its C locals and its code, between the entry's checks and `done:`.
     decls: String,
     code: String,
@@ -435,7 +435,7 @@ pub(super) struct Plan<'a> {
     specs: Vec<Spec<'a>>,
     spec_of: HashMap<(usize, Vec<Ty>), usize>,
     /// By the loop, in the order of `Region.k`.
-    regions: IndexMap<usize, Region>,
+    regions: IndexMap<usize, Region<'a>>,
     statics: RefCell<BTreeMap<Var, usize>>,
 }
 
@@ -884,13 +884,13 @@ impl<'a> Plan<'a> {
     }
 
     /// The loop statement's typed code, if it has some.
-    pub(super) fn region(&self, s: &Stmt) -> Option<&Region> {
+    pub(super) fn region(&self, s: &Stmt) -> Option<&Region<'a>> {
         self.regions.get(&addr(s))
     }
 
     /// Everything a unit's entry checks: the globals and the called names of it and of every
     /// function it may call.
-    fn closure(&self, own: &Uses) -> Uses {
+    fn closure(&self, own: &Uses<'a>) -> Uses<'a> {
         let mut all = own.clone();
         let mut todo: Vec<usize> = own.callees.iter().copied().collect();
         let mut seen: HashSet<usize> = todo.iter().copied().collect();
@@ -934,15 +934,14 @@ impl<'a> Plan<'a> {
             o.push_str(&self.specs[k].c);
         }
         // The entries: each checks what its code assumes, loads, runs and writes back.
-        let entry_checks = |o: &mut String, u: &Uses, frame_of: &str, fx: &mut dyn FnMut(&'a FuncDecl) -> String| {
+        let entry_checks = |o: &mut String, u: &Uses<'a>, frame_of: &str, fx: &mut dyn FnMut(&'a FuncDecl) -> String| {
             for &v in &u.globals {
                 let t = self.guess(v);
                 let k = if u.written.contains(&v) { format!(" || {frame_of}->s[{}].konst", v.1) } else { String::new() };
                 let _ = writeln!(o, "    if ({frame_of}->s[{}].t != {}{k}) return 0;", v.1, tag(t));
             }
             for (&v, &d) in &u.fns {
-                // SAFETY: `d` is the address of a `FuncDecl` of the program, which outlives this.
-                let sym = fx(unsafe { &*(d as *const FuncDecl) });
+                let sym = fx(d);
                 let _ = writeln!(o, "    if ({frame_of}->s[{0}].t != T_FUNC || ((Func *){frame_of}->s[{0}].o)->fn != {sym}) return 0;", v.1);
             }
         };
@@ -1037,7 +1036,7 @@ impl Plan<'_> {
     }
 }
 
-impl Region {
+impl Region<'_> {
     /// The call that runs it, given the C of its names' places (by the hops from the loop and
     /// the slot) and of its file's frame; `lo`/`hi` a range's bounds.
     pub(super) fn call(&self, place: &mut dyn FnMut(u32, u32) -> String, module: &str, lo: &str, hi: &str) -> String {
@@ -1131,7 +1130,7 @@ struct W<'p, 'a> {
     ret: Ty,
     result: R<()>,
     wants: Vec<(&'a FuncDecl, Vec<Ty>)>,
-    uses: Uses,
+    uses: Uses<'a>,
     code: String,
     temps: Vec<Ty>,
     /// The loops open, and the braces.
@@ -1660,7 +1659,7 @@ impl<'p, 'a> W<'p, 'a> {
             }
             (xs[i], ts[i]) = self.ex(x)?;
         }
-        self.uses.fns.insert(v, addr(d));
+        self.uses.fns.insert(v, d);
         if ts.contains(&Ty::Bot) {
             return Some(("0".into(), Ty::Bot));
         }

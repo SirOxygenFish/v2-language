@@ -2072,7 +2072,7 @@ pub(crate) fn pend_panic(payload: Box<dyn std::any::Any + Send>) {
     let _ = PENDING_ANY.try_with(|a| a.set(true));
 }
 
-unsafe extern "C" fn host_last_error() -> *const c_char {
+extern "C" fn host_last_error() -> *const c_char {
     LAST_ERROR.try_with(|e| e.borrow().as_ptr()).unwrap_or(c"".as_ptr())
 }
 

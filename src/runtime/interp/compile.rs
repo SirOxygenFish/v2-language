@@ -123,7 +123,7 @@ struct Scope {
 
 /// What a failing op unwinds through: the walker's Rust locals at that point.
 #[derive(Clone, Copy)]
-enum Live {
+enum Live<'a> {
     Temp(u16),
     /// A call of `argc` arguments with `n` evaluated so far, its callee in `f`.
     Call { f: u16, n: u16, argc: u16 },
@@ -150,7 +150,7 @@ enum Live {
     Kept { first: u16, n: u16 },
     /// A `try`'s body or catch body: errors go to `handler`; an early exit runs `finally`
     /// first, compiled where the `try` is (`open` scopes, `loops` and `next_local` then).
-    Try { handler: u16, finally: Option<*const Body>, open: u16, loops: u16, next_local: u16 },
+    Try { handler: u16, finally: Option<&'a Body>, open: u16, loops: u16, next_local: u16 },
 }
 
 struct Loop {
@@ -162,7 +162,7 @@ struct Loop {
 }
 
 #[derive(Default)]
-struct Compiler {
+struct Compiler<'a> {
     /// The function scope's registers (none for a loop region).
     fn_len: u16,
     /// A loop region (`compile_region`): `return` leaves it as a flow for the walker.
@@ -182,7 +182,7 @@ struct Compiler {
     handlers: Vec<(u32, u16)>,
     scopes: Vec<(u16, Layout, Vec<bool>)>,
     open: Vec<Scope>,
-    live: Vec<Live>,
+    live: Vec<Live<'a>>,
     loops: Vec<Loop>,
     next_local: u16,
     nlocals: u16,
@@ -203,8 +203,8 @@ const TOO_DEEP: Why = Why::Unsupported("nested too deeply to compile here");
 const TOO_BIG: Why = Why::Unsupported("too big to compile");
 const MAX_OPS: usize = 1 << 16;
 
-impl Compiler {
-    fn new(decl: &FuncDecl, framed: bool) -> Result<Compiler, Why> {
+impl<'a> Compiler<'a> {
+    fn new(decl: &FuncDecl, framed: bool) -> Result<Compiler<'a>, Why> {
         let below = match &decl.body {
             FuncBody::Block(b) => need_stmts(&b.stmts),
             FuncBody::Expr(_) => 0,
@@ -236,7 +236,7 @@ impl Compiler {
     }
 
     /// A compiler for `nlocals` registers of scopes, the first `fn_len` the function's own.
-    fn with(nlocals: usize, fn_len: u16) -> Result<Compiler, Why> {
+    fn with(nlocals: usize, fn_len: u16) -> Result<Compiler<'a>, Why> {
         if nlocals > 30_000 {
             return Err(Why::Unsupported("too many locals"));
         }
@@ -477,7 +477,7 @@ impl Compiler {
 
     /// A literal's items or a call's arguments evaluated into the registers from `first` on, counted in `live`. (An
     /// error drops a literal's so far as the walker's vector or map drops them: in order.)
-    fn items<'e>(&mut self, first: u16, live: Live, items: impl Iterator<Item = &'e Expr>) -> Result<(), Why> {
+    fn items<'e>(&mut self, first: u16, live: Live<'a>, items: impl Iterator<Item = &'e Expr>) -> Result<(), Why> {
         self.next_temp = first;
         self.live.push(live);
         for (i, x) in items.enumerate() {
@@ -1006,7 +1006,7 @@ impl Compiler {
     // -- statements -------------------------------------------------------------------------------
 
     /// A body's statements, its `func`s made first (5.6); the walker makes those of framed code's own scope.
-    fn stmts(&mut self, stmts: &[Stmt]) -> Result<(), Why> {
+    fn stmts(&mut self, stmts: &'a [Stmt]) -> Result<(), Why> {
         let made = self.framed && self.open.len() == 1;
         for s in stmts.iter().filter(|_| !made) {
             if let StmtKind::Func(decl) = &s.kind {
@@ -1023,7 +1023,7 @@ impl Compiler {
     }
 
     /// A body: in a scope of its own when it has a frame (5.6).
-    fn body(&mut self, b: &Body) -> Result<(), Why> {
+    fn body(&mut self, b: &'a Body) -> Result<(), Why> {
         match &b.layout {
             Some(layout) => {
                 let s = self.open_scope(layout)?;
@@ -1074,8 +1074,7 @@ impl Compiler {
                     // Leaving a `try` early: its finally, the outcome (`pending`) waiting (5.8).
                     self.emit(Op::StopIfInterrupted);
                     if let Some(f) = finally {
-                        // SAFETY: the body is in the AST the compiled function owns.
-                        self.finally_at(unsafe { &*f }, idx, open, loops, next_local, pending)?;
+                        self.finally_at(f, idx, open, loops, next_local, pending)?;
                     }
                 }
                 Live::Scope(s) => {
@@ -1100,7 +1099,7 @@ impl Compiler {
 
     /// A `finally` compiled for an early exit from inside its `try`: as if where the `try` is
     /// (what was live inside it is let go of by now), the exit's value (`pending`) live.
-    fn finally_at(&mut self, f: &Body, live: usize, open: u16, loops: u16, next_local: u16, pending: Option<u16>) -> Result<(), Why> {
+    fn finally_at(&mut self, f: &'a Body, live: usize, open: u16, loops: u16, next_local: u16, pending: Option<u16>) -> Result<(), Why> {
         let live_tail = self.live.split_off(live);
         let open_tail = self.open.split_off(open as usize);
         let loops_tail = self.loops.split_off(loops as usize);
@@ -1124,7 +1123,7 @@ impl Compiler {
         u16::try_from(self.handlers.len() - 1).map_err(|_| TOO_BIG)
     }
 
-    fn stmt(&mut self, s: &Stmt) -> Result<(), Why> {
+    fn stmt(&mut self, s: &'a Stmt) -> Result<(), Why> {
         if super::vm::stack_too_deep() {
             return Err(TOO_DEEP);
         }
@@ -1448,8 +1447,7 @@ impl Compiler {
             StmtKind::Try { body, catch, finally } => {
                 // `exec_try` (5.8): the error, kept while a catch or finally runs, in `perr`.
                 let perr = self.alloc()?;
-                let fin = finally.as_ref().map(|b| b as *const Body);
-                let level = |c: &Self, handler| Live::Try { handler, finally: fin, open: c.open.len() as u16, loops: c.loops.len() as u16, next_local: c.next_local };
+                let level = |c: &Self, handler| Live::Try { handler, finally: finally.as_ref(), open: c.open.len() as u16, loops: c.loops.len() as u16, next_local: c.next_local };
                 let h_body = self.handler(perr)?;
                 self.live.push(level(self, h_body));
                 self.body(body)?;

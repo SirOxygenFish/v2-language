@@ -1112,13 +1112,13 @@ unsafe extern "C" fn host_next(id: u64, at: V2At, out: *mut V2Buf) -> c_int {
 }
 
 /// `a == b` of two values that stay here (5.2).
-unsafe extern "C" fn host_eq(a: u64, b: u64) -> c_int {
+extern "C" fn host_eq(a: u64, b: u64) -> c_int {
     let done = std::panic::catch_unwind(|| matches!(crate::runtime::ops::eq(&kept(a), &kept(b)), Ok(true)) as c_int);
     done.unwrap_or_else(|_| crate::engines::process::exit_now(101))
 }
 
 /// The compiled code let go of a value this runtime kept for it.
-unsafe extern "C" fn host_release(id: u64) {
+extern "C" fn host_release(id: u64) {
     let v = STATE.try_with(|s| {
         let mut s = s.try_borrow_mut().ok()?;
         let i = (id as usize).wrapping_sub(1);
@@ -1133,19 +1133,19 @@ unsafe extern "C" fn host_release(id: u64) {
 
 /// The compiled code found its output's reader gone (6.5): the languages stop at once, no
 /// `bye`, and the run folder goes.
-unsafe extern "C" fn host_stop(code: c_int) {
+extern "C" fn host_stop(code: c_int) {
     crate::engines::process::exit_now(code)
 }
 
 /// Where the compiled code would run a catch or finally, print a diagnostic or touch a file after
 /// an interrupt: it stops, as the run's interpreter does (6.5).
-unsafe extern "C" fn host_stopped() {
+extern "C" fn host_stopped() {
     crate::engines::process::stop_if_interrupted()
 }
 
 /// The compiled program's `input(echo: false)`: the run's own `EchoOff`, which Ctrl+C's and
 /// Ctrl+Z's paths know about (6.5).
-unsafe extern "C" fn host_echo(off: c_int) -> c_int {
+extern "C" fn host_echo(off: c_int) -> c_int {
     let done = std::panic::catch_unwind(|| crate::runtime::builtins::program_echo(off != 0) as c_int);
     done.unwrap_or_else(|_| crate::engines::process::exit_now(101))
 }
@@ -1205,7 +1205,7 @@ impl Drop for ForkLock {
 /// What a compiled block's library or the C runtime holds for stdout, written before the
 /// compiled code's next write, as `Out` does before the run's (16.7): 0, `EPIPE` (the reader went
 /// away), the errno, or -1 (a library's own stream failed: `flush_native`'s message).
-unsafe extern "C" fn host_flush_native() -> c_int {
+extern "C" fn host_flush_native() -> c_int {
     let done = std::panic::catch_unwind(|| match crate::ffi::call::flush_native() {
         Ok(()) => 0,
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => libc::EPIPE,
@@ -1960,9 +1960,9 @@ mod tests {
         let Value::Error(same) = decode(sm, &back) else { panic!("an error") };
         assert!(Rc::ptr_eq(&same, &e));
         // Released, the id is free for the next value kept.
-        unsafe { host_release(id) };
+        host_release(id);
         assert_eq!(keep(Value::Int(1)), id);
-        unsafe { host_release(id) };
+        host_release(id);
     }
 
     static RELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
