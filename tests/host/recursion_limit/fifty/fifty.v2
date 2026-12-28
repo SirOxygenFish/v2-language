@@ -1,0 +1,24 @@
+// recursion_limit = 50: 50 calls in progress at once by every road, and no 51st (DOCS 14).
+import "../fixtures/roads.v2" as roads
+for name, road in roads.all {
+    print(name, road(49), road(50))
+    try { print(road(51)) } catch e { print(e.type, e.message) }
+}
+// Caught, it is over: as many calls again. The trace has the 50 and the top level.
+for i in 0..3 {
+    try { roads.itself(51) } catch e { print(roads.itself(50), len(e.trace)) }
+}
+// A file's top level is a call too while it runs.
+func imports(n) {
+    if n == 1 {
+        import "../fixtures/top.v2" as top
+        return top.v
+    }
+    return imports(n - 1)
+}
+try { print(imports(50)) } catch e { print(e.type, e.message) }
+print(imports(49))
+// On plain numbers, which a built program computes as C's own (INTERNALS 23.2).
+func plain(n) { return n == 1 ? 1 : 1 + plain(n - 1) }
+print(plain(49), plain(50))
+try { print(plain(51)) } catch e { print(e.type, e.message) }

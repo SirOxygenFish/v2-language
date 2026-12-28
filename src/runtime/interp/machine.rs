@@ -40,7 +40,7 @@ struct St {
     calls_at: u64,
     depth_limit: usize,
     epoch: *const u64,
-    /// The VM's state (`vm::words`), and where machine code's activations go on (`jit::rets`).
+    /// The VM's state (`vm::words`), and where machine code's activations go on (its `rets`).
     vm: *mut super::vm::Vm,
     rets: *mut *const u8,
     interrupted: *const bool,
@@ -1001,7 +1001,7 @@ extern "C" fn call(st: &mut St, pc: u64, cache: *mut Cache, after: *const u8) ->
                     };
                 }
             }
-            // SAFETY: the activation just pushed is below 5.9's limit (`jit::rets`' size).
+            // SAFETY: the activation just pushed is below 5.9's limit (`Vm.rets`' size).
             unsafe { *st.rets.add((*st.interp).vm.depth() - 1) = after };
             m.ran();
             go(st, next);
@@ -1151,10 +1151,9 @@ impl Interp {
         let floor = self.vm.depth();
         let stack_used = self.stack_base.saturating_sub(super::stack_here());
         let calls_at = self.calls.len();
-        // `enter_compiled`'s two checks: under 10,000 calls, and the stack they would take.
-        self.room_for_activations();
-        let depth_limit = super::MAX_CALLS.saturating_sub(calls_at).min(self.stack_limit.saturating_sub(stack_used) / super::vm::VM_FRAME);
-        let rets = jit::rets(super::MAX_CALLS);
+        // `enter_compiled`'s two checks: under the recursion limit, and the stack they would take.
+        let depth_limit = self.max_calls.saturating_sub(calls_at).min(self.stack_limit.saturating_sub(stack_used) / super::vm::VM_FRAME);
+        let rets = self.room_for_activations();
         let ascii = self.chars.known();
         let interp = self as *mut Interp;
         St {

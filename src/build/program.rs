@@ -119,7 +119,7 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
     }
     // A build a run started: only of the files that run hashed (one may have changed since).
     if let Some(exe) = for_run {
-        if super::runs::name(&sm, file).is_none_or(|n| exe.file_name() != Some(n.as_ref())) {
+        if super::runs::name(&sm, file, cfg.recursion_limit()).is_none_or(|n| exe.file_name() != Some(n.as_ref())) {
             return super::runs::CHANGED;
         }
     }
@@ -127,6 +127,7 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
     gen.carried = carried;
     // A build a run started (23.5): each file's folder is script_dir(), as in the run.
     gen.absolute_dirs = for_run.is_some();
+    gen.max_calls = cfg.recursion_limit();
     // The file each import statement finds.
     let entry = &sm.file(file).path;
     let finds = outcomes.iter().filter_map(|(&at, found)| match found {
@@ -309,6 +310,7 @@ enum Failure {
 /// the build's temp folder, and what that run used goes into `out` too; returned is what to say
 /// about it.
 fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>, carry: Option<&[(String, Vec<u8>)]>, packing: Option<&Packing>) -> Result<(String, Option<String>), Failure> {
+    let max_calls = cfg.recursion_limit();
     let reg = crate::engines::registry::Registry::real(cfg, crate::engines::resolve::CacheMode::ReadWrite);
     let cc: Vec<OsString> = match reg.resolve_tag("c") {
         Ok(e) => e.argv.clone(),
@@ -403,7 +405,7 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
     if let (Some(entries), Some(packing)) = (carry, packing) {
         let exe = tmp.join("trial");
         let trial = [entries, &[("trial".to_string(), packing.script.as_os_str().as_encoded_bytes().to_vec())]].concat();
-        carry_in_place(&prog, &trial, None, &exe).map_err(|e| unwritten(&exe, e))?;
+        carry_in_place(&prog, &trial, None, max_calls, &exe).map_err(|e| unwritten(&exe, e))?;
         chosen = Some(packing.trial(&exe).map_err(Failure::NotPacked)?);
     }
     match carry {
@@ -411,10 +413,10 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         Some(entries) if chosen.as_ref().is_some_and(super::packed::Chosen::any) => {
             // Made in the temp folder: a build that is ended while it compresses leaves nothing beside `out`.
             let whole = tmp.join("whole");
-            carry_in_place(&prog, entries, chosen.as_ref(), &whole).map_err(|e| unwritten(&whole, e))?;
+            carry_in_place(&prog, entries, chosen.as_ref(), max_calls, &whole).map_err(|e| unwritten(&whole, e))?;
             put_in_place(&whole, out)
         }
-        Some(entries) => carry_in_place(&prog, entries, None, out),
+        Some(entries) => carry_in_place(&prog, entries, None, max_calls, out),
     }
     .map_err(|e| unwritten(out, e))?;
     // After the program: a build that made none adds nothing.
@@ -440,7 +442,7 @@ fn put_in_place(prog: &Path, out: &Path) -> std::io::Result<()> {
 /// `put_in_place` for a program that carries the runtime (23.6): this `v2` as it is on disk,
 /// then the packed files (23.7), the payload (`prog`, the shared object, `entries` and the packed
 /// files' list), and the trailer.
-fn carry_in_place(prog: &Path, entries: &[(String, Vec<u8>)], packed: Option<&super::packed::Chosen>, out: &Path) -> std::io::Result<()> {
+fn carry_in_place(prog: &Path, entries: &[(String, Vec<u8>)], packed: Option<&super::packed::Chosen>, max_calls: usize, out: &Path) -> std::io::Result<()> {
     use std::io::{Read, Seek, Write};
     place(prog, out, |from, to| {
         std::io::copy(&mut std::fs::File::open(std::env::current_exe()?)?, to)?;
@@ -451,7 +453,7 @@ fn carry_in_place(prog: &Path, entries: &[(String, Vec<u8>)], packed: Option<&su
         let all: Vec<(String, Vec<u8>)> = std::iter::once(("prog.so".to_string(), so)).chain(entries.iter().cloned()).chain(list.map(|l| ("packed".to_string(), l))).collect();
         let payload = super::carried::pack(&all);
         to.write_all(&payload)?;
-        to.write_all(&super::carried::trailer(offset, &payload))
+        to.write_all(&super::carried::trailer(offset, &payload, max_calls))
     })
 }
 
@@ -990,6 +992,8 @@ struct Gen<'a> {
     typed: super::typed::Plan<'a>,
     /// A program a run builds (23.5): `script_dir()` each file's own folder, not the program's.
     absolute_dirs: bool,
+    /// The project's recursion limit (5.9).
+    max_calls: usize,
     /// The program carries the runtime (23.6): it has blocks, and its code is a shared object.
     carried: bool,
     /// The most stack a call of each function's general code takes (`fx<n>`, by the
@@ -1030,6 +1034,7 @@ impl<'a> Gen<'a> {
             f: Fun::default(),
             typed: super::typed::Plan::default(),
             absolute_dirs: false,
+            max_calls: 0,
             carried: false,
             frames: HashMap::new(),
         }
@@ -1802,7 +1807,7 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "static const ModuleDef MODULES[] = {{{}}};", self.module_defs.join(", "));
         let _ = writeln!(
             out,
-            "static const Program PROGRAM = {{{}, S, {}, FILES, SITES, NAMES, HINTS, {}, BUILTINS_, &BL, {{{}, {}, {{0}}, {}, {}}}, {}, MODULES}};",
+            "static const Program PROGRAM = {{{}, S, {}, FILES, SITES, NAMES, HINTS, {}, BUILTINS_, &BL, {{{}, {}, {{0}}, {}, {}}}, {}, MODULES, {}}};",
             self.strs.len(),
             self.files.len(),
             bnames.len(),
@@ -1810,7 +1815,8 @@ impl<'a> Gen<'a> {
             methods[1],
             methods[2],
             methods[3],
-            self.module_defs.len()
+            self.module_defs.len(),
+            self.max_calls
         );
         if self.carried {
             // What the runtime's entry (`v2_carried`, host.c) runs, and each file's id in the

@@ -1,0 +1,7 @@
+// recursion_limit = 1: one call at a time, a callback too (DOCS 14).
+import "../fixtures/roads.v2" as roads
+for name, road in roads.all {
+    print(name, road(1))
+    try { print(road(2)) } catch e { print(e.type, e.message) }
+}
+print([1, 2].map(x => x + 1), roads.itself(1))

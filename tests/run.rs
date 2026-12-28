@@ -4542,6 +4542,27 @@ fn a_script_runs_as_its_program_from_the_next_start() {
     assert_eq!(programs(), rebuilt);
 }
 
+/// 23.5: the recursion limit is in the name of a run's cached program, so no run gets a program that was built with another.
+#[test]
+fn a_cached_program_has_the_recursion_limit_of_the_v2_toml() {
+    let home = home_with(&[("app.v2", "let n = 0\nfunc down() {\n    n += 1\n    down()\n}\ntry { down() } catch e { print(n, e.message) }\n")]);
+    let runs = home.0.join(".v2").join("cache").join("run");
+    let programs = || -> Vec<PathBuf> { std::fs::read_dir(&runs).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
+    let mut last = Vec::new();
+    for (toml, limit) in [("", 10_000), ("recursion_limit = 50\n", 50), ("recursion_limit = 100_000\n", 100_000), ("", 10_000)] {
+        std::fs::write(home.0.join("v2.toml"), toml).unwrap();
+        let run = || run_in_home(&home.0, &["app.v2"], &[("V2_TEST_BUILT_RUN", "now".as_ref())]);
+        let want = (Some(0), format!("{limit} maximum call depth ({limit}) exceeded\n"), String::new());
+        assert_eq!(run(), want, "{toml:?}");
+        let program = programs();
+        assert!(program.len() == 1 && program != last, "{toml:?}: {program:?} after {last:?}");
+        // The program of this limit is what the next run is.
+        assert_eq!(run(), want, "{toml:?} again");
+        assert_eq!(programs(), program, "{toml:?} again");
+        last = program;
+    }
+}
+
 /// 10.6 (security review): under umask 002 the build and run caches came out group-writable
 /// (0775), and `v2 app.v2` ran whatever program was in `run/`. Every cache folder is owner-only
 /// now, one left 0775 by an older V2 too (18.1).
@@ -4714,6 +4735,58 @@ fn a_built_programs_stack_leaves_its_values_room() {
         let (code, stdout, stderr) = finish(with_limit(program_command(&home.0.join("room"), &home.0).current_dir(&home.0), libc::RLIMIT_AS, kb << 10));
         assert_eq!((code, &*stdout), (Some(1), "9999 300000\n"), "{kb} KB: {stderr}");
         assert!(stderr.contains("RecursionError: maximum call depth (10000) exceeded"), "{kb} KB: {stderr}");
+    }
+}
+
+/// 18.2, 23.1, 23.6: a built program, one with V2's runtime in it too, keeps the recursion limit of the v2.toml it was built
+/// with, whatever is beside it later. Its stack goes by the limit, as a run's does (1.3).
+#[test]
+fn a_built_program_keeps_its_recursion_limit() {
+    let src = "let n = 0\nfunc down() {\n    n += 1\n    down()\n}\ntry { down() } catch e { print(n, e.message) }\n\
+               let size = read_file(\"/proc/self/status\").split(\"VmSize:\")[1].split(\"kB\")[0]\nprint(int(size.trim()) > 4000000)\n";
+    let home = home_with(&[("plain.v2", src), ("blocks.v2", &format!("{src}let carried = has_lang(\"sh\")\n"))]);
+    for (limit, big) in [(50, false), (10_000, false), (100_000, true), (1_000_000, true)] {
+        let toml = home.0.join("v2.toml");
+        let want = (Some(0), format!("{limit} maximum call depth ({limit}) exceeded\n{big}\n"), String::new());
+        for name in ["plain", "blocks"] {
+            std::fs::write(&toml, format!("recursion_limit = {limit}\n")).unwrap();
+            assert_eq!(run_in_home(&home.0, &[&format!("{name}.v2")], &[]), want, "{name} run");
+            ok(run_in_home(&home.0, &["build", &format!("{name}.v2")], &[]));
+            std::fs::write(&toml, "recursion_limit = 60\n").unwrap();
+            assert_eq!(run_built(&home, name, &[]), want, "{name} built, beside another limit");
+            std::fs::remove_file(&toml).unwrap();
+            assert_eq!(run_built(&home, name, &[]), want, "{name} built, beside none");
+        }
+    }
+}
+
+/// 5.9: a memory limit of the shell (ulimit -v) can leave no stack for the calls that recursion_limit allows: an endless
+/// recursion ends in V2's error there too, which says so and doesn't name the setting: a higher one would change nothing.
+#[test]
+fn a_high_recursion_limit_under_a_memory_limit_ends_in_v2s_error() {
+    let src = "func down(n) { return 1 + down(n + 1) }\nprint(down(0))\n";
+    let home = home_with(&[("v2.toml", "recursion_limit = 1000000\n"), ("plain.v2", src), ("blocks.v2", &format!("{src}print(has_lang(\"sh\"))\n"))]);
+    for name in ["plain.v2", "blocks.v2"] {
+        ok(run_in_home(&home.0, &["build", name], &[]));
+    }
+    let run = |program: &str, mb: u64| {
+        let mut cmd = if program == "run" { v2_command(&home.0) } else { program_command(&home.0.join(program), &home.0) };
+        if program == "run" {
+            cmd.arg("plain.v2");
+        }
+        let (code, stdout, stderr) = finish(with_limit(cmd.current_dir(&home.0), libc::RLIMIT_AS, mb << 20));
+        let first = stderr.lines().next().unwrap_or_default();
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{program}, {mb} MB: {stderr}");
+        assert!(first.contains("RecursionError: maximum call depth exceeded at ") && first.ends_with(" calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack"), "{program}, {mb} MB: {stderr}");
+        assert!(stderr.matches("\n  hint: ").count() == 1 && !stderr.contains("recursion_limit"), "{program}, {mb} MB: {stderr}");
+    };
+    // The small ones are where a built program's stack and its values just fit.
+    for mb in (16..40).step_by(2).chain([100]) {
+        run("plain", mb);
+    }
+    run("blocks", 100);
+    for mb in [100, 1000, 5000] {
+        run("run", mb);
     }
 }
 
@@ -6278,8 +6351,7 @@ fn deep_recursion_then_a_long_chain_is_a_recursion_error() {
         );
         let (code, stdout, stderr) = run_generated("chain.v2", &src);
         assert_eq!(code, Some(0), "depth {depth}: {stderr}");
-        let recursion = "RecursionError: maximum call depth (10000) exceeded\n";
-        assert!(stdout == recursion || stdout.trim().parse::<i64>().is_ok(), "depth {depth}: {stdout:?}");
+        assert!(stdout.starts_with("RecursionError: maximum call depth ") || stdout.trim().parse::<i64>().is_ok(), "depth {depth}: {stdout:?}");
     }
 }
 
@@ -8986,6 +9058,22 @@ fn every_code_as_machine_code_does_what_the_vm_does() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_NO_VM, V2_TEST_NO_JIT and V2_TEST_JIT_ALL switches exist in debug builds only")]
+fn the_recursion_limit_is_the_same_however_the_code_runs() {
+    // INTERNALS 5.9: the walker, the VM and machine code stop at the same call. (The walker's calls use V2's own stack,
+    // which a debug build fills after some 4,000 of them.)
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host/recursion_limit");
+    for (switch, tests) in [("V2_TEST_NO_VM", &["one", "fifty"][..]), ("V2_TEST_NO_JIT", &["one", "fifty", "hundred_thousand"]), ("V2_TEST_JIT_ALL", &["one", "fifty", "hundred_thousand"])] {
+        for name in tests {
+            let dir = dir.join(name);
+            let (code, stdout, stderr) = finish(Command::new(BIN).arg(format!("{name}.v2")).current_dir(&dir).env(switch, "1"));
+            let want = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("the test's output");
+            assert_eq!((code, stdout), (Some(0), want), "{switch} {name}: {stderr}");
+        }
+    }
+}
+
+#[test]
 #[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_PANIC_STEP trigger exists in debug builds only")]
 fn a_panic_under_machine_code_exits_101() {
     // INTERNALS 6.5: a panic is one line and exit 101, never an abort, also when it happens in a
@@ -9778,14 +9866,14 @@ fn a_built_program_with_blocks_carries_the_runtime() {
     assert_eq!(built, (Some(4), "[\"--version\", \"build\", \"x.v2\", \"check\"]\nhello V2\nExitError 3 6\n".to_string(), String::new()));
     let (code, out, err, _) = run_with_files(&[("app.v2", src), ("v2.toml", toml)], &[&["app.v2"][..], &args[..]].concat());
     assert_eq!((code, out, err), built, "the run does the same");
-    // The file: this v2's bytes, the payload, and the trailer that says where the payload is
-    // and what its bytes sum to.
+    // The file: this v2's bytes, the payload, and the trailer that says where the payload is,
+    // what its bytes sum to, and the recursion limit.
     let (v2, app) = (std::fs::read(BIN).unwrap(), std::fs::read(home.0.join("app")).unwrap());
-    assert!(app.len() > v2.len() + 32 && app[..v2.len()] == v2[..], "the program starts with this v2");
-    let tail = &app[app.len() - 32..];
+    assert!(app.len() > v2.len() + 40 && app[..v2.len()] == v2[..], "the program starts with this v2");
+    let tail = &app[app.len() - 40..];
     let field = |i: usize| u64::from_le_bytes(tail[i..i + 8].try_into().unwrap());
     let (offset, len) = (field(0), field(8));
-    assert_eq!((offset, offset + len + 32, &tail[24..]), (v2.len() as u64, app.len() as u64, &b"V2CARRY1"[..]));
+    assert_eq!((offset, offset + len + 40, field(24), &tail[32..]), (v2.len() as u64, app.len() as u64, 10_000, &b"V2CARRY1"[..]));
     let payload = &app[offset as usize..(offset + len) as usize];
     assert_eq!(field(16), payload_sum(payload));
     let has = |needle: &[u8]| payload.windows(needle.len()).any(|w| w == needle);
@@ -9851,7 +9939,7 @@ fn a_v2_without_a_trailer_starts_as_before() {
     let version = String::from_utf8(Command::new(BIN).arg("--version").output().unwrap().stdout).unwrap();
     assert!(version.starts_with("v2 "), "{version}");
     let size = v2.len() as u64;
-    let trailer = |offset: u64, payload: &[u8]| [&offset.to_le_bytes()[..], &(payload.len() as u64).to_le_bytes()[..], &payload_sum(payload).to_le_bytes()[..], &b"V2CARRY1"[..]].concat();
+    let trailer = |offset: u64, payload: &[u8]| [&offset.to_le_bytes()[..], &(payload.len() as u64).to_le_bytes()[..], &payload_sum(payload).to_le_bytes()[..], &10_000u64.to_le_bytes()[..], &b"V2CARRY1"[..]].concat();
     const CHANGED: &str = "v2: this program can't start: its file was cut short or changed: copy or build it again\n";
     let start = |name: &str, added: &[u8], args: &[&str]| {
         let path = home.0.join(name);
@@ -9902,7 +9990,7 @@ fn a_built_program_cut_short_or_changed_doesnt_start() {
     assert_eq!(start("cut1", &app[..app.len() - 1]), refused);
     assert_eq!(start("cut40", &app[..app.len() - 40]), refused);
     // One byte of the carried source, and of the compiled code.
-    let offset = u64::from_le_bytes(app[app.len() - 32..app.len() - 24].try_into().unwrap()) as usize;
+    let offset = u64::from_le_bytes(app[app.len() - 40..app.len() - 32].try_into().unwrap()) as usize;
     let source = app.windows(13).rposition(|w| w == b"print(@sh { e").expect("the source is in the payload");
     for (name, at) in [("source", source + 3), ("code", offset + 5000)] {
         let mut changed = app.clone();

@@ -1,0 +1,12 @@
+// Without a setting 10,000 calls may be in progress at once: the next one is a RecursionError that
+// says so, and what to do about it (DOCS 3.8, 14, INTERNALS 5.9).
+import "./fixtures/roads.v2" as roads
+for name, road in roads.plain {
+    print(name, road(9999), road(10000))
+    try { print(road(10001)) } catch e { print(e.type, e.message) }
+}
+try { roads.itself(10001) } catch e { print(e.hint) }
+// On plain numbers, which a built program computes as C's own (INTERNALS 23.2).
+func plain(n) { return n == 1 ? 1 : 1 + plain(n - 1) }
+print(plain(9999), plain(10000))
+try { print(plain(10001)) } catch e { print(e.type, e.message) }

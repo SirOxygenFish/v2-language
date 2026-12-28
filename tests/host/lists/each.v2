@@ -58,7 +58,7 @@ for k in 0..2 {
 }
 print([1, 2].map((a, b = 10) => a + b), [1, 2].map((...r) => len(r)))
 func deeper(x) { return [x + 1].map(deeper) }
-for k in 0..2 { try { deeper(0) } catch e { print(e.message) } }
+for k in 0..2 { try { deeper(0) } catch e { print(e.type) } }
 print([1, 2].map(x => [x].map(y => y + 1)[0]))
 
 // Functions made for each item.

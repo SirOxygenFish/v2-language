@@ -609,7 +609,9 @@ let shout = s => {                           // => { } holds statements
 - Functions are values: pass them around, store them in lists and dicts, return them.
 - Closures capture variables, not copies. Each loop iteration gets its own variable, so
   `() => i` made inside `for i in 0..3` remembers that iteration's `i`.
-- Deep recursion stops with a `RecursionError` instead of crashing.
+- Deep recursion stops with a `RecursionError` instead of crashing: at most 10,000 calls can be in
+  progress at once, or as many as the project's `recursion_limit` says
+  ([chapter 14](#14-project-file-v2toml)).
 
 ### 3.9 Errors
 
@@ -2585,6 +2587,8 @@ the `v2.toml`, and a `venv` or a command's first word that starts with `~` is in
 nothing else is expanded, `$HOME` included.
 
 ```toml
+recursion_limit = 10000           # how many calls can be in progress at once (default 10000)
+
 [lang.py]
 # program = "/usr/bin/python3.12"  # skips auto-detection
 startup_timeout = 30              # seconds to wait for its worker to start (default 30; 0 = no limit)
@@ -2601,6 +2605,12 @@ flags = ["-C", "opt-level=3"]
 [python]
 venv = ".venv"                    # use this virtual environment
 ```
+
+`recursion_limit` is a whole number from 1 to 1,000,000 and goes above the first `[section]`; one call
+more is a `RecursionError`. A recursion without an end meets any limit: raise it only for one that has
+to go that deep. The calls in progress take memory, by what the function does: with 100,000 of them a
+script took 28 to 580 MB on my computer, a built program 3 to 310 MB. A million can fill V2's stack
+(4 GB) first, which the error then says. A program made by `v2 build` keeps the limit it was built with.
 
 A call that runs past `call_timeout` raises `TimeoutError`. Only time spent in that language
 counts: while it waits on a V2 function or another language it called, its clock stops. For a
@@ -2713,7 +2723,8 @@ runs the blocks. So for such a program:
   for it, and its blocks raise the `LangNotFoundError` a run raises there. For a language that
   was built, `has_lang` is `true`.
 - It reads the `v2.toml` in its own folder, or above it, as a script there would: a
-  `[lang.<tag>]` table its blocks use must be there too, a `build:` one included.
+  `[lang.<tag>]` table its blocks use must be there too, a `build:` one included. Only the
+  `recursion_limit` is that of the build.
 - Every argument is the program's: `./app --version` gives `args()` `["--version"]`.
 - It may let go of other languages' objects at other times than a run: in another order where a
   scope or a statement ends, and a cycle (a function that keeps the variables that keep it) when
@@ -3207,9 +3218,10 @@ with `V2_INSTALL_DIR`. If an error says it of V2's cache folder, where compiled 
 
 **`Fatal process out of memory`, `memory allocation of … bytes failed`, or
 `left V2 a smaller stack`.** A memory limit is set for this shell (`ulimit -v`, common on shared
-servers). Plain scripts need little, but deep recursion needs about 300 MB, and `@js` blocks about
-1.2 GB, as Node.js reserves that much when it starts. Raise the limit (`ulimit -v unlimited`, where
-that's allowed) or ask the server's admin.
+servers). Plain scripts need little, but deep recursion needs about 300 MB (more with a higher
+`recursion_limit`: at least 1.1 GB for 100,000 calls), and `@js` blocks about 1.2 GB, as Node.js
+reserves that much when it starts. Raise the limit (`ulimit -v unlimited`, where that's allowed) or
+ask the server's admin.
 
 **A script hangs.** Press Ctrl+C: V2 stops it, and its Python and Node.js workers.
 
@@ -3268,9 +3280,10 @@ A script's first run is on V2's interpreter, which compiles its functions and lo
 as it goes. From the second run on, a script without blocks runs as a built program: after a run
 that took more than about 50 ms, V2 builds it in the background with your system's C compiler (`cc`,
 `gcc` or `clang`), as `v2 build` would, keeps the program in `~/.v2/cache/run`, and `v2 app.v2`
-starts that one until the script or a file it imports changes. Its output, errors and exit codes are
-the same. Scripts with blocks (or an `import` from a block or package, `extern`, `lang` or
-`has_lang`), and every script on a system without a C compiler, stay on the interpreter.
+starts that one until the script, a file it imports or the project's `recursion_limit` changes. Its
+output, errors and exit codes are the same. Scripts with blocks (or an `import` from a block or
+package, `extern`, `lang` or `has_lang`), and every script on a system without a C compiler, stay on
+the interpreter.
 
 What crossing between languages costs, on the same machine:
 

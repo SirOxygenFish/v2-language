@@ -321,6 +321,7 @@ typedef struct Program {
     MTable methods[T_DICT - T_STR + 1]; /* by kind, from T_STR on; T_FOREIGN has none */
     int nmodules;
     const ModuleDef *modules; /* 0 is the entry */
+    int max_calls;            /* the recursion limit (5.9) */
 } Program;
 
 /* -- the runtime's state ------------------------------------------------------------------------ */
@@ -974,6 +975,8 @@ extern int v2_ncalls;
 extern int v2_calls_max; /* how many v2_calls has room for, at most 5.9's limit */
 extern uintptr_t v2_stack_low; /* the stack guard (5.9): the lowest address a call may start at, 0 for none */
 #define V2_STACK_LOW ((uintptr_t)__builtin_frame_address(0) < v2_stack_low)
+extern size_t v2_stack_size; /* what the calls may use seven eighths of */
+size_t v2_stack_for(int max_calls);
 
 V v2_closure(const V2Fn *fn, Frame *env);
 void v2_hoist(Frame *env, V *slot, const V2Fn *fn);

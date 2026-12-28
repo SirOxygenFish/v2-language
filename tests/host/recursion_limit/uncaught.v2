@@ -1,0 +1,10 @@
+// exit: 1
+// stderr: uncaught.v2:9:28: RecursionError: maximum call depth (10000) exceeded
+// stderr:   hint: a function that calls itself needs a case where it stops; to go deeper on purpose, use a loop, or raise recursion_limit in v2.toml (DOCS 14)
+// stderr:   at count (uncaught.v2:9)
+// stderr:   ... the frame above repeated 9999 more times
+// stderr:   at uncaught.v2:10
+// What a recursion that never stops shows: where it is, what to do about it, and its trace
+// folded (DOCS 3.8, INTERNALS 2.4, 5.9).
+func count(n) { return 1 + count(n + 1) }
+count(0)

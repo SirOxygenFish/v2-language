@@ -389,9 +389,6 @@ thread_local! {
     /// Moves whenever a cache may have gone stale: compiled code freed (another function may be
     /// declared at its declaration's address) or machine code given up.
     static EPOCH: Cell<u64> = const { Cell::new(1) };
-    /// Where each activation that machine code pushed goes on in its caller, by the activation's
-    /// index (fewer than 5.9's 10,000 calls are ever in progress).
-    static RETS: Cell<*mut *const u8> = const { Cell::new(std::ptr::null_mut()) };
 }
 
 /// The epoch the caches are checked against.
@@ -403,16 +400,6 @@ pub fn epoch() -> *const u64 {
 #[inline]
 pub fn forget_callees() {
     let _ = EPOCH.try_with(|e| e.set(e.get() + 1));
-}
-
-/// The activations' places to go on in their callers (`RETS`), made at first use for the thread.
-pub fn rets(max: usize) -> *mut *const u8 {
-    RETS.with(|r| {
-        if r.get().is_null() {
-            r.set(Box::leak(vec![std::ptr::null(); max + 1].into_boxed_slice()).as_mut_ptr());
-        }
-        r.get()
-    })
 }
 
 /// One op's machine code to be: its stencil, its operands, and what its fast path gives up to

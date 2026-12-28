@@ -1,0 +1,11 @@
+// recursion_limit = 100000: 100,000 calls in progress at once, and no more (DOCS 14).
+import "../fixtures/roads.v2" as roads
+for name, road in roads.plain {
+    print(name, road(99999), road(100000))
+    try { print(road(100001)) } catch e { print(e.type, e.message) }
+}
+try { roads.itself(100001) } catch e { print(e.hint) }
+// On plain numbers, which a built program computes as C's own (INTERNALS 23.2).
+func plain(n) { return n == 1 ? 1 : 1 + plain(n - 1) }
+print(plain(99999), plain(100000))
+try { print(plain(100001)) } catch e { print(e.type, e.message) }

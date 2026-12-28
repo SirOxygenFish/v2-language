@@ -2,9 +2,10 @@
 //! ones, one for each size in 16 bytes. A V2 program makes and drops small values all the time (a
 //! list, a string, a closure's frame), and glibc's malloc and free were most of what one costs.
 //!
-//! The interpreter's thread has lists of its own (`mine`). Every other thread uses the shared ones,
-//! under a lock. A list that is full goes to the shared ones whole, and an empty one takes such a
-//! batch back, so blocks that one thread makes and another drops go round.
+//! The interpreter's thread and main, which reads the config, have lists of their own (`mine`).
+//! Every other thread uses the shared ones, under a lock. A list that is full goes to the shared
+//! ones whole, and an empty one takes such a batch back, so blocks that one thread makes and
+//! another drops go round.
 //!
 //! Here `unsafe` is normal: an allocator writes into memory that came back to it and gives it out
 //! again, and the compiler can't tell whose a block is meanwhile. The lists rest on one promise,
@@ -363,7 +364,7 @@ impl Shared {
     /// malloc. The free blocks of the others come back into the lists in the order they lie in: in any other one each is a
     /// cache miss, for the values made of them and at the next look. In each 64 MB (malloc's heap for a thread is made of such
     /// pieces) the free one that lies last stays: malloc would give the end of its heap to the kernel, a page fault for each 4 KB
-    /// when the next values need it. `own`: the lists of the interpreter's thread, which this is.
+    /// when the next values need it. `own`: the calling thread's lists.
     fn give_back(&mut self, own: &mut Lists) {
         for class in 1..CLASSES {
             self.each(class, own, |b| b.note(class));
@@ -404,7 +405,7 @@ impl Shared {
     }
 }
 
-/// The calling thread is the interpreter's: it gets lists of its own.
+/// The calling thread gets lists of its own.
 pub fn mine() {
     if !IS_MINE.replace(true) {
         my_lists(|l| l.len = [0; CLASSES]);

@@ -1,0 +1,9 @@
+// recursion_limit = 1000000: 1,000,000 calls in progress at once, and no more (DOCS 14). The
+// setting goes no higher, so the hint doesn't name it.
+import "../fixtures/roads.v2" as roads
+print(roads.itself(1000000))
+try { roads.itself(1000001) } catch e { print(e.type, e.message, e.hint) }
+// On plain numbers, which a built program computes as C's own (INTERNALS 23.2).
+func plain(n) { return n == 1 ? 1 : 1 + plain(n - 1) }
+print(plain(999999), plain(1000000))
+try { print(plain(1000001)) } catch e { print(e.type, e.message) }

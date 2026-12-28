@@ -1,0 +1,23 @@
+itself 49 50
+RecursionError maximum call depth (50) exceeded
+mutual 49 50
+RecursionError maximum call depth (50) exceeded
+method 49 50
+RecursionError maximum call depth (50) exceeded
+closure 49 50
+RecursionError maximum call depth (50) exceeded
+walked 49 50
+RecursionError maximum call depth (50) exceeded
+mapped 49 50
+RecursionError maximum call depth (50) exceeded
+by_key 49 50
+RecursionError maximum call depth (50) exceeded
+parted 49 50
+RecursionError maximum call depth (50) exceeded
+50 51
+50 51
+50 51
+RecursionError maximum call depth (50) exceeded
+7
+49 50
+RecursionError maximum call depth (50) exceeded

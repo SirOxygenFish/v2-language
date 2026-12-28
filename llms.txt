@@ -24,6 +24,7 @@ executable (DOCS 15.1; every block and import, `extern`, `lang`, `has_lang` and 
 - `v2 build file.v2` compiles a script and the V2 files it imports into one program next to it
   (`file`): same output, errors and exit codes as `v2 file.v2`, faster, with no V2 installed.
   Needs a C compiler. Without blocks the program is plain C (from about 160 KB on, no `v2.toml`).
+  Every program keeps the `recursion_limit` of the `v2.toml` it was built with.
   With blocks it carries V2's runtime (about 8 MB more), which runs them on the machine's
   languages (they and their packages must be installed there, and your own `.py`/`.js` files must be
   next to the program), reads `v2.toml` from the program's folder, and gives
@@ -562,6 +563,8 @@ c.free(p)
 Found in the script's folder or a parent (one another user owns is skipped); that folder is the project root. All keys optional:
 
 ```toml
+recursion_limit = 10000        # calls in progress at once, 1 to 1000000; one more is a RecursionError
+
 [python]
 venv = ".venv"                 # this venv's python and packages
 
@@ -575,7 +578,8 @@ run = "perl {file}"
 ext = "pl"
 ```
 
-`V2_LANG_<TAG>` (canonical tag, upper case) replaces a language's program. Unknown keys are
+`recursion_limit` goes above the first `[section]`. `V2_LANG_<TAG>` (canonical tag, upper case)
+replaces a language's program. Unknown keys are
 configuration errors (exit 2), and so are the old names (`[engines.x]`, `command`, `kind`,
 `V2_ENGINE_<TAG>`). `[lang.py] program = "pypy3"` runs `@py` on PyPy: plain Python
 code 4-5x faster, calls into Python the same, start-up 0.1 s slower; it frees objects at its next

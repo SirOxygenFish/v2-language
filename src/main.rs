@@ -66,9 +66,19 @@ use cli::Command;
 #[global_allocator]
 static SMALL: alloc::Small = alloc::Small;
 
-/// The interpreter thread's stack (INTERNALS 1.3, ch. 5), and the smaller ones tried when the
-/// system won't reserve it (a virtual memory limit, `ulimit -v`): recursion then stops sooner.
-const INTERP_STACKS: [usize; 3] = [256 << 20, 64 << 20, 16 << 20];
+/// The interpreter thread's stack for a recursion limit (INTERNALS 1.3, 5.9): address space, which
+/// takes memory only as calls use it.
+pub fn stack_for(max_calls: usize) -> usize {
+    match max_calls {
+        0..=10_000 => 256 << 20,
+        10_001..=40_000 => 1 << 30,
+        _ => 4 << 30,
+    }
+}
+
+/// The smallest one: each a quarter of the one before, they are tried when the system won't reserve
+/// a bigger one (a virtual memory limit, `ulimit -v`): recursion then stops sooner.
+const SMALLEST_STACK: usize = 16 << 20;
 
 /// The stack the interpreter thread got, for its recursion guard.
 static INTERP_STACK_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(256 << 20);
@@ -80,7 +90,7 @@ pub fn interp_stack_bytes() -> usize {
 /// Under an address-space limit, a stack bigger than a quarter of it leaves too little for
 /// the heap, and deep recursion ends in an abort ("memory allocation of 104 bytes failed")
 /// instead of V2's stack error.
-fn stack_cap() -> usize {
+pub fn stack_cap() -> usize {
     sys::address_limit().map_or(usize::MAX, |limit| (limit / 4) as usize)
 }
 
@@ -90,6 +100,8 @@ const EXIT_USAGE: i32 = 2;
 const EXIT_PANIC: i32 = 101;
 
 fn main() {
+    // This thread reads the config: a small block or two for each environment variable (5.1).
+    alloc::mine();
     // Before any thread starts: only the interpreter thread takes SIGINT and the others (6.5).
     engines::process::take_interrupts(false);
     // glibc gives each thread that allocates an arena of its own, each holding 64 MiB of address
@@ -150,21 +162,42 @@ fn main() {
         _ => {}
     }
 
+    // Config is loaded before the script is parsed (ch. 18), and before the interpreter thread
+    // starts, whose stack goes by its recursion_limit; errors exit 2.
+    let start = match &command {
+        Command::Script { file, .. } | Command::Check { file } | Command::Build { file, .. } => Some(folder_of(file)),
+        // The cwd with its links followed, as a run of a script there starts from the script's
+        // real folder (18.1).
+        Command::Doctor => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            Some(std::fs::canonicalize(&cwd).unwrap_or(cwd))
+        }
+        _ => None,
+    };
+    let cfg = match start.map_or_else(|| Ok(config::Config::default()), |dir| load_config(&dir)) {
+        Ok(cfg) => cfg,
+        Err(code) => exit(code),
+    };
+    let max_calls = match &command {
+        Command::Carried(found) => found.max_calls(),
+        _ => cfg.recursion_limit(),
+    };
+
     let watchdog = engines::process::Watchdog::start();
-    let mut command = Some(command);
+    let mut command = Some((command, cfg));
     let mut interpreter = None;
     let mut refused = None;
     let cap = stack_cap();
-    let smallest = INTERP_STACKS[INTERP_STACKS.len() - 1];
-    for size in INTERP_STACKS.into_iter().filter(|&s| s <= cap || s == smallest) {
+    let sizes = std::iter::successors(Some(stack_for(max_calls)), |s| Some(s / 4)).take_while(|&s| s >= SMALLEST_STACK);
+    for size in sizes.filter(|&s| s <= cap || s == SMALLEST_STACK) {
         INTERP_STACK_BYTES.store(size, std::sync::atomic::Ordering::Relaxed);
         // The closure gets the command only when the thread starts.
-        let (tx, rx) = std::sync::mpsc::channel::<Command>();
+        let (tx, rx) = std::sync::mpsc::channel::<(Command, config::Config)>();
         match std::thread::Builder::new().name("v2-interp".into()).stack_size(size).spawn(move || {
             engines::process::take_interrupts(true);
             alloc::mine();
             match rx.recv() {
-                Ok(c) => run(c),
+                Ok((command, cfg)) => run(command, std::rc::Rc::new(cfg)),
                 Err(_) => 0,
             }
         }) {
@@ -203,36 +236,17 @@ fn main() {
 }
 
 /// Runs on the interpreter thread and returns the process exit code.
-fn run(command: Command) -> i32 {
+fn run(command: Command, cfg: std::rc::Rc<config::Config>) -> i32 {
     // Debug builds only: a deliberate panic for the exit-101 test (INTERNALS 22.2).
     #[cfg(debug_assertions)]
     if std::env::var_os("V2_TEST_PANIC").is_some() {
         panic!("V2_TEST_PANIC is set");
     }
     match command {
-        // Config is loaded before the script is parsed (ch. 18); errors exit 2.
-        Command::Script { file, args } => match load_config(&folder_of(&file)) {
-            Ok(cfg) => runtime::run_script(&file, args, std::rc::Rc::new(cfg)),
-            Err(code) => code,
-        },
-        Command::Check { file } => match load_config(&folder_of(&file)) {
-            Ok(_) => doctor::check(&file),
-            Err(code) => code,
-        },
-        Command::Build { file, pack } => match load_config(&folder_of(&file)) {
-            Ok(cfg) => build::program::build(&file, pack.as_ref(), std::rc::Rc::new(cfg)),
-            Err(code) => code,
-        },
-        Command::Doctor => {
-            // The cwd with its links followed, as a run of a script there starts from the script's
-            // real folder (18.1).
-            let cwd = std::env::current_dir().unwrap_or_default();
-            let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-            match load_config(&cwd) {
-                Ok(cfg) => doctor::doctor(std::rc::Rc::new(cfg)),
-                Err(code) => code,
-            }
-        }
+        Command::Script { file, args } => runtime::run_script(&file, args, cfg),
+        Command::Check { file } => doctor::check(&file),
+        Command::Build { file, pack } => build::program::build(&file, pack.as_ref(), cfg),
+        Command::Doctor => doctor::doctor(cfg),
         Command::CacheClean => build::cache::clean(),
         Command::Carried(found) => build::carried::run(found),
         Command::Help | Command::Version => unreachable!("handled in main"),

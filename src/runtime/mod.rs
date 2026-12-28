@@ -44,7 +44,7 @@ pub fn run_script(path: &str, args: Vec<String>, cfg: Rc<crate::config::Config>)
         Err(code) => return code,
     };
     // A script v2 build can build runs as its program when there is one (INTERNALS 23.5).
-    let cached = crate::build::runs::find(path, &sm, file, &program, &parsed);
+    let cached = crate::build::runs::find(path, &sm, file, &program, &parsed, cfg.recursion_limit());
     if let Some(c) = &cached {
         c.run_built(&args);
     }

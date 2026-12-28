@@ -634,10 +634,11 @@ int v2_main(int argc, char **argv, const Program *p) {
     pthread_attr_t attr;
     pthread_t t;
     pthread_attr_init(&attr);
-    size_t sizes[] = {(size_t)256 << 20, (size_t)64 << 20, (size_t)16 << 20}, cap = SIZE_MAX;
+    size_t least = (size_t)16 << 20, rest = p->max_calls > 10000 ? least : (size_t)4 << 20, cap = SIZE_MAX;
     /* A limit on its address space (ulimit -v): a stack of a quarter of it at most, and one arena, so that
-     * the values have the rest (main.rs). The last size may be more than a quarter, if it leaves them 4 MiB:
-     * where it only just fits, a program ends by "memory allocation failed" that runs with less stack. */
+     * the values have the rest (main.rs). The least one may be more than a quarter, if it leaves them 4 MiB
+     * (or as much again, where its calls may be more than 10,000): where it only just fits, a program ends
+     * by "memory allocation failed" that runs with less stack. */
     struct rlimit as;
     if (getrlimit(RLIMIT_AS, &as) == 0 && as.rlim_cur != RLIM_INFINITY) {
         cap = as.rlim_cur / 4;
@@ -647,10 +648,10 @@ int v2_main(int argc, char **argv, const Program *p) {
     }
     int started = 0;
     v2_stop_signals(SIG_BLOCK, NULL);
-    for (int i = 0; i < 3 && !started; i++) {
-        if (sizes[i] > cap && (i < 2 || !has_room(sizes[i] + ((size_t)4 << 20)))) continue;
-        v2_stack_size = sizes[i];
-        pthread_attr_setstacksize(&attr, sizes[i]);
+    for (size_t size = v2_stack_for(p->max_calls); size >= least && !started; size /= 4) {
+        if (size > cap && (size > least || !has_room(size + rest))) continue;
+        v2_stack_size = size;
+        pthread_attr_setstacksize(&attr, size);
         if (pthread_create(&t, &attr, thread_main, &code) == 0) {
             started = 1;
             pthread_join(t, NULL);

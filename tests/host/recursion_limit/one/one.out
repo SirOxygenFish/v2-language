@@ -1,0 +1,17 @@
+itself 1
+RecursionError maximum call depth (1) exceeded
+mutual 1
+RecursionError maximum call depth (1) exceeded
+method 1
+RecursionError maximum call depth (1) exceeded
+closure 1
+RecursionError maximum call depth (1) exceeded
+walked 1
+RecursionError maximum call depth (1) exceeded
+mapped 1
+RecursionError maximum call depth (1) exceeded
+by_key 1
+RecursionError maximum call depth (1) exceeded
+parted 1
+RecursionError maximum call depth (1) exceeded
+[2, 3] 1

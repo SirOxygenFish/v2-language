@@ -29,8 +29,9 @@ use crate::syntax::span::{shown_path, FileId, SourceMap, Span};
 
 /// The trailer's last bytes.
 const MAGIC: &[u8; 8] = b"V2CARRY1";
-/// The trailer: the payload's offset, length and `sum` (u64, little-endian), then `MAGIC`.
-const TRAILER: u64 = 32;
+/// The trailer: the payload's offset, length and `sum` and the program's recursion limit (u64,
+/// little-endian), then `MAGIC`.
+const TRAILER: u64 = 40;
 
 /// A payload's checksum, 64 bits: it catches a file cut or changed on its way, not one changed on
 /// purpose.
@@ -82,28 +83,30 @@ pub fn unpack(payload: &[u8]) -> Option<Vec<(&str, &[u8])>> {
     Some(entries)
 }
 
-/// The trailer of `payload`, which starts at `offset`.
-pub fn trailer(offset: u64, payload: &[u8]) -> [u8; TRAILER as usize] {
+/// The trailer of `payload`, which starts at `offset`, in a program with this recursion limit.
+pub fn trailer(offset: u64, payload: &[u8], max_calls: usize) -> [u8; TRAILER as usize] {
     let mut t = [0u8; TRAILER as usize];
     t[..8].copy_from_slice(&offset.to_le_bytes());
     t[8..16].copy_from_slice(&(payload.len() as u64).to_le_bytes());
     t[16..24].copy_from_slice(&sum(payload).to_le_bytes());
-    t[24..].copy_from_slice(MAGIC);
+    t[24..32].copy_from_slice(&(max_calls as u64).to_le_bytes());
+    t[32..].copy_from_slice(MAGIC);
     t
 }
 
-/// Where the payload is in a file that ends with a trailer (its offset, length and sum): one
-/// read of its last bytes. The trailer must account for the file's size, so bytes that only look
-/// like one aren't one. `None`: a plain `v2`. `Some(None)`: a file with bytes after its ELF
-/// image and no trailer for them: a program cut short or changed, which must not start as `v2`.
-pub fn locate(file: &std::fs::File) -> Option<Option<(u64, u64, u64)>> {
+/// Where the payload is in a file that ends with a trailer (its offset, length and sum), and the
+/// recursion limit: one read of its last bytes. The trailer must account for the file's size, so
+/// bytes that only look like one aren't one. `None`: a plain `v2`. `Some(None)`: a file with bytes
+/// after its ELF image and no trailer for them: a program cut short or changed, which must not
+/// start as `v2`.
+pub fn locate(file: &std::fs::File) -> Option<Option<(u64, u64, u64, usize)>> {
     let size = file.metadata().ok()?.len();
     let mut t = [0u8; TRAILER as usize];
-    if size.checked_sub(TRAILER).is_some_and(|at| file.read_exact_at(&mut t, at).is_ok()) && &t[24..] == MAGIC {
+    if size.checked_sub(TRAILER).is_some_and(|at| file.read_exact_at(&mut t, at).is_ok()) && &t[32..] == MAGIC {
         let field = |i: usize| u64::from_le_bytes(t[i..i + 8].try_into().expect("8 bytes"));
         let (offset, len) = (field(0), field(8));
         if offset.checked_add(len).and_then(|end| end.checked_add(TRAILER)) == Some(size) {
-            return Some(Some((offset, len, field(16))));
+            return Some(Some((offset, len, field(16), field(24) as usize)));
         }
     }
     (size > image_end(file)?).then_some(None)
@@ -126,8 +129,15 @@ fn image_end(file: &std::fs::File) -> Option<u64> {
 #[derive(Debug)]
 pub struct Found {
     file: std::fs::File,
-    /// Offset, length and sum; `None` when the file is a program cut short or changed.
-    at: Option<(u64, u64, u64)>,
+    /// Offset, length, sum and recursion limit; `None` when the file is a program cut short or changed.
+    at: Option<(u64, u64, u64, usize)>,
+}
+
+impl Found {
+    /// The program's recursion limit, which its stack goes by (1.3).
+    pub fn max_calls(&self) -> usize {
+        self.at.map_or(0, |(.., max_calls)| max_calls)
+    }
 }
 
 impl PartialEq for Found {
@@ -1687,7 +1697,7 @@ pub fn run(found: Found) -> i32 {
         1
     };
     const CHANGED: &str = "its file was cut short or changed: copy or build it again";
-    let Some((offset, len, sum_then)) = found.at else { return damaged(CHANGED) };
+    let Some((offset, len, sum_then, _)) = found.at else { return damaged(CHANGED) };
     let mut payload = vec![0u8; len as usize];
     if let Err(e) = found.file.read_exact_at(&mut payload, offset) {
         return damaged(&format!("cannot read it: {}", crate::syntax::span::os_message(&e)));
@@ -1823,10 +1833,10 @@ mod tests {
         let runtime = b"the runtime's own bytes".to_vec();
         let mut whole = runtime.clone();
         whole.extend_from_slice(&payload);
-        whole.extend_from_slice(&trailer(runtime.len() as u64, &payload));
+        whole.extend_from_slice(&trailer(runtime.len() as u64, &payload, 50));
         std::fs::write(&path, &whole).unwrap();
-        let (offset, len, sum_then) = locate(&std::fs::File::open(&path).unwrap()).flatten().expect("a trailer");
-        assert_eq!((offset, len, sum_then), (runtime.len() as u64, payload.len() as u64, sum(&payload)));
+        let (offset, len, sum_then, max_calls) = locate(&std::fs::File::open(&path).unwrap()).flatten().expect("a trailer");
+        assert_eq!((offset, len, sum_then, max_calls), (runtime.len() as u64, payload.len() as u64, sum(&payload), 50));
         assert_ne!(sum(&payload), sum(&payload[1..]));
         // Every bit counts, and two changes don't cancel out.
         let changed = |bits: &[usize]| {
@@ -1867,13 +1877,13 @@ mod tests {
         image[0x3c..0x3e].copy_from_slice(&2u16.to_le_bytes());
         let mut program = image.clone();
         program.extend_from_slice(&payload);
-        program.extend_from_slice(&trailer(image.len() as u64, &payload));
+        program.extend_from_slice(&trailer(image.len() as u64, &payload, 1_000_000));
         let at = |bytes: &[u8]| {
             std::fs::write(&path, bytes).unwrap();
             locate(&std::fs::File::open(&path).unwrap())
         };
         assert_eq!(at(&image), None);
-        assert_eq!(at(&program), Some(Some((image.len() as u64, payload.len() as u64, sum(&payload)))));
+        assert_eq!(at(&program), Some(Some((image.len() as u64, payload.len() as u64, sum(&payload), 1_000_000))));
         assert_eq!(at(&program[..program.len() - 1]), Some(None));
         assert_eq!(at(&program[..image.len() + 1]), Some(None));
         let mut changed = program.clone();

@@ -1040,8 +1040,6 @@ static int prog_name(const char *name, size_t n) {
     return !b ? 2 : b->name->len == n && !memcmp(b->name->p, name, n) ? 1 : 3;
 }
 
-extern size_t v2_stack_size;
-
 __attribute__((visibility("default"))) int v2_carried(const V2Host *h, V2Prog *prog, int argc, char **argv, size_t stack, int *early) {
     host = h;
     v2_interrupted = h->interrupted;

@@ -5,8 +5,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-
-#define MAX_CALLS 10000
+#include <sys/resource.h>
 
 CallRec *v2_calls;
 int v2_ncalls, v2_calls_max;
@@ -27,20 +26,33 @@ void v2_hoist(Frame *env, V *slot, const V2Fn *fn) {
     v2_decl(slot, &c, 0);
 }
 
-extern size_t v2_stack_size;
+/* The stack for a recursion limit (INTERNALS 1.3), as main.rs's. */
+size_t v2_stack_for(int max_calls) {
+    return (size_t)(max_calls <= 10000 ? 256 : max_calls <= 40000 ? 1024 : 4096) << 20;
+}
+
+#define TOO_DEEP "a function that calls itself needs a case where it stops; to go deeper on purpose, use a loop"
+
+/* A call past the recursion limit, or else past the stack guard (5.9). */
+__attribute__((cold, noinline)) static int too_deep(int max, int site) {
+    struct rlimit as;
+    if (v2_ncalls >= max)
+        v2_fail_hint("RecursionError", max < 1000000 ? TOO_DEEP ", or raise recursion_limit in v2.toml (DOCS 14)" : TOO_DEEP, "maximum call depth (%d) exceeded", max);
+    else if (getrlimit(RLIMIT_AS, &as) == 0 && as.rlim_cur / 4 < v2_stack_for(max))
+        v2_fail_hint("RecursionError", TOO_DEEP, "maximum call depth exceeded at %d calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack", v2_ncalls);
+    else
+        v2_fail_hint("RecursionError", TOO_DEEP, "maximum call depth exceeded at %d calls deep: V2's stack of %zu MB is full", v2_ncalls, v2_stack_size >> 20);
+    return v2_raise(site);
+}
 
 int v2_enter(Str *name, int site) {
-    if (v2_ncalls >= MAX_CALLS) return v2_fail_at(site, "RecursionError", "maximum call depth (%d) exceeded", MAX_CALLS);
+    int max = v2_prog->max_calls;
     /* The stack guard (5.9): deep calls of big functions stop before the thread's stack does. */
-    if (V2_STACK_LOW) {
-        if (v2_stack_size < ((size_t)256 << 20))
-            return v2_fail_at(site, "RecursionError", "maximum call depth exceeded at %d calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack", v2_ncalls);
-        return v2_fail_at(site, "RecursionError", "maximum call depth (%d) exceeded", MAX_CALLS);
-    }
+    if (v2_ncalls >= max || V2_STACK_LOW) return too_deep(max, site);
     if (v2_ncalls == calls_cap) {
         calls_cap = calls_cap ? calls_cap * 2 : 256;
         v2_calls = v2_realloc(v2_calls, (size_t)calls_cap * sizeof(CallRec));
-        v2_calls_max = calls_cap < MAX_CALLS ? calls_cap : MAX_CALLS;
+        v2_calls_max = calls_cap < max ? calls_cap : max;
     }
     v2_calls[v2_ncalls++] = (CallRec){name, site};
     return 0;
@@ -49,7 +61,7 @@ int v2_enter(Str *name, int site) {
 /* Typed code's room (INTERNALS 23.2): the calls it may make before 5.9's limit, or the stack
  * guard, would stop the general code, whose calls take at most `bound` bytes of stack each. */
 int64_t v2_typed_room(int64_t bound) {
-    int64_t d = MAX_CALLS - v2_ncalls;
+    int64_t d = v2_prog->max_calls - v2_ncalls;
     if (v2_stack_low) {
         int64_t room = V2_STACK_LOW ? 0 : (int64_t)((uintptr_t)__builtin_frame_address(0) - v2_stack_low) / bound;
         if (room < d) d = room;

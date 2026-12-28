@@ -1,0 +1,37 @@
+// Ways a function reaches itself. Each, called with n, has n calls in progress at its deepest
+// (a callback is one too) and gives n.
+func itself(n) { return n == 1 ? 1 : 1 + itself(n - 1) }
+func even(n) { return n == 1 ? 1 : 1 + odd(n - 1) }
+func odd(n) { return n == 1 ? 1 : 1 + even(n - 1) }
+let object = {}
+object.method = n => n == 1 ? 1 : 1 + object.method(n - 1)
+func closure(n) {
+    if n == 1 { return 1 }
+    let next = () => n == 2 ? 1 : 1 + closure(n - 2)
+    return 1 + next()
+}
+// These use V2's own stack: the function with an `import` in it (never run), and those that a
+// builtin calls.
+func walked(n) {
+    if n < 1 { import "./roads.v2" as again }
+    return n == 1 ? 1 : 1 + walked(n - 1)
+}
+func mapped(n) {
+    if n == 1 { return 1 }
+    return 1 + [n].map(x => x == 2 ? 1 : 1 + mapped(x - 2))[0]
+}
+func by_key(n) {
+    if n == 1 { return 1 }
+    let deep = 0
+    [n, n].sort(key: x => {
+        if deep == 0 { deep = x == 2 ? 1 : 1 + by_key(x - 2) }
+        return x
+    })
+    return 1 + deep
+}
+func parted(n) {
+    if n == 1 { return 1 }
+    return 1 + parallel([n], x => x == 2 ? 1 : 1 + itself(x - 2))[0]
+}
+let plain = { itself: itself, mutual: even, method: object.method, closure: closure }
+let all = { itself: itself, mutual: even, method: object.method, closure: closure, walked: walked, mapped: mapped, by_key: by_key, parted: parted }

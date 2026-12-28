@@ -60,6 +60,17 @@ pub struct Config {
     /// variable's name): a `lang` statement uses one when it declares that tag (17.2, 18.4).
     pub unclaimed: IndexMap<String, (String, String)>,
     pub python_venv: Option<Sourced<PathBuf>>,
+    pub recursion_limit: Option<usize>,
+}
+
+/// The highest `recursion_limit` (18.2).
+pub const MAX_RECURSION_LIMIT: usize = 1_000_000;
+
+impl Config {
+    /// Past this many active calls a call raises `RecursionError` (5.9).
+    pub fn recursion_limit(&self) -> usize {
+        self.recursion_limit.unwrap_or(10_000)
+    }
 }
 
 /// A configuration error: printed to stderr, exit 2 (18.5).
@@ -78,6 +89,8 @@ fn worker_tag(tag: &str) -> bool {
 }
 
 const SECTIONS: &[&str] = &["lang", "python"];
+/// The keys above the sections.
+const TOP_KEYS: &[&str] = &["recursion_limit"];
 const ENGINE_KEYS: &[&str] = &["program", "flags", "startup_timeout", "call_timeout"];
 const PYTHON_KEYS: &[&str] = &["venv"];
 /// The names `[lang.…]` takes for the built-in engines a did-you-mean offers (18.2).
@@ -347,10 +360,16 @@ fn describe(v: &toml::Value) -> String {
 fn unknown(place: &str, key: &str, known: &[&str]) -> String {
     // `venv_dir`, `command_line`: a known key with more after it.
     let longer = || known.iter().copied().find(|k| k.len() >= 4 && key.len() > k.len() && key.starts_with(k) && !key[k.len()..].starts_with(char::is_alphanumeric));
-    match did_you_mean(key, known.iter().copied()).or_else(longer) {
-        Some(s) => format!("unknown {place} (did you mean '{s}'?)"),
+    match did_you_mean(key, known.iter().copied()).or_else(longer).map(|s| format!("did you mean '{s}'?")).or_else(|| top_key(key)) {
+        Some(s) => format!("unknown {place} ({s})"),
         None => format!("unknown {place}"),
     }
+}
+
+/// Where a section's key goes that is, or nearly is, one of those above the sections.
+fn top_key(key: &str) -> Option<String> {
+    let meant = if TOP_KEYS.contains(&key) { String::new() } else { format!("did you mean '{}'? ", did_you_mean(key, TOP_KEYS.iter().copied())?) };
+    Some(format!("{meant}it goes at the top of the file, above the first [section]"))
 }
 
 /// `unknown key [lang.py] venv (it goes in the [python] section)`: a key that one other section takes.
@@ -544,6 +563,13 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
     })?;
     let f = File { shown, base: cfg.root.clone(), from: ConfigSource::Project(path.to_path_buf()) };
     for (section, value) in &table {
+        if section == "recursion_limit" {
+            cfg.recursion_limit = match value.as_integer().map(usize::try_from) {
+                Some(Ok(n @ 1..=MAX_RECURSION_LIMIT)) => Some(n),
+                _ => return f.expected(section, &format!("a whole number from 1 to {MAX_RECURSION_LIMIT}"), value),
+            };
+            continue;
+        }
         // The section's name before 11.6.
         if section == "engines" {
             return Err(f.error(match value.as_table().and_then(|t| t.keys().next()) {
@@ -560,7 +586,7 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
                 return Err(f.error(format!("{section} goes in a language's section: put a line such as [lang.py] or [lang.js] above it")))
             }
             // A top-level key that is not a section is an unknown key (18.5).
-            _ => return Err(f.error(unknown(&format!("key {section}"), section, SECTIONS))),
+            _ => return Err(f.error(unknown(&format!("key {section}"), section, &[TOP_KEYS, SECTIONS].concat()))),
         };
         match section.as_str() {
             "python" => {
@@ -589,6 +615,7 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
                 return Err(f.error(match tag {
                     "py" if body.contains_key("venv") => format!("unknown section [{other}] (did you mean [python]?)"),
                     tag if BUILTIN_TAGS.contains(&tag) => format!("unknown section [{other}] (did you mean [lang.{tag}]?)"),
+                    _ if body.contains_key("recursion_limit") => format!("unknown section [{other}] (recursion_limit goes at the top of the file, above the first [section])"),
                     _ => unknown(&format!("section [{other}]"), other, SECTIONS),
                 }));
             }
@@ -647,6 +674,7 @@ fn bare_key_hint(text: &str, at: usize, message: &str) -> Option<String> {
             _ => format!("did you mean [lang.{s}]?"),
         }),
         "" => match section() {
+            None => (TOP_KEYS, |s, _| format!("did you mean '{s}'?")),
             Some(s) if s == "python" => (PYTHON_KEYS, |s, _| format!("did you mean '{s}'?")),
             Some(s) if s.starts_with("lang.") => (ENGINE_KEYS, |s, _| format!("did you mean '{s}'?")),
             _ => return Some(hint),
@@ -724,7 +752,10 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
         }
         claimed.insert(tag.clone(), name.clone());
         let toml::Value::Table(t) = v else {
-            return Err(f.error(format!("[lang.{name}]: expected a table, got {}", describe(v))));
+            return Err(f.error(match top_key(name) {
+                Some(s) => format!("unknown key [lang] {name} ({s})"),
+                None => format!("[lang.{name}]: expected a table, got {}", describe(v)),
+            }));
         };
         if tag == "ts" {
             return Err(f.error(format!("[lang.{name}]: ts runs on the js language; configure [lang.js]")));
@@ -845,6 +876,29 @@ mod tests {
     }
 
     #[test]
+    fn the_recursion_limit_is_a_whole_number_in_its_range() {
+        // 18.2: the default, both ends of the range, and what is not in it or no whole number.
+        let limit = |text: &str| project("limit", text).unwrap().recursion_limit();
+        assert_eq!(limit(""), 10_000);
+        assert_eq!(limit("recursion_limit = 1\n"), 1);
+        assert_eq!(limit("recursion_limit = 100_000\n[python]\nvenv = \".venv\"\n"), 100_000);
+        assert_eq!(limit("recursion_limit = 1000000\n"), 1_000_000);
+        for (value, got) in [
+            ("0", "integer 0"),
+            ("-1", "integer -1"),
+            ("1000001", "integer 1000001"),
+            ("9223372036854775807", "integer 9223372036854775807"),
+            ("1e5", "float 100000.0"),
+            ("\"100\"", "string \"100\""),
+            ("true", "boolean true"),
+            ("[100]", "array"),
+            ("{ calls = 100 }", "table"),
+        ] {
+            refused(&format!("recursion_limit = {value}\n"), &format!("v2.toml: config error: recursion_limit: expected a whole number from 1 to 1000000, got {got}"));
+        }
+    }
+
+    #[test]
     fn an_empty_venv_is_an_error() {
         // 18.3: `venv = ""` would name the project folder itself.
         refused("[python]\nvenv = \"\"\n", "[python] venv is empty: name the virtual environment's folder, as in venv = \".venv\"");
@@ -861,6 +915,7 @@ mod tests {
             ("[python]\nv\u{eb}nv = \".venv\"\n", "2:2", format!("'\u{eb}' (U+00EB) {rule} — did you mean 'venv'?")),
             ("[lang.p\u{131}]\nprogram = [\"python3\"]\n", "1:8", format!("'\u{131}' (U+0131) {rule} — did you mean [lang.py]?")),
             ("[lang.js]\nst\u{e4}rt\u{fc}p_timeout = 5\n", "2:3", format!("'\u{e4}' (U+00E4) {rule} — did you mean 'startup_timeout'?")),
+            ("recursi\u{f3}n_limit = 5\n", "1:8", format!("'\u{f3}' (U+00F3) {rule} — did you mean 'recursion_limit'?")),
             ("[gr\u{f6}\u{df}e]\n", "1:4", format!("'\u{f6}' (U+00F6) {rule}")),
             ("\u{e7}ay = 1\n", "1:1", format!("'\u{e7}' (U+00E7) {rule}")),
             // Round 20: ts's names, which configure [lang.js]; the rest of a header kept.
@@ -1095,6 +1150,15 @@ mod tests {
             ("[lang.py]\naliases = [\"p\"]\n", "unknown key [lang.py] aliases"),
             // A custom engine's table too (17.1).
             ("[lang.perl]\nrun = [\"perl\", \"{file}\"]\nextt = \"pl\"\n", "unknown key [lang.perl] extt (did you mean 'ext'?)"),
+            // The key above the sections: a typo of it, and it (or a typo) in a section.
+            ("recursion_limt = 5\n", "unknown key recursion_limt (did you mean 'recursion_limit'?)"),
+            ("recursion_limits = 5\n", "unknown key recursion_limits (did you mean 'recursion_limit'?)"),
+            ("[python]\nvenv = \".venv\"\nrecursion_limit = 5\n", "unknown key [python] recursion_limit (it goes at the top of the file, above the first [section])"),
+            ("[lang.py]\nrecursion_limit = 5\n", "unknown key [lang.py] recursion_limit (it goes at the top of the file, above the first [section])"),
+            ("[lang.py]\nrecursion_limt = 5\n", "unknown key [lang.py] recursion_limt (did you mean 'recursion_limit'? it goes at the top of the file, above the first [section])"),
+            ("[lang.perl]\nrun = \"perl {file}\"\nrecursion_limit = 5\n", "unknown key [lang.perl] recursion_limit (it goes at the top of the file, above the first [section])"),
+            ("[lang]\nrecursion_limit = 5\n", "unknown key [lang] recursion_limit (it goes at the top of the file, above the first [section])"),
+            ("[v2]\nrecursion_limit = 5\n", "unknown section [v2] (recursion_limit goes at the top of the file, above the first [section])"),
             // The section's name before 11.6.
             ("[engines.py]\ncommand = [\"python3\"]\n", "[engines.py] is [lang.py] now: rename the section"),
             ("engines = 1\n", "[engines] is [lang] now: rename the section"),

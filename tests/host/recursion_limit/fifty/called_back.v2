@@ -1,0 +1,22 @@
+// requires: py js
+// A function that Python, JavaScript or C calls back is a call as any other (INTERNALS 5.8), and
+// so in a built program that carries V2's runtime (23.6).
+import "../fixtures/roads.v2" as roads
+extern "c" as c {
+    void qsort(int* items, size_t count, size_t size, int (*compare)(const int*, const int*));
+}
+let itself = roads.itself
+print("py", @py(itself) { itself(50) })
+try { @py(itself) { itself(51) } } catch e { print(e.type, e.message) }
+print("js", @js(itself) { itself(50) })
+try { @js(itself) { itself(51) } } catch e { print(e.type, e.message) }
+let n = 49
+let deep = 0
+func compare(a, b) {
+    deep = itself(n)
+    return a[0] - b[0]
+}
+c.qsort([3, 1, 2], 3, 4, compare)
+print("c", 1 + deep)
+n = 50
+try { c.qsort([3, 1, 2], 3, 4, compare) } catch e { print(e.type, e.message) }

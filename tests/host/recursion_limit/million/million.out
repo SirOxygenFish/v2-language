@@ -1,0 +1,4 @@
+1000000
+RecursionError maximum call depth (1000000) exceeded a function that calls itself needs a case where it stops; to go deeper on purpose, use a loop
+999999 1000000
+RecursionError maximum call depth (1000000) exceeded

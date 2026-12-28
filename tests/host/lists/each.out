@@ -27,8 +27,8 @@ ArityError
 ArityError
 list.map() argument 'f' must be a func, got int
 [11, 12] [1, 1]
-maximum call depth (10000) exceeded
-maximum call depth (10000) exceeded
+RecursionError
+RecursionError
 [2, 3]
 [5, 10, 15] [4, 6]
 [2, 1]

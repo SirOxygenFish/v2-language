@@ -1299,6 +1299,8 @@ pub struct Vm {
     pub(super) top: usize,
     preps: Vec<Prep>,
     frames: Vec<Activation>,
+    /// Where each activation that machine code pushed goes on in its caller, by the activation's index.
+    rets: Vec<*const u8>,
     /// What `r.name(…)` calls, found before its arguments (5.5).
     methods: Vec<super::MethodTarget>,
     /// Dict literals and f-strings being made.
@@ -2243,7 +2245,7 @@ impl Interp {
     /// it would fail before that count, so there the walker's way is taken.
     pub(super) fn field_window(&mut self, f: usize, argc: u16) -> Option<usize> {
         let c = window_code(self.reg_ref(f).as_ref()?, argc)?;
-        if self.active_calls() >= super::MAX_CALLS {
+        if self.active_calls() >= self.max_calls {
             return None;
         }
         let n = c.fn_scope_len as usize + 1;
@@ -2532,14 +2534,18 @@ impl Interp {
         self.machine_prep(base, f, argc)
     }
 
-    /// Room for every activation 5.9 allows, before machine code pushes one: it doesn't look for room.
+    /// Room for every activation 5.9 allows, made once, before machine code pushes one (it doesn't
+    /// look for room), and for where each goes on: `rets`, which stays where it is.
     #[inline(always)]
-    pub(super) fn room_for_activations(&mut self) {
-        if self.vm.frames.capacity() < super::MAX_CALLS {
+    pub(super) fn room_for_activations(&mut self) -> *mut *const u8 {
+        if self.vm.rets.is_empty() {
+            let most = self.max_calls.min(self.stack_limit / VM_FRAME);
             // (In two steps: what grows isn't taken for a big value, which would teach malloc: `alloc::big`.)
             self.vm.frames.reserve_exact(8);
-            self.vm.frames.reserve_exact(super::MAX_CALLS - self.vm.frames.len());
+            self.vm.frames.reserve_exact(most - self.vm.frames.len());
+            self.vm.rets = vec![std::ptr::null(); most + 1];
         }
+        self.vm.rets.as_mut_ptr()
     }
 
     /// The `Rc` pointer of the declaration of the function in register `i` (what a call site's cache
@@ -2563,7 +2569,7 @@ impl Interp {
     pub(super) fn machine_call(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Called {
         let fv = self.reg_ref(at.base + f as usize).as_ref().expect("a callee");
         let Some(callee) = window_code(fv, argc) else { return Called::Prepared };
-        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
+        if self.active_calls() >= self.max_calls || stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
             return Called::No;
         }
         let machine = callee.machine.as_ref().is_some_and(|m| m.on());
@@ -2687,9 +2693,8 @@ impl Interp {
     /// (`VM_FRAME`). It pushes no record: its activation is the record (5.8).
     #[inline]
     fn enter_compiled(&mut self, code: &Code, site: u32, stack_used: usize) -> Exec<()> {
-        if self.active_calls() >= super::MAX_CALLS {
-            let at = code.sites[site as usize].span;
-            return self.fail_at("RecursionError", format!("maximum call depth ({}) exceeded", super::MAX_CALLS), at);
+        if self.active_calls() >= self.max_calls {
+            return self.too_deep(code.sites[site as usize].span);
         }
         // `guard`, with the native stack this loop runs on measured once: calls made in the loop
         // use none of it.
@@ -2765,7 +2770,7 @@ impl Interp {
         // SAFETY: the callee stays in `f` until the call ends, and holds its declaration.
         let decl: &FuncDecl = unsafe { &*Rc::as_ptr(closure(self.reg_ref(at.base + f as usize).as_ref().expect("a callee")).0) };
         let callee = code(decl).filter(|c| c.framed)?;
-        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
+        if self.active_calls() >= self.max_calls || stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
             return None;
         }
         let Some(Prep { kind: PrepKind::Frame(frame), .. }) = self.vm.preps.pop() else { unreachable!("looked at above") };
@@ -2804,7 +2809,7 @@ impl Interp {
         if on(unsafe { &*at.code }) && !on(callee) {
             return None;
         }
-        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
+        if self.active_calls() >= self.max_calls || stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
             return None;
         }
         let window = self.window(callee.nregs);

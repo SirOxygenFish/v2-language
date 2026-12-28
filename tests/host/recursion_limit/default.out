@@ -1,0 +1,11 @@
+itself 9999 10000
+RecursionError maximum call depth (10000) exceeded
+mutual 9999 10000
+RecursionError maximum call depth (10000) exceeded
+method 9999 10000
+RecursionError maximum call depth (10000) exceeded
+closure 9999 10000
+RecursionError maximum call depth (10000) exceeded
+a function that calls itself needs a case where it stops; to go deeper on purpose, use a loop, or raise recursion_limit in v2.toml (DOCS 14)
+9999 10000
+RecursionError maximum call depth (10000) exceeded

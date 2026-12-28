@@ -32,8 +32,8 @@ mod machine;
 #[allow(unsafe_code)] // Registers read without a check, and code that only a callee's value keeps.
 pub mod vm;
 
-/// Past this many nested calls a call raises `RecursionError` (5.9).
-const MAX_CALLS: usize = 10_000;
+/// What to do about a recursion that is too deep (5.9).
+const TOO_DEEP: &str = "a function that calls itself needs a case where it stops; to go deeper on purpose, use a loop";
 
 /// The most parameters `direct_call` binds without the binder (named and default arguments).
 const MAX_DIRECT: usize = 8;
@@ -128,10 +128,11 @@ pub struct Interp {
     parsed: HashMap<PathBuf, Parsed>,
     modules: HashMap<PathBuf, ModuleState>,
     import_stack: Vec<PathBuf>,
-    /// Address of a local at the start of the interpreter thread, and how many bytes below it
-    /// the stack guard allows (5.9).
+    /// Address of a local at the start of the interpreter thread, how many bytes below it
+    /// the stack guard allows, and how many active calls there may be (5.9).
     stack_base: usize,
     stack_limit: usize,
+    max_calls: usize,
     /// Compiled code's registers and prepared calls (5.12).
     vm: vm::Vm,
     /// This is the runtime inside a built program (23.6): the V2 code runs as compiled C, which
@@ -493,6 +494,7 @@ impl Interp {
         let stack_base = stack_here();
         let stack_limit = stack_size / 8 * 7;
         vm::set_stack_floor(stack_base.saturating_sub(stack_limit));
+        let max_calls = registry.config().recursion_limit();
         Interp {
             sm,
             registry,
@@ -516,6 +518,7 @@ impl Interp {
             import_stack: Vec::new(),
             stack_base,
             stack_limit,
+            max_calls,
             vm: vm::Vm::default(),
             carried: false,
             block_args: None,
@@ -606,8 +609,8 @@ impl Interp {
                 return Err(flow);
             }
         };
-        if self.active_calls() >= MAX_CALLS {
-            return self.fail_at("RecursionError", format!("maximum call depth ({MAX_CALLS}) exceeded"), at);
+        if self.active_calls() >= self.max_calls {
+            return self.too_deep(at);
         }
         self.guard(at)?;
         self.modules.insert(path.clone(), ModuleState::Running);
@@ -730,12 +733,22 @@ impl Interp {
     #[cold]
     #[inline(never)]
     pub(super) fn stack_exhausted(&self, span: Span) -> Exec<()> {
-        // A memory limit gave the thread a smaller stack (main.rs `stack_cap`): the depth isn't 10,000.
-        if crate::interp_stack_bytes() < crate::INTERP_STACKS[0] {
-            let n = self.active_calls();
-            return self.fail_at("RecursionError", format!("maximum call depth exceeded at {n} calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack"), span);
-        }
-        self.fail_at("RecursionError", format!("maximum call depth ({MAX_CALLS}) exceeded"), span)
+        let n = self.active_calls();
+        let why = if crate::stack_cap() < crate::stack_for(self.max_calls) {
+            "a memory limit for this shell (ulimit -v) left V2 a smaller stack".to_string()
+        } else {
+            format!("V2's stack of {} MB is full", (self.stack_limit / 7 * 8) >> 20)
+        };
+        self.at(Err(flow("RecursionError", format!("maximum call depth exceeded at {n} calls deep: {why}")).hint(Some(TOO_DEEP))), span)
+    }
+
+    /// A call past the recursion limit.
+    #[cold]
+    #[inline(never)]
+    fn too_deep<T>(&self, at: Span) -> Exec<T> {
+        let n = self.max_calls;
+        let hint = if n < crate::config::MAX_RECURSION_LIMIT { format!("{TOO_DEEP}, or raise recursion_limit in v2.toml (DOCS 14)") } else { TOO_DEEP.into() };
+        self.at(Err(flow("RecursionError", format!("maximum call depth ({n}) exceeded")).hint(Some(hint))), at)
     }
 
     /// Active V2 calls (5.8): the frames below a request to a worker.
@@ -1988,8 +2001,8 @@ impl Interp {
     #[inline]
     #[allow(unsafe_code)] // Written in place.
     fn enter(&mut self, name: &Rc<str>, call_site: Span) -> Exec<()> {
-        if self.active_calls() >= MAX_CALLS {
-            return self.fail_at("RecursionError", format!("maximum call depth ({MAX_CALLS}) exceeded"), call_site);
+        if self.active_calls() >= self.max_calls {
+            return self.too_deep(call_site);
         }
         self.guard(call_site)?;
         // Written in place, as `enter_compiled` writes it.

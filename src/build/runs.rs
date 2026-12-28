@@ -56,7 +56,7 @@ pub struct Cached {
 /// no engine builtin, whose imports all loaded when the run started (a run looks again for one
 /// that didn't when the import runs; a program can't). `None` in debug builds without
 /// `V2_TEST_BUILT_RUN`.
-pub fn find(path: &str, sm: &SourceMap, entry: FileId, program: &[Stmt], parsed: &HashMap<PathBuf, Parsed>) -> Option<Cached> {
+pub fn find(path: &str, sm: &SourceMap, entry: FileId, program: &[Stmt], parsed: &HashMap<PathBuf, Parsed>, max_calls: usize) -> Option<Cached> {
     let mode = mode();
     if mode == Mode::Off {
         return None;
@@ -82,20 +82,21 @@ pub fn find(path: &str, sm: &SourceMap, entry: FileId, program: &[Stmt], parsed:
     let cwd = std::env::current_dir().ok()?;
     let dir = crate::config::home_dir().filter(|h| h.is_dir())?.join(".v2").join("cache").join("run");
     crate::config::private_dir(&dir).ok()?;
-    Some(Cached { mode, path: path.to_string(), cwd, exe: dir.join(name(sm, entry)?) })
+    Some(Cached { mode, path: path.to_string(), cwd, exe: dir.join(name(sm, entry, max_calls)?) })
 }
 
 /// The program's name in the cache, `<script>-<files>`: the script, a SHA-256 of the folder the
 /// run started in and its real path; the files, one of this `v2` (another build of V2 has other
-/// code), that folder (messages name files relative to it) and every file loaded, with its real
-/// path, shown name and text. A run and the build it starts each make it from what they read.
-pub fn name(sm: &SourceMap, entry: FileId) -> Option<String> {
+/// code), the recursion limit, that folder (messages name files relative to it) and every file
+/// loaded, with its real path, shown name and text. A run and the build it starts each make it
+/// from what they read.
+pub fn name(sm: &SourceMap, entry: FileId, max_calls: usize) -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
     let exe_self = std::env::current_exe().ok()?;
     let meta = std::fs::metadata(&exe_self).ok()?;
     let since = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).unwrap_or_default();
     let mut what = Vec::new();
-    what.extend_from_slice(format!("v2 run 1\0{}\0{}\0{}\0{}\0", exe_self.display(), meta.len(), since.as_nanos(), cwd.display()).as_bytes());
+    what.extend_from_slice(format!("v2 run 1\0{}\0{}\0{}\0{max_calls}\0{}\0", exe_self.display(), meta.len(), since.as_nanos(), cwd.display()).as_bytes());
     for f in sm.files() {
         what.extend_from_slice(f.path.to_string_lossy().as_bytes());
         what.push(0);
