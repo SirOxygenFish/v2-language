@@ -3,5 +3,9 @@ ConvertError argument 1 ('s', std::string) of 'reversed': null is not a string
 ForeignError cpp true bad 14
 std::runtime_error
 ForeignError cpp unknown unknown C++ exception
+ForeignError cpp const char* a literal 14
+ForeignError cpp std::string a string, żółć 14
+ForeignError cpp unknown unknown C++ exception 14
 7
+const char* no header here
 late [0, 5]

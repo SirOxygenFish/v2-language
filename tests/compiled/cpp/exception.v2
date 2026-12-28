@@ -1,8 +1,8 @@
 // requires: cpp
 // R22 (INTERNALS 22.3, 15.3, 15.4): std::string in and out, a null std::string argument is a
 // ConvertError, and C++ exceptions become ForeignError with lang "cpp": a std::exception's type
-// (demangled on gcc and clang: std::runtime_error) and what(), or "unknown" for anything else
-// thrown; with no line of its own, the error is at the function's definition (15.4).
+// (demangled on gcc and clang: std::runtime_error) and what(), a text thrown as it is, or "unknown"
+// for anything else; with no line of its own, the error is at the function's definition (15.4).
 @cpp words {
     #include <string>
     #include <algorithm>
@@ -17,6 +17,15 @@
         }
         if (how == 2) {
             throw 42;
+        }
+        if (how == 3) {
+            throw "a literal";
+        }
+        if (how == 4) {
+            throw std::string("a string, żółć");
+        }
+        if (how == 5) {
+            throw static_cast<const char*>(nullptr);
         }
         return how;
     }
@@ -40,8 +49,28 @@ try {
 } catch e {
     print(e.type, e.lang, e.foreign_type, e.message)
 }
+for how in 3..6 {
+    try {
+        fails(how)
+    } catch e {
+        print(e.type, e.lang, e.foreign_type, e.message, e.line)
+    }
+}
 // The library stays loaded and usable.
 print(fails(7))
+// A text needs no header.
+@cpp bare {
+    void refuse() {
+        throw "no header here";
+    }
+    @export { refuse }
+}
+import { refuse } from bare
+try {
+    refuse()
+} catch e {
+    print(e.foreign_type, e.message)
+}
 // A function that throws gives nothing back: the list has what the callback left in it (16.8).
 @cpp late {
     #include <cstdint>

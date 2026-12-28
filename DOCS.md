@@ -1939,6 +1939,10 @@ print(points)                               // [{"x": 11.0, "y": 1.0}, {"x": 12.
   as a list (of bytes, as `bytes`), a C pointer to a type V2 knows as a typed pointer
   ([12.2](#122-pointers-out-parameters-and-arrays)), a callback V2 made as its V2 function, any
   other as a native pointer.
+- What a C++ function throws comes back as a `ForeignError` whose `foreign_type` is the exception's
+  type (`std::out_of_range`) and whose message is its `what()`. A text that is thrown itself (`throw
+  "no such file"`, or a `std::string`) is the message, its `foreign_type` `const char*` or
+  `std::string`; of anything else V2 only says `unknown C++ exception` (`"unknown"`).
 - A Rust function may return a `Result<T, E>`, or an alias of it that is written `Result<T>` too
   (`io::Result<T>`): an `Err` comes back as a `ForeignError` whose `foreign_type` is the error's type
   (`String`, `io::Error`, `Box<dyn Error>`) and whose message is its text (its `Display`, else its

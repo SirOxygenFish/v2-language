@@ -344,7 +344,7 @@ static inline const char* v2_last_error(void) {
     format!("{base}{wrappers}#endif\n")
 }
 
-/// C++'s headers and helpers before the shims (15.4): the error slot's text, and a
+/// C++'s headers and helpers before the shims (15.4): the error slot's text for what was thrown, and a
 /// `std::string` result as a `malloc` copy (one holding a NUL byte is a ConvertError). After a struct whose `;` is missing at
 /// the block's end, `namespace` makes the compiler say so, there; the headers' `extern` doesn't.
 const CPP_HELPERS: &str = r#"namespace {}
@@ -380,6 +380,22 @@ static inline char* __v2_exception(const std::type_info& type, const char* messa
 #else
     return __v2_error(type.name(), message);
 #endif
+}
+// For the exception being caught. (A block that can throw a std::string has included its header.)
+static inline char* __v2_caught() {
+    try {
+        throw;
+    } catch (const std::exception& e) {
+        return __v2_exception(typeid(e), e.what());
+    } catch (const char* text) {
+        if (text) return __v2_error("const char*", text);
+#if defined(_GLIBCXX_STRING) || defined(_LIBCPP_STRING)
+    } catch (const std::string& text) {
+        return __v2_error("std::string", text.c_str());
+#endif
+    } catch (...) {
+    }
+    return __v2_error("unknown", "unknown C++ exception");
 }
 static inline char* __v2_owned(char* p, char**) {
     return p;
@@ -691,7 +707,7 @@ fn cpp_shim(name: &str, sig: &Sig) -> String {
         store = format!("auto v2_{k} = {};\n        {store}\n        __v2_back(v2_{k}, v2_a[{k}].p, \"{which}: after the call it has another number of items: return it instead\", v2_err);", items(p, k));
     }
     format!(
-        "V2_EXTERN_C V2_EXPORT void __v2x_{name}(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {{\n    (void)v2_a;\n    (void)v2_r;\n    try {{\n        {store}\n    }} catch (const std::exception& e) {{\n        *v2_err = __v2_exception(typeid(e), e.what());\n    }} catch (...) {{\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }}\n}}\n"
+        "V2_EXTERN_C V2_EXPORT void __v2x_{name}(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {{\n    (void)v2_a;\n    (void)v2_r;\n    try {{\n        {store}\n    }} catch (...) {{\n        *v2_err = __v2_caught();\n    }}\n}}\n"
     )
 }
 
@@ -843,7 +859,7 @@ mod tests {
         let hello = sig("hello", CType::Void, &[]);
         let g = library("std::string greet(const std::string& n) { return n; }", &[("greet", &greet), ("raw", &raw), ("hello", &hello)], &[], true, &[]);
         assert_eq!(g.file, "unit.cpp");
-        assert!(own(&g).contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_exception(typeid(e), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", own(&g));
+        assert!(own(&g).contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (...) {\n        *v2_err = __v2_caught();\n    }\n}\n"), "{}", own(&g));
         // A char* result is the function's own malloc'd string: __v2_owned's char* overload.
         assert!(own(&g).contains("        v2_r->p = __v2_owned(raw((const char*)v2_a[0].p), v2_err);\n"));
         assert!(own(&g).contains("int __v2_flush(void) {\n    int failed = 0;\n#if defined(_GLIBCXX_IOSTREAM)"));

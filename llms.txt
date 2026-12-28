@@ -442,8 +442,9 @@ print(answer)                                // 42
   and `std::function<int(int)>` as a callback. `using namespace std;`, aliases, `enum class`,
   `auto f() -> T` and structs with constructors and member functions work (all fields public; pass
   every field and every argument: V2 doesn't see default values). A thrown exception is a
-  `ForeignError` (`lang` `"cpp"`, `foreign_type` the exception's type name, `std::out_of_range`, or
-  `"unknown"` for anything not derived from `std::exception`) and the library keeps working.
+  `ForeignError` (`lang` `"cpp"`, `foreign_type` the exception's type name, `std::out_of_range`; for
+  a thrown text, which is the message, `const char*` or `std::string`; for anything else
+  `"unknown"`) and the library keeps working.
   Overloads, templates and member functions need a plain wrapper function to be exported.
 - Rust exports take `i8`…`u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `&str`, `String` and
   `&String` (not `null`), and return those (not `&String`) or `()`; also lists as `&[T]`, `&Vec<T>`,
