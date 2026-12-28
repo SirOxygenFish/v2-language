@@ -8,8 +8,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | None: Phases 0 to 14 are done |
-| **Next task** | Undecided: what 0.3.1 or 0.4.0 takes from "Open" and "Plans" |
+| **Current phase** | None: Phases 0 to 15 are done |
+| **Next task** | Releasing 0.3.1 (Phase 15). Then undecided: what 0.4.0 takes from "Open" and "Plans" |
 | **Released** | v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-28 |
 
@@ -331,6 +331,37 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
       was tried on alpha.2 and on this build: 82 of 116 claims held as they were, 32 were
       made exact before it went out.
 
+## Phase 15: what V2 says when something goes wrong (0.3.1)
+
+- [x] **15.1** A check of the errors and of how V2 handles them (2026-12-28): 14,239 programs with
+      mistakes in the syntax, at run time, in `try`, on the command line and in `v2.toml`, in the
+      blocks of other languages and in native code, and 49 real programs given bad input. V2 never
+      crashed or hung. 75 findings held when a second reader tried to refute them: one wrong result,
+      a few things that misbehave, and about 70 messages that name the wrong place, give advice that
+      doesn't work, or give none.
+- [x] **15.2** All of them fixed, each with a test that fails without the fix:
+  - a built program gave the value of a `return` in a `finally` that a `break` or a caught `throw`
+    cancels; its `parallel()` took half a second more when an item failed at once; `v2 build` said
+    "built" about an `import` with a syntax error; an error in a JavaScript exit handler left exit
+    code 0; Ctrl+C on `producer | v2 x.v2` was taken for the end of the input;
+  - the syntax: a misspelled keyword is named; a missing `{`, the `}` of `${…}` and the `;` or `)` of
+    an `extern` are shown where they are missing, and so is the bracket that closes nothing; hints
+    about what other languages write (`!==`, `x // 2`, `pass`, types) fit the mistake;
+    `catch ValueError { }`, which caught every error, and `if x => 1 {`, which was always true, are
+    errors;
+  - at run time: where a null in an operator, a `for` or a `[ ]` came from, by V2's scopes;
+    `from_json` in plain words, at the right line; why `exec` can't start a program; advice about
+    numbers in a text that gives the right number;
+  - blocks: a mistake at a block's end is told in the block, not where it is called; a missing
+    package gets its hint in `@py` too, as in `@js`; errors in C++ templates, headers and crates name
+    the block's line; a panic of Go or Rust and a failed `assert` are at their line;
+  - a crash in native code prints the function V2 had called, its line and the reason before the
+    signal ends the process;
+  - the command line and `v2.toml` say what is wrong with a language's program, and in which table a
+    key belongs.
+- [x] **15.3** Readers who hadn't written the fixes tried to break them, in four rounds: 79 more places
+      where a fix fell short or its new advice was wrong. Fixed too, with tests.
+
 ## Open
 
 - **5.1's collector counts values, not memory**, and knows a handle it has counted by its address.
@@ -355,7 +386,11 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
   - a first run takes 2.1 times Node's time at the median, 25 at worst (closures);
   - a built program's call into a compiled block or an `extern` takes 1 µs when a list or dict goes
     with it, a run's 0.3, as those cross as bytes to the runtime that a program with blocks carries.
-- **Small things**, found while the notes of 0.3.0 were checked, most of them as old as alpha.2:
+- **Small things**, found while the notes of 0.3.0 were checked and in 15.3, most of them as old as
+  alpha.2:
+  - hints that are missing or too general: where a null came from, at `x.name` and at a write
+    (`x[0] = 1`); `for x in xs => {`, told at the end of the file; `func f(a) (int, error) {`;
+    `a ++ b`, told `x += 1`; `throw "bad" if x`; `RangeError` as a name;
   - `extern` can't read a callback that the newest man pages write `typeof(…) *` (`qsort`, `bsearch`,
     `pthread_create`: 24 of the 1,637 prototypes in sections 2 and 3), nor the
     types `long double`, `wint_t`, `pthread_t` and `va_list`;
