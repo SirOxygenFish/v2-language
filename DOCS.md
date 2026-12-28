@@ -1922,7 +1922,8 @@ print(points)                               // [{"x": 11.0, "y": 1.0}, {"x": 12.
   otherwise than the text says (packed or redefined by a macro, or changed by an `#if`, which V2
   doesn't follow) is a native pointer where the function takes or gives a pointer to it; a function
   that needs its value can't be exported, nor one with a pointer to a type of C's own that a macro
-  redefines (`#define float double`). Rust takes structs marked `#[repr(C)]` (not `packed` or
+  redefines (`#define float double`) or, in C, to an enum with a macro before its name (`enum PACKED
+  level`). Rust takes structs marked `#[repr(C)]` (not `packed` or
   `align`), whose fields are numbers, `bool`, arrays `[T; N]` or such structs; the items of a Rust
   list are numbers, `bool`, such structs or text (`&[&str]`, `&[String]`, `Vec<String>`, but not
   `&mut [String]`). Zig takes `extern struct`s whose fields are numbers, `bool`, arrays `[N]T` or
@@ -2332,7 +2333,8 @@ sq.sqlite3_close(db[0])
   expand, a union) is skipped; write it out in the body if you need it, where it wins.
 - Constants are there with the values C gives them: the names in enums, and each `#define` without
   parameters that is a number, a text or a pointer (`((void*)-1)`). An array's size in the body may be
-  one. A number too large for V2's `int` (`SIZE_MAX`) or made with `sizeof` isn't there.
+  one. A number too large for V2's `int` (`SIZE_MAX`), one made with `sizeof`, and `INFINITY`,
+  `HUGE_VAL` and `NAN` aren't there.
 - Without a C compiler, the `extern` raises `LibraryError`, which says so.
 
 ### Errors

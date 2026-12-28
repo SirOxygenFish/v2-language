@@ -536,7 +536,8 @@ c.free(p)
   `const char*`, `bytes` as a pointer to them. `#include <sqlite3.h>` in the body (which then needs
   `as name`) reads a header through the C compiler of `@c` blocks (with its `flags`) and binds every
   function the library has, and the constants: enum names and `#define`s that are a number, a text
-  or a pointer (`sq.SQLITE_ROW`, `sq.SQLITE_TRANSIENT`), but none past V2's int or with `sizeof`.
+  or a pointer (`sq.SQLITE_ROW`, `sq.SQLITE_TRANSIENT`), but none past V2's int or with `sizeof`,
+  nor `INFINITY` and `NAN`.
 - Errors: `LibraryError` (the library or a function isn't there; the message lists every place
   tried), `ConvertError`, and a `SyntaxError` for a declaration V2 can't read (in a body with an
   `#include` or another `#` line, a `LibraryError` when the program reaches it). A wrong declaration
