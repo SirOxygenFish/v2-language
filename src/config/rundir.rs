@@ -45,7 +45,7 @@ pub fn tmpdir() -> Option<PathBuf> {
     Some(std::path::absolute(&dir).unwrap_or(dir))
 }
 
-fn temp_folder() -> PathBuf {
+pub fn temp_folder() -> PathBuf {
     tmpdir().unwrap_or_else(|| "/tmp".into())
 }
 
@@ -65,7 +65,7 @@ pub fn temp_problem() -> Option<String> {
 }
 
 /// The temp folder as messages show it: without a slash at its end.
-fn shown(base: &Path) -> String {
+pub fn shown(base: &Path) -> String {
     let text = base.display().to_string();
     match text.trim_end_matches('/') {
         "" => text,

@@ -716,6 +716,26 @@ fn linking(lang: Lang, why: &str) -> String {
     format!("check its spelling, define it in the block, {c}or link the library that has it, {zlib}")
 }
 
+/// Whether a compiler or a linker says that a disk has no room left, or a user's share of it (zig: `unable to write …: NoSpaceLeft`).
+fn disk_full(message: &str) -> bool {
+    let message = message.to_lowercase();
+    ["no space left on device", "disk quota exceeded", ": nospaceleft", ": diskquota"].iter().any(|t| message.contains(t))
+}
+
+/// What to do about a full disk: the one with the build folder or, when a compiler says so, that or the temp folder's.
+fn room(compiler: bool) -> String {
+    let temp = crate::config::rundir::shown(&crate::config::rundir::temp_folder());
+    let Some(cache) = cache::root() else { return format!("free some space in the temp folder {temp}, or set TMPDIR to a folder with room") };
+    let or = if compiler { format!(", or on that of the temp folder {temp}") } else { String::new() };
+    format!("free some space on the disk of V2's cache folder {} (v2 cache clean empties it){or}", crate::syntax::span::shown_path(&cache.display().to_string()))
+}
+
+/// A build folder or a file in it that can't be made.
+fn not_written(what: &str, e: std::io::Error) -> Flow {
+    let full = matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT));
+    flow("IOError", format!("cannot build the block: {what}: {}", crate::syntax::span::os_message(&e))).hint(full.then(|| room(false)))
+}
+
 /// Why a function can't be exported (15.2), with what to write instead, unless it says that itself (`…: take &str`).
 fn with_a_fix(why: String) -> String {
     const FIXES: [&str; 11] = ["declare", "define", "give", "make", "name", "pass", "put", "return", "take", "use", "write"];
@@ -1110,9 +1130,8 @@ impl Interp {
     #[allow(clippy::too_many_arguments)]
     fn compile(&mut self, b: &EngineBlock, lang: Lang, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, tail: &[String], name: &str, cargo: Option<&Cargo>) -> Exec<Result<(), (String, String)>> {
         let at = b.tag.span;
-        let io = |what: &str, e: std::io::Error| flow("IOError", format!("cannot build {}: {what}: {}", "the block", crate::syntax::span::os_message(&e)));
         cache::sweep(root);
-        let tmp = cache::temp_dir(root, k).map_err(|e| self.raise(io("cannot make a build folder", e), at))?;
+        let tmp = cache::temp_dir(root, k).map_err(|e| self.raise(not_written("cannot make a build folder", e), at))?;
         // cargo's package: named by the key, so builds sharing its target folder never share an
         // artifact (15.7).
         let pkg = format!("v2block_{}", &k[..16]);
@@ -1150,7 +1169,7 @@ impl Interp {
                 }
                 None => Ok(()),
             })
-            .map_err(|e| self.raise(io("cannot write its source", e), at))?;
+            .map_err(|e| self.raise(not_written("cannot write its source", e), at))?;
         let mut argv: Vec<OsString> = match cargo {
             Some(c) => vec![c.program.clone()],
             None => program.to_vec(),
@@ -1223,7 +1242,7 @@ impl Interp {
         }
         // Only the artifact and build.log stay (15.6): not cargo's copies of path crates either.
         keep_only(&tmp, name);
-        cache::commit(root, &tmp, k, &[name]).map_err(|e| self.raise(io("cannot store it in the build cache", e), at))?;
+        cache::commit(root, &tmp, k, &[name]).map_err(|e| self.raise(not_written("cannot store it in the build cache", e), at))?;
         Ok(Ok(()))
     }
 
@@ -1304,7 +1323,9 @@ impl Interp {
             None => output.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('{')).map_or_else(|| format!("the compiler {status}"), str::to_string),
         };
         let mut e = ErrorValue::new("BuildError", format!("{} failed to compile: {reason}", self.block_name(b)));
-        if ["undefined reference to", "undefined symbol: "].iter().any(|t| reason.contains(t)) {
+        if diags.iter().any(|d| disk_full(&d.message)) {
+            let _ = e.hint.set(room(true).into());
+        } else if ["undefined reference to", "undefined symbol: "].iter().any(|t| reason.contains(t)) {
             let _ = e.hint.set(linking(lang, &reason).into());
         }
         let list: Vec<Value> = diags
@@ -1374,15 +1395,14 @@ impl Interp {
         let flags = [ext.to_string()];
         let parts = cache::KeyParts { engine: tag, mode: "build", command: Some(&cfg.command), flags: &flags, prelude: "", source: &b.body, ordinal: 0, headers: &[], crates: &[] };
         let k = cache::key(&parts);
-        let io = |what: &str, e: std::io::Error| flow("IOError", format!("cannot build the block: {what}: {}", crate::syntax::span::os_message(&e)));
         let (root, _) = self.build_root(at, "cannot build the block: ")?;
         let name = cache::artifact_name(&k, false);
         if let Some(path) = cache::held(&root, &k, &name) {
             return Ok(path);
         }
         cache::sweep(&root);
-        let tmp = cache::temp_dir(&root, &k).map_err(|e| self.raise(io("cannot make a build folder", e), at))?;
-        std::fs::write(tmp.join(&source), b.body.replace("\r\n", "\n")).map_err(|e| self.raise(io("cannot write its source", e), at))?;
+        let tmp = cache::temp_dir(&root, &k).map_err(|e| self.raise(not_written("cannot make a build folder", e), at))?;
+        std::fs::write(tmp.join(&source), b.body.replace("\r\n", "\n")).map_err(|e| self.raise(not_written("cannot write its source", e), at))?;
         let argv: Vec<OsString> = self
             .registry
             .run_command(engine)
@@ -1400,6 +1420,9 @@ impl Interp {
         let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
         let made = tmp.join(&name).is_file();
         let program = made && crate::engines::resolve::executable(&tmp.join(&name));
+        if let Some(why) = cache::noexec(&tmp.join(&name)).filter(|_| made && !program) {
+            return Err(self.raise(flow("IOError", format!("cannot run {}: {why}", self.block_name(b))), at));
+        }
         if !done.status.success() || !program {
             // The build folder's path, as given and as the compiler may resolve it, goes from
             // the output: `block.<ext>` is what its messages name.
@@ -1416,7 +1439,7 @@ impl Interp {
             return Err(self.custom_build_error(b, &source, &output, fixed, &done.status.describe()));
         }
         keep_only(&tmp, &name);
-        let entry = cache::commit(&root, &tmp, &k, &[&name]).map_err(|e| self.raise(io("cannot store it in the build cache", e), at))?;
+        let entry = cache::commit(&root, &tmp, &k, &[&name]).map_err(|e| self.raise(not_written("cannot store it in the build cache", e), at))?;
         Ok(entry.join(&name))
     }
 
@@ -1489,6 +1512,9 @@ impl Interp {
         }
         let span = first_place;
         let mut e = ErrorValue::new("BuildError", format!("{} failed to compile: {reason}", self.block_name(b)));
+        if disk_full(&reason) {
+            let _ = e.hint.set(room(true).into());
+        }
         let mut data = DictMap::new();
         data.insert("output".into(), Value::str(&shown[..shown.floor_char_boundary(MAX_OUTPUT)]));
         e.data = Value::dict(data);
@@ -1550,6 +1576,7 @@ impl Interp {
             let damaged = ["invalid ELF header", "file too short", "cannot read file data"].iter().any(|m| text.contains(m));
             // (Without a run folder a built program's library doesn't see those beside the program: `carried::beside_libraries`.)
             let why = self.carried.then(crate::config::rundir::run_dir).and_then(Result::err).map(|m| format!("; {m}")).unwrap_or_default();
+            let text = cache::noexec(path).unwrap_or(text);
             (format!("cannot load the library of {}: {text}{why}", self.block_name(b)), damaged)
         })?;
         // Built without some types that V2 reads in its block (15.4): what the block's text gives without them.
@@ -2312,6 +2339,10 @@ cc1plus: all warnings being treated as errors
         // An older Go links the C part by itself first.
         let go = "# v2prog\n/usr/bin/ld: $WORK/b001/_x002.o: in function `_cgo_5a1f_Cfunc_nope':\n/tmp/go-build/cgo-gcc-prolog:49: undefined reference to `nope'\ncollect2: error: ld returned 1 exit status\n";
         assert_eq!(shown(go_diagnostics(go, "a\n", true)), ["- error: undefined reference to `nope'", "- error: collect2: error: ld returned 1 exit status"]);
+        for full in ["/usr/bin/ld: final link failed: No space left on device", "unable to write \"/h/.cache/zig/b/builtin.zig\": NoSpaceLeft", "v2go: write v2.h: no space left on device"] {
+            assert!(disk_full(full), "{full}");
+        }
+        assert!(!disk_full("expected type 'error{Full}![]u8', found 'error{NoSpaceLeft}![]u8'"));
     }
 
     #[test]

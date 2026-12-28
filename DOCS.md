@@ -3131,7 +3131,8 @@ on PATH isn't found there either: name it in a `v2.toml` as in the entry on Node
 
 **`v2: Permission denied`, or the installer says a folder "doesn't let programs run".** That
 folder's file system is mounted `noexec`, as servers often have it: install into another folder
-with `V2_INSTALL_DIR`.
+with `V2_INSTALL_DIR`. If an error says it of V2's cache folder, where compiled blocks run from, set
+`HOME` to a folder that lets programs run.
 
 **`Fatal process out of memory`, `memory allocation of … bytes failed`, or
 `left V2 a smaller stack`.** A memory limit is set for this shell (`ulimit -v`, common on shared

@@ -7741,6 +7741,50 @@ fn rust_blocks_build_with_crates_through_cargo() {
 }
 
 #[test]
+fn a_home_that_runs_no_programs_or_has_no_room() {
+    // 15.5-15.8: V2 keeps what it builds in ~/.v2/cache/build. On a file system mounted noexec nothing runs or loads from there,
+    // on a full one nothing can be written: the errors say so and what to do, and none that the language is missing.
+    needs!("c");
+    let home = TempHome::new();
+    let show = "func show(f) {\n    try { f() } catch e { print(\"${e.type}: ${e.message}\\n${e.hint}\") }\n}\n";
+    let programs = "lang cx { build: \"cc -x c {file} -o {out}\", ext: \"c\" }\nshow(() => { @c { return 0; } })\nshow(() => { @cx { int main(void) { return 0; } } })\n";
+    let library = "show(() => {\n    @c lib {\n        volatile static char big[4000000] = \"x\";\n        int f(int x) { return big[x]; }\n        @export { f }\n    }\n})\n";
+    let own = "lang cx { build: \"cc -x c {file} -o {out}\", ext: \"c\" }\nshow(() => {\n    @cx {\n        volatile char big[4000000] = \"x\";\n        int main(void) { return big[1]; }\n    }\n})\n";
+    let files = home_with(&[("prog.v2", &format!("{show}{programs}")), ("lib.v2", &format!("{show}{library}")), ("own.v2", &format!("{show}{own}"))]);
+    // HOME on a small file system of its own, in a namespace: that takes no root.
+    let on = |options: &str, program: &Path, args: &[&str]| {
+        let mut cmd = program_command(Path::new("unshare"), &home.0);
+        cmd.args(["-Urm", "sh", "-c", "mount -t tmpfs -o \"$1\" none \"$HOME\" && shift && exec \"$@\"", "sh", options]).arg(program).args(args).current_dir(&files.0);
+        cmd
+    };
+    if !on("size=1m", Path::new("true"), &[]).output().is_ok_and(|o| o.status.success()) {
+        let _ = writeln!(std::io::stderr(), "SKIP a_home_that_runs_no_programs_or_has_no_room (no mounts without root here)");
+        return;
+    }
+    let cache = home.0.join(".v2/cache/build").display().to_string();
+    let noexec = format!("V2's cache folder {cache} doesn't let programs run (its file system is mounted noexec): set HOME to a folder that does\nnull\n");
+    let want = format!("IOError: cannot run @c block at prog.v2:5: {noexec}IOError: cannot run @cx block at prog.v2:6: {noexec}");
+    let v2 = Path::new(BIN);
+    assert_eq!(ok(finish(&mut on("noexec", v2, &["prog.v2"]))).0, want);
+    ok(build_in(&files.0, &files.0, &["prog.v2"]));
+    assert_eq!(ok(finish(&mut on("noexec", &files.0.join("prog"), &[]))).0, want, "built");
+    assert_eq!(ok(finish(&mut on("noexec", v2, &["lib.v2"]))).0, format!("LibraryError: cannot load the library of block 'lib': {noexec}"));
+    // Without a home folder it builds in the temp folder.
+    let there = home.0.display().to_string();
+    let out = ok(finish(&mut on("noexec", Path::new("env"), &["-u", "HOME", &format!("TMPDIR={there}"), BIN, "lib.v2"]))).0;
+    assert_eq!(out, format!("LibraryError: cannot load the library of block 'lib': the temp folder {there} doesn't let programs run (its file system is mounted noexec): set TMPDIR to a folder that does\nnull\n"));
+    let room = format!("\nfree some space on the disk of V2's cache folder {cache} (v2 cache clean empties it)");
+    let temp = std::env::temp_dir().display().to_string();
+    let or = format!("No space left on device{room}, or on that of the temp folder {}\n", temp.trim_end_matches('/'));
+    for (file, block) in [("lib.v2", "block 'lib'"), ("own.v2", "@cx block at own.v2:6")] {
+        let out = ok(finish(&mut on("size=2m", v2, &[file]))).0;
+        assert!(out.starts_with(&format!("BuildError: {block} failed to compile: ")) && out.ends_with(&or), "{out}");
+    }
+    let out = ok(finish(&mut on("size=4k", v2, &["lib.v2"]))).0;
+    assert_eq!(out, format!("IOError: cannot build the block: cannot write its source: No space left on device{room}\n"));
+}
+
+#[test]
 fn extern_follows_c_through_tricky_declarations() {
     // The 5.5 review's cases against a library of my own, its header read with the current folder
     // elsewhere (where a decoy header of the same name is): functions in a struct's field and in

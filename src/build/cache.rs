@@ -182,10 +182,36 @@ fn quoted_includes(text: &str) -> Vec<String> {
 /// Where builds go: `~/.v2/cache/build`, made if missing, or `None` without a usable home
 /// folder (18.1), when the caller builds in the run dir and caches nothing.
 pub fn root() -> Option<PathBuf> {
-    let home = crate::config::home_dir().filter(|h| h.is_dir())?;
-    let root = home.join(".v2").join("cache").join("build");
+    let root = folder()?;
     crate::config::private_dir(&root).ok()?;
     Some(root)
+}
+
+/// `~/.v2/cache/build`, there or not.
+fn folder() -> Option<PathBuf> {
+    let home = crate::config::home_dir().filter(|h| h.is_dir())?;
+    Some(home.join(".v2").join("cache").join("build"))
+}
+
+/// Whether V2 built `file`: it is in the cache or, without one, in the run dir.
+pub fn built(file: &Path) -> bool {
+    folder().is_some_and(|f| file.starts_with(f)) || crate::config::rundir::run_dir().is_ok_and(|r| file.starts_with(r))
+}
+
+/// Why the system neither runs nor loads `file`, which V2 built, when the file system it is on is mounted `noexec`; `None` when it isn't.
+/// (The system says `Permission denied`, and of a library `failed to map segment from shared object`.)
+pub fn noexec(file: &Path) -> Option<String> {
+    let path = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: a NUL-terminated path, and room for the answer.
+    let on = unsafe {
+        let mut fs: libc::statvfs = std::mem::zeroed();
+        libc::statvfs(path.as_ptr(), &mut fs) == 0 && fs.f_flag & libc::ST_NOEXEC != 0
+    };
+    let (dir, setting) = match folder().filter(|f| file.starts_with(f)) {
+        Some(f) => (format!("V2's cache folder {}", crate::syntax::span::shown_path(&f.display().to_string())), "HOME"),
+        None => (format!("the temp folder {}", crate::config::rundir::shown(&crate::config::rundir::temp_folder())), "TMPDIR"),
+    };
+    on.then(|| format!("{dir} doesn't let programs run (its file system is mounted noexec): set {setting} to a folder that does"))
 }
 
 /// The artifact's file name in an entry: `v2_<k[0..16]>.so` or `prog`.

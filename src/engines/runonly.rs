@@ -235,7 +235,15 @@ impl Interp {
         self.out.flush_or_stop();
         let ran = run(argv, env, want_value, limit);
         process::stop_if_interrupted();
-        let done = ran.map_err(|spawn| self.raise(flow("LangNotFoundError", spawn.message), b.tag.span))?;
+        let done = ran.map_err(|spawn| {
+            // A program that V2 built is there, whatever keeps it from running: only another is the language's own.
+            let program = std::path::Path::new(&argv[0]);
+            let f = match crate::build::cache::built(program) {
+                true => flow("IOError", crate::build::cache::noexec(program).map_or(spawn.message, |why| format!("cannot run {}: {why}", self.block_name(b)))),
+                false => flow("LangNotFoundError", spawn.message),
+            };
+            self.raise(f, b.tag.span)
+        })?;
         // A block in statement position writes V2's stdout itself: when its reader has gone
         // (`v2 x.v2 | head`), the block died of SIGPIPE, and the run ends as for V2's own print,
         // quietly with 141 (6.5).
