@@ -176,9 +176,13 @@ static inline __attribute__((always_inline)) int put_out(const char *p, size_t n
             pthread_t t;
             sigset_t old;
             v2_stop_signals(SIG_BLOCK, &old);
-            flusher_up = pthread_create(&t, NULL, flusher, NULL) ? -1 : 1;
+            /* (The usual stack has 8 MiB: under `ulimit -v` that could be all the values have left.) */
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, (size_t)256 << 10);
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            flusher_up = pthread_create(&t, &attr, flusher, NULL) ? -1 : 1;
             pthread_sigmask(SIG_SETMASK, &old, NULL);
-            if (flusher_up == 1) pthread_detach(t);
         }
         flusher_wake = 1;
         pthread_cond_signal(&out_cv);
@@ -458,7 +462,15 @@ int v2_run_entry(void) {
 /* The program's thread's stack, of which its calls may use seven eighths (5.9's guard). */
 size_t v2_stack_size;
 
-/* How much of the main thread's stack the program may use when no thread of its own could start
+/* Whether `n` more bytes of address space are free. */
+static int has_room(size_t n) {
+    void *p = mmap(NULL, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    munmap(p, n);
+    return 1;
+}
+
+/* How much of the main thread's stack the program may use when it has no thread of its own
    (a memory limit, ulimit -v): half the address space still free (the heap needs the rest), at
    most `most` and within the stack's own limit, in whole MiB (so programs of slightly different
    sizes stop at the same depth), else 256 KiB. */
@@ -469,13 +481,8 @@ static size_t main_stack_room(size_t most) {
     size_t lo = 0, hi = most * 2;
     while (hi - lo > 4096) {
         size_t mid = lo + (hi - lo) / 2;
-        void *p = mmap(NULL, mid, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (p == MAP_FAILED) {
-            hi = mid;
-        } else {
-            munmap(p, mid);
-            lo = mid;
-        }
+        if (has_room(mid)) lo = mid;
+        else hi = mid;
     }
     size_t room = lo / 2 < most ? lo / 2 : most;
     room &= ~(((size_t)1 << 20) - 1);
@@ -628,7 +635,8 @@ int v2_main(int argc, char **argv, const Program *p) {
     pthread_attr_init(&attr);
     size_t sizes[] = {(size_t)256 << 20, (size_t)64 << 20, (size_t)16 << 20}, cap = SIZE_MAX;
     /* A limit on its address space (ulimit -v): a stack of a quarter of it at most, and one arena, so that
-     * the values have the rest (main.rs). */
+     * the values have the rest (main.rs). The last size may be more than a quarter, if it leaves them 4 MiB:
+     * where it only just fits, a program ends by "memory allocation failed" that runs with less stack. */
     struct rlimit as;
     if (getrlimit(RLIMIT_AS, &as) == 0 && as.rlim_cur != RLIM_INFINITY) {
         cap = as.rlim_cur / 4;
@@ -639,7 +647,7 @@ int v2_main(int argc, char **argv, const Program *p) {
     int started = 0;
     v2_stop_signals(SIG_BLOCK, NULL);
     for (int i = 0; i < 3 && !started; i++) {
-        if (sizes[i] > cap && i < 2) continue;
+        if (sizes[i] > cap && (i < 2 || !has_room(sizes[i] + ((size_t)4 << 20)))) continue;
         v2_stack_size = sizes[i];
         pthread_attr_setstacksize(&attr, sizes[i]);
         if (pthread_create(&t, &attr, thread_main, &code) == 0) {

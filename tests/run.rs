@@ -4218,6 +4218,20 @@ fn typed_code_goes_as_deep_as_the_general_code_and_no_deeper() {
     }
 }
 
+/// 5.9: under a limit of its address space (ulimit -v) a built program takes the big stack only where that leaves
+/// its values room: at every limit around where it starts to fit, 10,000 calls work beside 2.4 MB of data.
+#[test]
+fn a_built_programs_stack_leaves_its_values_room() {
+    let home = home_with(&[("room.v2", "func f(n) {\n    if n == 0 { return 0 }\n    return 1 + f(n - 1)\n}\nlet xs = [1] * 300000\nprint(f(9999), len(xs))\nprint(f(10000))\n")]);
+    let b = v2_command(&home.0).args(["build", "room.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
+    for kb in (18 << 10..28 << 10).step_by(128) {
+        let (code, stdout, stderr) = finish(with_limit(program_command(&home.0.join("room"), &home.0).current_dir(&home.0), libc::RLIMIT_AS, kb << 10));
+        assert_eq!((code, &*stdout), (Some(1), "9999 300000\n"), "{kb} KB: {stderr}");
+        assert!(stderr.contains("RecursionError: maximum call depth (10000) exceeded"), "{kb} KB: {stderr}");
+    }
+}
+
 /// 5.9 (9.6's review): a built program that can't start a thread of its own under a tight
 /// ulimit -v runs on the main thread, whose stack the heap could take: a deep recursion meets the
 /// guard (RecursionError) or the memory's end, never a SIGSEGV. A shallow one still runs.
