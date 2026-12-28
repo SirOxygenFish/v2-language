@@ -2149,7 +2149,9 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   process: native code is not sandboxed. V2 prints it as an uncaught `ForeignError` with the function
   V2 had called, its line and what happened, and the process ends by the signal (exit status 139 in a
   shell for a bad pointer); `try` can't catch it. A crash on a thread that the native code started
-  ends the process without that report. Native code that calls `exit()` ends V2 too.
+  ends the process without that report, and one in a copy of the program that `parallel()` made ends
+  that copy: `parallel()` raises an `Error` that names the item and the signal. Native code that calls
+  `exit()` ends V2 too.
 - Exported functions run inside the V2 process, so `call_timeout` doesn't apply to them
   ([14](#14-project-file-v2toml)), and they share standard input with V2's `input()` — don't read
   stdin from them.

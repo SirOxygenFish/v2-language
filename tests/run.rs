@@ -9227,6 +9227,11 @@ fn build_knows_a_full_disk_and_an_incomplete_compiler_from_its_own_mistakes() {
         assert!(code == Some(1) && line.starts_with("v2: a part of the C compiler or of the C library is missing; install them: "), "{code:?} {line}");
     }
     assert_eq!(build("value.c:1:1: error: refused"), (Some(101), "v2: internal error: the C compiler refused the generated code".into()));
+    // One that fails without a word, in a block (15.7).
+    std::fs::write(&fake, "#!/bin/sh\ncase \"$*\" in *unit.c*) exit 3;; esac\nexec cc \"$@\"\n").unwrap();
+    std::fs::write(home.0.join("b.v2"), "@c { puts(\"hi\"); }\n").unwrap();
+    let (code, out, err) = run_in_home(&home.0, &["b.v2"], &[("V2_LANG_C", fake.as_os_str())]);
+    assert!(code == Some(1) && out.is_empty() && err.starts_with("b.v2:1:1: BuildError: @c block at b.v2:1 failed to compile: the compiler failed (exit code 3)\n"), "{code:?} {out}{err}");
 }
 
 /// An import that found no file, one that doesn't parse or the program itself fails in the program (15.1), and the
