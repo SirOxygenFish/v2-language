@@ -197,8 +197,9 @@ same copy may, by chance), so return what you need; a module first imported insi
 copy (import it before `parallel`); results must be data (no functions or handles; an error whose
 `data` or `cause` holds one comes back with both null); a copy reads no
 stdin and can't run a block or call into Python/JS/TS/Lua or a `@go` function (an `Error`). `extern`
-functions work in a copy, and so do the functions of a `@c`, `@cpp`, `@rust` or `@zig` block once
-one of them was called before `parallel`. Starting a copy costs about a millisecond.
+functions work in a copy, and so do the functions of a `@c`, `@cpp`, `@rust` or `@zig` block; their
+crash there is a `ForeignError` (`foreign_type` `"SIGSEGV"`), which `try` catches:
+`try { let r = parallel([x], f)[0] } catch e { … }`. Starting a copy costs about a millisecond.
 
 File paths are relative to the working directory; for a file next to the script write
 `"${script_dir()}/data.csv"`. A path that starts with `~` or `$HOME` is an `IOError`, in `exists` too
@@ -554,7 +555,7 @@ c.free(p)
   `#include` or another `#` line, a `LibraryError` when the program reaches it). A wrong declaration
   can crash the program: `extern` is trusted code, with no timeout. A crash in native code (a
   compiled block's too) or through a bad pointer prints the function V2 called, its line and the
-  reason, then ends V2 by the signal: `try` can't catch it.
+  reason, then ends V2 by the signal: `try` can't catch it, except in a copy that `parallel` made.
 
 ## `v2.toml`
 

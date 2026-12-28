@@ -1,7 +1,7 @@
-parallel(): a copy of the program can't run block 'fast_c' | call one of its functions once before parallel(), then every copy has them
-parallel(): a copy of the program can't run block 'fast_cpp' | call one of its functions once before parallel(), then every copy has them
-parallel(): a copy of the program can't run block 'fast_rust' | call one of its functions once before parallel(), then every copy has them
-parallel(): a copy of the program can't run block 'fast_zig' | call one of its functions once before parallel(), then every copy has them
+[1, 4, 9]
+[1, 4, 9]
+[1, 4, 9]
+[1, 4, 9]
 parallel(): a copy of the program can't run block 'fast_go' | do that part before or after parallel(): a copy can't run blocks or reach another language's process
 parallel(): a copy of the program can't run @c block at parallel.v2:38 | do that part before or after parallel(): a copy can't run blocks or reach another language's process
 8 4 4 4 4
@@ -11,3 +11,5 @@ parallel(): a copy of the program can't run @c block at parallel.v2:38 | do that
 [1, 4, 9]
 parallel(): a copy of the program can't call sq_go(): Go's threads aren't copied | do that part before or after parallel(): a copy can't run blocks or reach another language's process
 [2, 4, 6]
+BuildError true 52
+BuildError true 52

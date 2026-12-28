@@ -21,13 +21,10 @@ pub fn in_copy() -> bool {
 
 /// The error for `what` (a block, a call into a worker) in a copy, placed by the caller.
 pub fn refused(what: &str) -> Flow {
-    refused_with(what, "do that part before or after parallel(): a copy can't run blocks or reach another language's process")
+    flow("Error", format!("parallel(): a copy of the program can't {what}")).hint(Some("do that part before or after parallel(): a copy can't run blocks or reach another language's process"))
 }
 
-/// `refused`, with what to do about it.
-pub fn refused_with(what: &str, hint: &str) -> Flow {
-    flow("Error", format!("parallel(): a copy of the program can't {what}")).hint(Some(hint))
-}
+pub(crate) use copies::{crashed, died, error_bytes};
 
 /// A result nested deeper than this doesn't come back, as `to_json` stops there (10.1).
 const MAX_DEPTH: usize = 1000;
@@ -283,12 +280,13 @@ mod copies {
     use crate::sys;
 
     /// What a copy says about an item: its result, the error it raised, the code it exited with,
-    /// the panic it hit; and here, a copy that ended without saying.
+    /// the panic it hit, native code's crash; and here, a copy that ended without saying.
     const DONE: u8 = 0;
     const RAISED: u8 = 1;
     const EXITED: u8 = 2;
     const PANICKED: u8 = 3;
-    const LOST: u8 = 4;
+    const CRASHED: u8 = 4;
+    const LOST: u8 = 5;
 
     /// A frame's head: the item (u32), the kind, and the lengths of its body, its stdout and its
     /// stderr (u64 each).
@@ -298,9 +296,21 @@ mod copies {
     /// before it is killed, as the interrupt path waits for its children (6.5).
     const STOP_WAIT: Duration = Duration::from_millis(500);
 
-    /// The write end of the pipe to the run this copy belongs to, which a copy this one makes
-    /// closes (it would hold the pipe open past this copy's end).
-    static OWN_PIPE: Mutex<Option<PipeWriter>> = Mutex::new(None);
+    /// In a copy: the write end of the pipe to the run it belongs to, the item it is at, and the files that take its stdout
+    /// and stderr (`None`: the same one).
+    struct Own {
+        pipe: PipeWriter,
+        item: u32,
+        out: File,
+        err: Option<File>,
+    }
+
+    /// A copy this one makes closes this one's (it would hold the pipe open past this copy's end).
+    static OWN: Mutex<Option<Own>> = Mutex::new(None);
+
+    fn own() -> MutexGuard<'static, Option<Own>> {
+        OWN.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// The page the copies and the run share: the next item to take, whether to stop taking
     /// them, and each copy's item (`u64::MAX`: none).
@@ -558,6 +568,13 @@ mod copies {
             EXITED => Err(Flow::Exit(i32::from_le_bytes(s.body[..4].try_into().unwrap()))),
             // The copy's panic hook wrote its line, which went out with the item's stderr.
             PANICKED => std::panic::resume_unwind(Box::new(String::from_utf8_lossy(&s.body).into_owned())),
+            CRASHED => {
+                let text = String::from_utf8_lossy(&s.body);
+                let (signal, what) = text.split_once(": ").unwrap_or(("", &text));
+                let mut e = ErrorValue::new("ForeignError", what);
+                e.foreign_type = Some(signal.into());
+                Err(it.raise(Flow::Error(Rc::new(e)), at))
+            }
             _ => {
                 let msg = format!("parallel(): the copy of the program running items[{f}] {}", String::from_utf8_lossy(&s.body));
                 it.fail_at("Error", msg, at)
@@ -605,22 +622,55 @@ mod copies {
         }
     }
 
-    /// What a file holds, which is then emptied (a copy's stdout or stderr).
-    fn take(mut f: &File) -> Vec<u8> {
-        let mut b = vec![0; f.seek(SeekFrom::End(0)).unwrap_or(0) as usize];
-        if !b.is_empty() {
-            let _ = f.read_exact_at(&mut b, 0);
-            let _ = f.set_len(0).and_then(|()| f.rewind());
+    /// This copy's word on its item, with what the item printed; a run that went away ends the copy. (Without the heap,
+    /// which a crash may have damaged.)
+    fn say(kind: u8, body: &[u8]) {
+        let mut own = own();
+        let Some(Own { pipe, item, out, err }) = own.as_mut() else { sys::hard_exit(1) };
+        let printed = [Some(&*out), err.as_ref()].map(|f| f.map_or(0, |mut f| f.seek(SeekFrom::End(0)).unwrap_or(0)));
+        // A small body goes with its head, in one write.
+        let mut head = [0; 512];
+        head[..4].copy_from_slice(&item.to_le_bytes());
+        head[4] = kind;
+        for (i, len) in [body.len() as u64, printed[0], printed[1]].into_iter().enumerate() {
+            head[5 + 8 * i..][..8].copy_from_slice(&len.to_le_bytes());
         }
-        b
-    }
-
-    /// Write all of `b` to this copy's pipe; a run that went away ends the copy.
-    fn send(b: &[u8]) {
-        let mut pipe = OWN_PIPE.lock().unwrap_or_else(|e| e.into_inner());
-        if pipe.as_mut().is_none_or(|p| p.write_all(b).is_err()) {
+        let (first, rest) = body.split_at(body.len().min(head.len() - HEAD));
+        head[HEAD..][..first.len()].copy_from_slice(first);
+        let mut told = pipe.write_all(&head[..HEAD + first.len()]).and_then(|()| pipe.write_all(rest));
+        for (f, len) in [Some(&*out), err.as_ref()].into_iter().zip(printed) {
+            if let Some(f) = f.filter(|_| len > 0) {
+                told = told.and_then(|()| pour(f, len, pipe));
+            }
+        }
+        if told.is_err() {
             sys::hard_exit(1);
         }
+    }
+
+    /// The `len` bytes that `f` holds (a copy's stdout or stderr) go to the run, and `f` is empty.
+    fn pour(mut f: &File, len: u64, pipe: &mut PipeWriter) -> std::io::Result<()> {
+        let (mut chunk, mut at) = ([0; 1 << 14], 0);
+        while at < len {
+            let n = chunk.len().min((len - at) as usize);
+            f.read_exact_at(&mut chunk[..n], at)?;
+            pipe.write_all(&chunk[..n])?;
+            at += n as u64;
+        }
+        f.set_len(0)?;
+        f.rewind()
+    }
+
+    /// Native code ends this copy (16.7), and its item raised `error`, as `error_bytes` has it.
+    pub(crate) fn died(error: &[u8]) -> ! {
+        say(RAISED, error);
+        sys::hard_exit(0)
+    }
+
+    /// The same where that error can't be made: `line` is the signal's name and what happened.
+    pub(crate) fn crashed(line: &[u8]) -> ! {
+        say(CRASHED, line);
+        sys::hard_exit(0)
     }
 
     /// A copy: take items until none are left (or the run says stop), call `f` on each, and say
@@ -652,7 +702,6 @@ mod copies {
             sys::hard_exit(1);
         }
         drop(others);
-        *OWN_PIPE.lock().unwrap_or_else(|e| e.into_inner()) = Some(pipe);
         if let Ok(null) = File::open("/dev/null") {
             let _ = sys::redirect(sys::STDIN, null);
         }
@@ -662,6 +711,7 @@ mod copies {
         let (Ok(out), Ok(err)) = (sys::memory_file(c"v2-out"), (!same).then(|| sys::memory_file(c"v2-err")).transpose()) else { sys::hard_exit(1) };
         let _ = sys::redirect(sys::STDOUT, &out);
         let _ = sys::redirect(sys::STDERR, err.as_ref().unwrap_or(&out));
+        *own() = Some(Own { pipe, item: 0, out, err });
         // (Not sooner: a stop puts back the settings of the terminal it finds.)
         watch.in_copy();
         let n = items.len() as u64;
@@ -674,6 +724,9 @@ mod copies {
                 break;
             }
             board.cur(k).store(i, Ordering::SeqCst);
+            if let Some(own) = own().as_mut() {
+                own.item = i as u32;
+            }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Debug builds only: a copy's deliberate panic, for the exit-101 test (22.2).
                 #[cfg(debug_assertions)]
@@ -706,18 +759,7 @@ mod copies {
                 }
             };
             let _ = it.out.flush();
-            let o = take(&out);
-            let e = err.as_ref().map(take).unwrap_or_default();
-            let mut frame = Vec::with_capacity(HEAD + body.len() + o.len() + e.len());
-            frame.extend_from_slice(&(i as u32).to_le_bytes());
-            frame.push(kind);
-            for len in [body.len(), o.len(), e.len()] {
-                frame.extend_from_slice(&(len as u64).to_le_bytes());
-            }
-            frame.extend_from_slice(&body);
-            frame.extend_from_slice(&o);
-            frame.extend_from_slice(&e);
-            send(&frame);
+            say(kind, &body);
             if kind != DONE {
                 break;
             }
@@ -726,17 +768,23 @@ mod copies {
         sys::hard_exit(0)
     }
 
+    /// `e` as bytes, without its data and cause if they can't come back.
+    pub(crate) fn error_bytes(e: &ErrorValue) -> Vec<u8> {
+        let mut body = Vec::new();
+        if encode_error(e, &mut body, 0).is_err() {
+            body.clear();
+            let mut bare = ErrorValue::clone(e);
+            (bare.data, bare.cause) = (Value::Null, Value::Null);
+            let _ = encode_error(&bare, &mut body, 0);
+        }
+        body
+    }
+
     /// An error `f` raised, placed at the call if it has no place yet, as bytes.
     fn raised(it: &mut Interp, flow: Flow, at: Span, body: &mut Vec<u8>) -> u8 {
         match it.raise(flow, at) {
             Flow::Error(e) => {
-                // Its data or cause can't come back: the error comes without them.
-                if encode_error(&e, body, 0).is_err() {
-                    body.clear();
-                    let mut bare = ErrorValue::clone(&e);
-                    (bare.data, bare.cause) = (Value::Null, Value::Null);
-                    let _ = encode_error(&bare, body, 0);
-                }
+                *body = error_bytes(&e);
                 RAISED
             }
             Flow::Exit(code) => {

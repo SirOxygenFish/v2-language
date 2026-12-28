@@ -1,7 +1,7 @@
 // requires: c cpp rust go zig
 // timeout: 120
-// DOCS 3.11: a copy of the program can't build and load a compiled block. Its functions work there once one was
-// called before parallel(), which the hint says, except Go's, whose threads aren't copied.
+// DOCS 3.11: the functions of a compiled block work in a copy of the program, one that was never called before too,
+// except Go's, whose threads aren't copied.
 func show(f) {
     try { print(f()) } catch e { print(e.message, "|", e.hint) }
 }
@@ -38,7 +38,7 @@ func hello(n) {
     @c { int main(void) { return 0; } }
 }
 show(() => parallel([1], hello))
-// One call, and every copy has all of the block's functions; the function itself as f is enough.
+// What a copy loads stays in it; what is loaded before is in every copy. The function itself as f is enough.
 print(cube_c(2), sq_cpp(2), sq_rust(2), sq_zig(2), sq_go(2))
 for f in all { show(() => parallel([1, 2, 3], f)) }
 @c {
@@ -47,3 +47,14 @@ for f in all { show(() => parallel([1, 2, 3], f)) }
 }
 import { twice } from @c
 show(() => parallel([1, 2, 3], twice))
+// A block that doesn't compile is told in a copy as in a loop.
+@c bad {
+    int nothing(int n) { return not_there; }
+    @export { nothing }
+}
+import { nothing } from bad
+func kind(f) {
+    try { f() } catch e { print(e.type, e.message.starts_with("block 'bad' failed to compile: "), e.line) }
+}
+kind(() => parallel([1, 2, 3], n => nothing(n)))
+kind(() => nothing(1))

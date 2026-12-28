@@ -1,0 +1,56 @@
+// requires: c cpp rust zig
+// timeout: 120
+// DOCS 11.7: native code that crashes in a copy of the program ends that copy only: parallel() raises what the uncaught
+// report would say, with what the item printed before. Nothing here was called before, so the copy loads it.
+@c bad {
+    #include <stdlib.h>
+    int deref(int x) { int *p = 0; return *p + x; }
+    int give_up(int a) { if (a) abort(); return a; }
+    int twice(int a) { return a * 2; }
+    @export { deref, give_up, twice }
+}
+@cpp thrower {
+    #include <stdexcept>
+    int thrown(int x) { throw std::runtime_error("cpp says no"); }
+    @export { thrown }
+}
+@rust quitter {
+    fn boom(x: i64) -> i64 { if x > 1 { std::process::abort() } x }
+    fn wild(x: i64) -> i64 { unsafe { *(x as *const i64) } }
+    @export { boom, wild }
+}
+@zig checker {
+    fn add(a: i8, b: i8) i8 { return a + b; }
+    @export { add }
+}
+extern "c" as c { unsigned long strlen(const char *s); }
+import { deref, give_up, twice } from bad
+import { thrown } from thrower
+import { boom, wild } from quitter
+import { add } from checker
+
+func safely(f, x) {
+    try {
+        return parallel([x], f)[0]
+    } catch e {
+        print("${e.type} ${e.lang} ${e.foreign_type}: ${e.message} (line ${e.line}, hint ${e.hint})")
+        return e.trace
+    }
+}
+print(safely(deref, 1))
+print(safely(give_up, 0), safely(give_up, 1)[0])
+print(safely(x => add(x, 100), 27), safely(x => add(x, 100), 28)[0])
+print(safely(boom, 1), safely(boom, 2)[0])
+print(safely(wild, 16)[0])
+print(safely(thrown, 1)[0])
+print(safely(s => c.strlen(s), "four"), safely(s => c.strlen(s), null)[0])
+// The output of the items before stays, and that of the one that crashed.
+try {
+    parallel(range(6), x => {
+        print("item", x, "gives", twice(x))
+        if x == 3 { deref(x) }
+    })
+} catch e { print("then", e.message) }
+// A copy's copy.
+print(parallel([1, 2], x => safely(deref, x) == null ? "?" : "caught in ${x}"))
+print("the program goes on:", twice(21))

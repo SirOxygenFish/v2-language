@@ -2793,6 +2793,20 @@ fn a_panic_in_a_parallel_copy_exits_101() {
     assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_COPY is set (") && err.lines().count() == 1, "{err:?}");
 }
 
+/// 5.15: copies that get to a compiled block together build it once; the others wait for that build.
+#[test]
+fn the_copies_of_parallel_build_a_block_once() {
+    needs!("c");
+    let home = home_with(&[
+        ("cc.sh", "case \" $* \" in *' -shared '*) echo built >> \"${0%cc.sh}builds\"; sleep 0.5;; esac\nexec cc \"$@\"\n"),
+        ("main.v2", "@c fast {\n    int twice(int n) { return n * 2; }\n    @export { twice }\n}\nimport { twice } from fast\nprint(parallel(range(6), n => twice(n), workers: 6))\n"),
+    ]);
+    write_files(&home.0, &[("v2.toml", &format!("[lang.c]\nprogram = [\"sh\", \"{}\"]\n", home.0.join("cc.sh").display()))]);
+    let (code, out, err) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "[0, 2, 4, 6, 8, 10]\n", ""));
+    assert_eq!(std::fs::read_to_string(home.0.join("builds")).unwrap(), "built\n");
+}
+
 /// 5.15, 6.5 (9.8's untested paths): Ctrl+Z (SIGTSTP) stops parallel's copies with v2, and
 /// SIGCONT goes on with all of them: the results are a loop's.
 #[test]
@@ -4148,6 +4162,13 @@ func run() {
     if what == \"fills\" { fills() }
     if what == \"copied\" { copied() }
 }
+if what.starts_with(\"copies \") {
+    for name in what.split(\" \")[1:] {
+        what = name
+        try { parallel([0], x => run()) } catch e { print(name, e.type, e.foreign_type, e.line, e.message) }
+    }
+    exit(0)
+}
 try { run() } catch e { print(\"caught\", e) }
 print(\"after\")
 ";
@@ -4168,9 +4189,10 @@ print(\"after\")
     // The line that has `text` first, and its number.
     let line = |text: &str| APP.lines().enumerate().find(|(_, l)| l.contains(text)).map(|(i, l)| (i + 1, l)).unwrap();
     let (top, _) = line("try { run() }");
-    let hint = "  hint: a crash ends the program: `try` can't catch it\n";
+    let hint = "  hint: this ends the program: `try` catches it only in a copy of the program, as in try { parallel([x], f) } catch e { … }\n";
     let check = |program: &str| {
         let mut wrong = String::new();
+        let (mut names, mut caught) = ("copies".to_string(), "before\n".to_string());
         for (what, sig, kind, why) in [
             ("reads", libc::SIGSEGV, "SIGSEGV", "reads() crashed: it read through a null pointer"),
             ("writes", libc::SIGSEGV, "SIGSEGV", "writes() crashed: it wrote to address 0x10 (through a null pointer?)"),
@@ -4208,11 +4230,32 @@ print(\"after\")
                 let end = err[i..].find(|c: char| !c.is_ascii_hexdigit()).unwrap() + i;
                 err.replace_range(i..end, "…");
             }
-            if (status.signal(), err.as_str(), out.as_str()) != (Some(sig), want.as_str(), if what == "aborts" { "before\nC's own text" } else { "before\n" }) {
-                wrong += &format!("{what}: {status:?} {out:?}\n{err}expected:\n{want}");
+            let text = if what == "aborts" { "C's own text" } else { "" };
+            if (status.signal(), err.as_str(), out) != (Some(sig), want.as_str(), format!("before\n{text}")) {
+                wrong += &format!("{what}: {status:?}\n{err}expected:\n{want}");
             }
+            names += &format!(" {what}");
+            caught += &format!("{text}{what} ForeignError {kind} {def} {why}\n");
         }
         assert!(wrong.is_empty(), "{program} {wrong}");
+        // 5.15: each in a copy that `parallel` made, where it is the item's error; the program lives on. The last three: a report
+        // that can't be made leaves its line, at the call of `parallel`, and a crash on a thread of C's own has none.
+        let (at, _) = line("try { parallel(");
+        for (what, error) in [
+            ("frees_twice", "ForeignError SIGABRT {at} frees_twice() called abort()"),
+            ("stuck", "ForeignError SIGSEGV {at} stuck() crashed: it read through a null pointer"),
+            ("threads", "Error null {at} parallel(): the copy of the program running items[0] ended without its result (killed by signal 11 (SIGSEGV))"),
+        ] {
+            names += &format!(" {what}");
+            caught += &format!("{what} {}\n", error.replace("{at}", &at.to_string()));
+        }
+        let (status, out, err) = crash(program, &names, &[]);
+        let out: String = out.split_inclusive('\n').zip(caught.split_inclusive('\n')).map(|(l, want)| match (l.split_once("address 0x"), want.contains("0x…")) {
+            (Some((a, b)), true) => format!("{a}address 0x…{}", b.trim_start_matches(|c: char| c.is_ascii_hexdigit())),
+            _ => l.to_string(),
+        }).collect();
+        // (What is on stderr is glibc's, on a damaged heap.)
+        assert!(status.success() && out == caught && !err.contains("app.v2"), "{program}: {status:?} {err}\n{out}expected:\n{caught}");
         // An `extern` function has no line of its own.
         let (status, _, err) = crash(program, "strlen", &[]);
         let (call, _) = line("c.strlen(null)");
@@ -4295,6 +4338,43 @@ print(\"after\")
     assert_eq!((status.code(), err.as_str()), (Some(7), "theirs\n"));
 }
 
+/// 5.15, 16.7: a copy waits for a run that is slow to take its crash, longer than the second that a report has, and with
+/// a timer of the native code's that ticks meanwhile.
+#[test]
+fn a_crash_in_a_copy_is_told_to_a_run_that_is_slow_to_read() {
+    needs!("c");
+    let home = home_with(&[(
+        "app.v2",
+        "@c {
+    #include <signal.h>
+    #include <time.h>
+    int deref(int n) {
+        timer_t t; struct itimerspec often = {{0, 5000000}, {0, 5000000}};
+        struct sigevent ring = { .sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGALRM };
+        signal(SIGALRM, SIG_IGN); timer_create(CLOCK_MONOTONIC, &ring, &t); timer_settime(t, 0, &often, 0);
+        int *p = 0; return *p + n;
+    }
+    @export { deref }
+}
+import { deref } from @c
+try {
+    parallel([0, 1], n => {
+        print(\"x\" * 300000)
+        if n == 1 { deref(n) }
+    }, workers: 2)
+} catch e { print(e.type, e.foreign_type, e.message) }
+",
+    )]);
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("app.v2").current_dir(&home.0);
+    let child = start(&mut cmd);
+    // Nobody reads its stdout yet.
+    std::thread::sleep(Duration::from_millis(2500));
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
+    let want = format!("{0}\n{0}\nForeignError SIGSEGV deref() crashed: it read through a null pointer\n", "x".repeat(300_000));
+    assert!(out.status.success() && out.stdout == want.as_bytes() && out.stderr.is_empty(), "{:?} {} {}", out.status, out.stdout.len(), String::from_utf8_lossy(&out.stderr));
+}
+
 /// 16.7: where Go's runtime ends the process itself (its fatal errors are no panics), the report calls nothing of Go's:
 /// that was a second fatal error, and exit code 4.
 #[test]
@@ -4322,7 +4402,7 @@ try { opens(1) } catch e { print(\"caught\", e) }
     let report = "app.v2:3:5: ForeignError: SIGABRT: opens() called abort()
     func opens(n int) int {
     ^
-  hint: a crash ends the program: `try` can't catch it
+  hint: this ends the program: `try` can't catch it
   at opens (app.v2:3, in @go lib)
   at app.v2:11
 ";

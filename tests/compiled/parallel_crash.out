@@ -1,0 +1,23 @@
+ForeignError null SIGSEGV: deref() crashed: it read through a null pointer (line 7, hint null)
+["deref (parallel_crash.v2:7, in @c bad)", "safely (parallel_crash.v2:34)", "parallel_crash.v2:40"]
+ForeignError null SIGABRT: give_up() called abort() (line 8, hint null)
+0 give_up (parallel_crash.v2:8, in @c bad)
+ForeignError zig panic: integer overflow (line 23, hint null)
+127 add (parallel_crash.v2:23, in @zig checker)
+ForeignError null SIGABRT: boom() called abort() (line 18, hint null)
+1 boom (parallel_crash.v2:18, in @rust quitter)
+ForeignError null SIGSEGV: wild() crashed: it read address 0x10 (through a null pointer?) (line 19, hint null)
+wild (parallel_crash.v2:19, in @rust quitter)
+ForeignError cpp std::runtime_error: cpp says no (line 14, hint null)
+thrown (parallel_crash.v2:14, in @cpp thrower)
+ForeignError null SIGSEGV: strlen() crashed: it read through a null pointer (line 46, hint null)
+4 func@parallel_crash.v2:46 (parallel_crash.v2:46)
+item 0 gives 0
+item 1 gives 2
+item 2 gives 4
+item 3 gives 6
+then deref() crashed: it read through a null pointer
+ForeignError null SIGSEGV: deref() crashed: it read through a null pointer (line 7, hint null)
+ForeignError null SIGSEGV: deref() crashed: it read through a null pointer (line 7, hint null)
+["caught in 1", "caught in 2"]
+the program goes on: 42

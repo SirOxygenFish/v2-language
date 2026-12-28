@@ -285,14 +285,10 @@ impl Interp {
     fn reach_block(&mut self, b: &Rc<EngineBlock>) -> Exec<Option<Value>> {
         let definition = b.directives.exports.is_some();
         // A copy `parallel` made runs no block; a definition block already reached does nothing
-        // new (5.15).
-        if crate::runtime::parallel::in_copy() && !(definition && self.units.contains_key(&b.unit_id)) {
-            use crate::runtime::parallel::{refused, refused_with};
-            let what = format!("run {}", self.block_name(b));
-            // A library that is loaded is in every copy, except Go's, whose threads aren't.
-            let library = definition && self.is_compiled(&b.tag.text) && canonical_tag(&b.tag.text) != "go";
-            let e = if library { refused_with(&what, "call one of its functions once before parallel(), then every copy has them") } else { refused(&what) };
-            return Err(self.raise(e, b.tag.span));
+        // new, and a library (not Go's, whose threads aren't copied) loads there as anywhere (5.15).
+        let library = || self.is_compiled(&b.tag.text) && canonical_tag(&b.tag.text) != "go";
+        if crate::runtime::parallel::in_copy() && !(definition && (self.units.contains_key(&b.unit_id) || library())) {
+            return Err(self.raise(crate::runtime::parallel::refused(&format!("run {}", self.block_name(b))), b.tag.span));
         }
         if definition {
             match self.units.get(&b.unit_id) {

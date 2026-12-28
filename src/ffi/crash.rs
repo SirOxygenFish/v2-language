@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use super::call::NativeFn;
 use crate::runtime::error::{render_error, ErrorValue, Flow};
 use crate::runtime::interp::Interp;
+use crate::runtime::parallel;
 use crate::runtime::value::Value;
 use crate::syntax::span::Span;
 use crate::sys::{self, Action};
@@ -103,7 +104,8 @@ pub(crate) unsafe fn running<'a>() -> Option<&'a Call> {
 }
 
 /// What V2 and the libraries printed goes out, then `e` as the uncaught error of `call`: the function's frame
-/// at its definition line, as a C++ exception's (15.4); without a function, the place alone.
+/// at its definition line, as a C++ exception's (15.4); without a function, the place alone. In a copy that
+/// `parallel` made it is the error of its item, and the copy ends here (5.15).
 pub(crate) fn report(call: &Call, e: ErrorValue) {
     // SAFETY: the interpreter is inside this native call, on this thread, and holds no borrow of its
     // state across it (15.9).
@@ -117,6 +119,17 @@ pub(crate) fn report(call: &Call, e: ErrorValue) {
         None => it.raise(e, call.at),
     };
     if let Flow::Error(e) = e {
+        if parallel::in_copy() {
+            let error = parallel::error_bytes(&e);
+            // (The run may take longer to read it than a report has: `give_up` leaves it alone now.)
+            LINE_LEN.store(0, SeqCst);
+            parallel::died(&error);
+        }
+        // (A copy has no threads of Go's.)
+        let _ = e.hint.set(match f.and_then(|f| f.compiled.as_ref()).is_some_and(|c| c.tag == "go") {
+            true => "this ends the program: `try` can't catch it".into(),
+            false => "this ends the program: `try` catches it only in a copy of the program, as in try { parallel([x], f) } catch e { … }".into(),
+        });
         crate::runtime::builtins::start_line();
         stderr!("{}", render_error(&it.sm, &e));
     }
@@ -171,7 +184,7 @@ pub(crate) fn watch() {
 
 /// The signal that is being reported.
 static ENDING: AtomicI32 = AtomicI32::new(0);
-/// A line, made without the heap, that stands for the report until it is out.
+/// A line, made without the heap, that stands for the report until it is out (in a copy, `parallel::crashed`'s).
 static LINE: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 static LINE_LEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -236,9 +249,13 @@ unsafe extern "C" fn on_crash(sig: libc::c_int, info: *mut libc::siginfo_t, cont
 /// The report of a crash in `call`.
 fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_t)>) {
     let kind = SIGNALS.iter().find(|(s, _)| *s == sig).map_or("", |(_, name)| name);
+    let copy = parallel::in_copy();
     // The crash may have broken what the next line is made of.
     let (mut plain, mut full) = ([0; 64], [0; 1024]);
-    hold(&mut plain, format_args!("v2: native code crashed ({kind})\n"));
+    match copy {
+        true => hold(&mut plain, format_args!("{kind}: native code crashed")),
+        false => hold(&mut plain, format_args!("v2: native code crashed ({kind})\n")),
+    }
     // SAFETY: as in `report`.
     let (it, f) = unsafe { (&*call.it, call.f.as_ref()) };
     // (In a damaged heap the block's place may be a line that the file doesn't have.)
@@ -253,7 +270,10 @@ fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_
         stage => stage,
     };
     let what = What { name, brackets, stage, sig, about };
-    hold(&mut full, format_args!("{}:{line}:{col}: ForeignError: {kind}: {what}\n", it.sm.file(file).display));
+    match copy {
+        true => hold(&mut full, format_args!("{kind}: {what}")),
+        false => hold(&mut full, format_args!("{}:{line}:{col}: ForeignError: {kind}: {what}\n", it.sm.file(file).display)),
+    }
     if !whole {
         return give_up(sig);
     }
@@ -266,7 +286,6 @@ fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_
     sys::unblock(&[libc::SIGALRM]);
     let mut e = ErrorValue::new("ForeignError", what.to_string());
     e.foreign_type = Some(kind.into());
-    let _ = e.hint.set("a crash ends the program: `try` can't catch it".into());
     let all = || {
         // C got 0 for what a callback raised (16.9), and may have used that.
         if let Some(Flow::Error(raised)) = super::callback::take_pending() {
@@ -282,19 +301,24 @@ fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_
     sys::set_action(libc::SIGALRM, &theirs);
 }
 
-/// The report can't be made: its line, unless stderr takes nothing now, and the end. (Async-signal-safe.)
+/// The report can't be made: its line, unless stderr takes nothing now, and the end; in a copy its line is the item's
+/// error. (Async-signal-safe.)
 extern "C" fn give_up(why: libc::c_int) {
     // A timer of the native code's, once the report is out or before the second is over.
     if why == libc::SIGALRM && (LINE_LEN.load(SeqCst) == 0 || sys::alarm_ahead()) {
         return;
     }
     let len = LINE_LEN.swap(0, SeqCst);
+    // SAFETY: LINE's text is on the stack of `tell`, which doesn't return before LINE_LEN is 0.
+    let line = if len > 0 { unsafe { std::slice::from_raw_parts(LINE.load(SeqCst), len) } } else { &[] };
+    if len > 0 && parallel::in_copy() {
+        parallel::crashed(line);
+    }
     if len > 0 && sys::poll(sys::STDERR, libc::POLLOUT, 0).is_ok_and(|is| is != 0) {
         if crate::runtime::builtins::line_unfinished() {
             let _ = sys::write(sys::STDERR, b"\n");
         }
-        // SAFETY: LINE's text is on the stack of `tell`, which doesn't return before LINE_LEN is 0.
-        let _ = sys::write(sys::STDERR, unsafe { std::slice::from_raw_parts(LINE.load(SeqCst), len) });
+        let _ = sys::write(sys::STDERR, line);
     }
     let sig = ENDING.load(SeqCst);
     sys::set_action(sig, &Action::DEFAULT);

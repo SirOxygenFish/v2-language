@@ -249,7 +249,8 @@ On Linux x86_64 compiled code runs as copy-and-patch machine code (`runtime/jit`
 ### 5.15 `parallel`
 `parallel(items, f, workers: null)` (`runtime/parallel.rs`; `v2rt/parallel.c` step for step) runs `f` over a list snapshot in `fork`ed copies and gives what a loop would: results, output in item order, the first failure in item order.
 - Before forking, output is flushed and the locks a helper thread could hold are taken (stderr's, and `fork_lock` in `process`, `builtins` and `build/carried`). The watchdog tracks copies (`copy_started`, `copy_reaped`) so Ctrl+Z stops them too.
-- A copy: `PR_SET_PDEATHSIG` SIGTERM, stdin `/dev/null`, output to memfds; it can't run blocks, reach workers or call `@go` functions, whose threads aren't copied (`in_copy()`); it ends with `_exit(0)`. Only data comes back.
+- A copy: `PR_SET_PDEATHSIG` SIGTERM, stdin `/dev/null`, output to memfds; it can't run blocks, reach workers or call `@go` functions, whose threads aren't copied (`in_copy()`); it ends with `_exit(0)`. Only data comes back. It loads a compiled block that waits (12.7) as the run does; of those that build one, the first holds a lock on the cache's folder and the others wait for it.
+- Native code that crashes, or a Zig panic, in a copy: the report's error is the item's (`died`), sent with what the item printed, and the copy ends with `_exit(0)`, without a core file. Where the report can't be made (16.7), its line is (`crashed`, without the heap): a ForeignError at the call of `parallel`. A copy that ends without a word is an Error.
 - The first failing item stops the rest (SIGTERM, SIGKILL after 500 ms).
 
 ---
@@ -686,7 +687,7 @@ A cached file cut short, emptied or zeroed, as a power cut can leave it (`cache:
 
 ### 15.9 Reverse calls (`host_call`)
 
-Only from the calling thread during the call: `V2 can only be called from the thread that called into this library, while that call is running`. Unknown route: `'x' is not imported by this block`. `ConvertError: args_json must be a JSON array`. The result stays valid until the thread's next call; failure: NULL, `LAST_ERROR` = `Type: message`. One depth level. `fatal` prints the panic and ends the run with 1.
+Only from the calling thread during the call: `V2 can only be called from the thread that called into this library, while that call is running`. Unknown route: `'x' is not imported by this block`. `ConvertError: args_json must be a JSON array`. The result stays valid until the thread's next call; failure: NULL, `LAST_ERROR` = `Type: message`. One depth level. `fatal` prints the panic and ends the run with 1 (a copy that `parallel` made: 5.15).
 
 ## 16. Native FFI layer
 
@@ -718,7 +719,7 @@ Modes: a definition head, an `extern` body, a header. Calling conventions and at
 
 ### 16.7 The call path (`ffi/call.rs`)
 
-The `Cif` is built once, a variadic function's at each call; compiled shims skip libffi. Lazy flush: `C_RUNTIME_DIRTY` and each library's `FlushTarget`; `flush_native()` first notes C stdout's unfinished line (`note_c_stdout_end`), then runs the due `__v2_flush`es, then `fflush(NULL)`. It runs before V2's writes, `input()`, children that inherit stdout, a call into another library than the last one (`switching_to`), the run's end, interrupts, and every 256th call. Steps: flush, depth +1 (64), convert, mark due, call (ints read as `u64`, narrowed), error slot and result, pending panic or exit, depth −1, `stop_if_interrupted`, the 256th call's flush, a callback's pending error (16.9), then the result is returned or the slot's error raised. No timeout or crash guard.
+The `Cif` is built once, a variadic function's at each call; compiled shims skip libffi. Lazy flush: `C_RUNTIME_DIRTY` and each library's `FlushTarget`; `flush_native()` first notes C stdout's unfinished line (`note_c_stdout_end`), then runs the due `__v2_flush`es, then `fflush(NULL)`. It runs before V2's writes, `input()`, children that inherit stdout, a call into another library than the last one (`switching_to`), the run's end, interrupts, and every 256th call. Steps: flush, depth +1 (64), convert, mark due, call (ints read as `u64`, narrowed), error slot and result, pending panic or exit, depth −1, `stop_if_interrupted`, the 256th call's flush, a callback's pending error (16.9), then the result is returned or the slot's error raised. No timeout, and a crash is caught only in a copy (5.15).
 
 **Crashes** (`ffi/crash.rs`): SIGSEGV, SIGBUS, SIGFPE, SIGILL or SIGABRT in a native call prints an uncaught ForeignError, `foreign_type` the signal's name, at the function, as a Zig panic does (`crash::report`, 15.9); then the default action ends the process by that signal (as a container's first process, which none does, it exits with 128 + the signal). The innermost call (`crash::Call`) knows whose code runs (`Stage`): the function's, or V2's own as it reads or frees what the function gave it, which the message then says: an `abort()` there is the C library's, which found the heap damaged, unless V2 had no memory left (`alloc::NONE_LEFT`); V2 code that uses a typed pointer (16.8) is such a call without a function, at the line of the access. The handlers go in before the first library loads (`crash::watch`): a Go runtime, always later, keeps Go code's own crashes and hands on the others, the `abort()` it ends the process with after a fatal error of its own too (the report calls no `__v2_flush` of Go's: that runtime takes no call then), and a signal that something preloaded handles stays its. `watch` also closes the last 1/16 of the interpreter's stack (`mprotect`): a crash there is a stack that is used up, and no frame of up to 16 MB (4 or 1 MB with the smaller stacks, 5.9) jumps over it into another thread's. A handler of the native code's that calls V2's by the signal's number alone gets no reason (`sigaction` says which it is), and one that jumps out after the report goes on. They run on a stack of 256 KB with a closed page at its end. Where the heap is broken or a lock is held, the report may not come: when it crashes itself, or after 1 s (`alarm`; a timer of the native code's with the same signal doesn't end it), its first line, made without the heap, is written alone. What a callback raised, for which C got 0 (16.9), is the report's cause. For V2's own crashes (code that a callback runs, and running out of memory, too), on a thread that native code started or in a process that it forked, the action from before `watch` takes over.
 
@@ -913,7 +914,8 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 | `exit(code)` | none | 6.5 | no `finally`; `bye`, kill after 1 s |
 | Host panic | none | 6.5 | children killed; exit 101 |
 | `parallel` can't fork | Error if no copy | 5.15 | fewer copies |
-| A `parallel` copy dies | Error | 5.15 | others stopped |
+| A `parallel` copy is killed | Error | 5.15 | others stopped |
+| Native code crashes in a `parallel` copy | ForeignError | 5.15 | the item's error |
 | `f` returns non-data, nests past 1,000 | TypeError, ValueError | 5.15 | names the item |
 | A block in a `parallel` copy | Error | 5.15 | workers untouched |
 

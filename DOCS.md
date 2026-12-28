@@ -802,11 +802,13 @@ the same order, the same error. What differs:
   `null`.
 - An error from `f` (or an `exit()`) ends `parallel` as it ends the loop: the first item, in the items'
   order, whose call fails decides it. Copies busy with later items are stopped and what they printed is
-  dropped, but what they did to files stays done. A copy that dies is an `Error` naming its item.
+  dropped, but what they did to files stays done. Native code that crashes in a copy is a
+  `ForeignError` there, which `try` catches ([11.7](#117-limits)); a copy that is killed is an `Error`
+  naming its item.
 - A copy reads no standard input, and it can't run a block or call into a language that runs in a
   process of its own (Python, JavaScript, TypeScript, Lua), nor a `@go` function: that's an `Error`, so
   do that part before or after `parallel`. `extern` functions work there, and so do those of a `@c`,
-  `@cpp`, `@rust` or `@zig` block once one of them was called before `parallel`.
+  `@cpp`, `@rust` or `@zig` block.
 - A copy takes about a millisecond to start, so `parallel` pays off when each item takes that long or
   longer: give it a list of slices, not a million tiny items.
 
@@ -2167,16 +2169,16 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
 - A crash in native code (a bad pointer, an integer divided by zero, `abort()`) ends the whole V2
   process: native code is not sandboxed. V2 prints it as an uncaught `ForeignError` with the function
   V2 had called, its line and what happened, and the process ends by the signal (exit status 139 in a
-  shell for a bad pointer); `try` can't catch it. A crash on a thread that the native code started
-  ends the process without that report, and one in a copy of the program that `parallel()` made ends
-  that copy: `parallel()` raises an `Error` that names the item and the signal. Native code that calls
+  shell for a bad pointer); `try` can't catch it, except in a copy of the program (below). A crash on
+  a thread that the native code started ends the process without that report. Native code that calls
   `exit()` ends V2 too.
 - Exported functions run inside the V2 process, so `call_timeout` doesn't apply to them
   ([14](#14-project-file-v2toml)), and they share standard input with V2's `input()` — don't read
   stdin from them.
 - A Zig panic (an integer overflow, an index out of bounds, `unreachable`, `@panic`) ends the
   program: Zig can't unwind, so V2 prints it as an uncaught `ForeignError` (`foreign_type`
-  `"panic"`) at the call and exits with status 1, and `try` can't catch it. Zig blocks build with
+  `"panic"`) at the call and exits with status 1, and `try` catches it only in a copy of the program
+  (below). Zig blocks build with
   `-O ReleaseSafe`, which keeps those checks; `flags = ["-O", "ReleaseFast"]` in `[lang.zig]`
   drops them.
 - A Rust block is a release build, where an integer that overflows wraps without an error;
@@ -2192,6 +2194,41 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   channels, tuples, generic types (Zig's `anytype` and `comptime` parameters), in Rust, Zig and Go
   enums and strings inside structs (C and C++ take `const char*` there), and in Zig and Go strings
   inside lists are not supported as parameters; use JSON text.
+
+**Surviving a crash.** A crash ends the process it is in, and [`parallel`](#311-builtins) calls its
+function in a copy of the program, a process of its own. A call that may crash goes in there, and the
+crash is an error that `try` catches:
+
+```v2
+@c risky {
+    int first(int n) {
+        int *p = n > 0 ? &n : 0;
+        return *p;
+    }
+    @export { first }
+}
+import { first } from risky
+
+for n in [7, 0] {
+    try {
+        print(parallel([n], first)[0])
+    } catch e {
+        print(e.type, e.foreign_type, e.message)
+    }
+}
+print("still here")
+```
+
+```text
+7
+ForeignError SIGSEGV first() crashed: it read through a null pointer
+still here
+```
+
+Such a call takes less than a millisecond longer, and a few milliseconds in a program that holds
+gigabytes. What it changes, in V2's variables or in the library's memory, stays in the copy: only its
+result comes back, and it must be data. `@go` functions don't run in a copy, and need none: Go's own
+crashes (a nil pointer, an index out of range) are panics, which `try` catches anyway.
 
 ---
 

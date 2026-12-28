@@ -1,0 +1,3 @@
+7
+ForeignError SIGSEGV first() crashed: it read through a null pointer
+still here

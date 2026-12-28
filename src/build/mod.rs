@@ -972,7 +972,10 @@ impl Interp {
             let exports = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
             Ok(Rc::new(Artifact { path: entry.join(&name), entry: entry.clone(), cached, fresh, library, exports }))
         };
-        if cache::held(&root, &k, &name).is_some() {
+        let there = || cache::held(&root, &k, &name).is_some();
+        // The copies of `parallel` get to a block together: one builds it, the others wait for that (5.15).
+        let _turn = (crate::runtime::parallel::in_copy() && !there()).then(|| std::fs::File::open(&root).and_then(|f| f.lock().map(|()| f)));
+        if there() {
             return made(false, exports);
         }
         // Step 4: the toolchain, only now, and the build.
