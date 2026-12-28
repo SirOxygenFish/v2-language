@@ -215,6 +215,7 @@ fn run(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
 }
 
 /// The system calls that start the program and trace it.
+#[allow(unsafe_code)] // `fork` with an `exec` of its own, and ptrace, which nothing else in V2 uses.
 mod traced {
     use std::ffi::{CStr, CString};
     use std::io::{Error, PipeReader, Read, Write};

@@ -471,6 +471,7 @@ mod copies {
                         break;
                     }
                 };
+                #[allow(unsafe_code)] // Not in `sys`: only the locks above make it safe.
                 // SAFETY: the copy runs only `copy_main`, which never returns. It has this thread alone: what V2's
                 // others lock is held above, and the allocator and libc let go of their own locks in it.
                 let pid = unsafe { libc::fork() };

@@ -400,8 +400,8 @@ pub(crate) fn pointer_arg(ty: &CTy, to: &CTy, v: &Value, keep: Option<&mut Keep>
             let items: Vec<Value> = l.borrow().clone();
             let size = to.size_align().map_or(0, |(s, _)| s);
             keep.copy_in(v, to, items.len(), konst, |p, keep| {
-                // SAFETY: inside the array just allocated.
                 let mut each = items.iter().enumerate();
+                // SAFETY: inside the array just allocated.
                 each.try_for_each(|(i, item)| write(unsafe { p.add(i * size) }, to, item, Some(&mut *keep)).map_err(|why| within(format_args!("item {i}"), why)))
             })
         }

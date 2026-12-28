@@ -816,6 +816,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests {
     use super::*;
     use crate::testing::temp;
@@ -968,6 +969,7 @@ mod tests {
         std::os::unix::fs::symlink("/dev/null", device.join("v2.toml")).unwrap();
         let pipe = child("pipe");
         let path = std::ffi::CString::new(pipe.join("v2.toml").as_os_str().as_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "mkfifo");
         for c in [&broken, &looped, &device, &pipe] {
             assert_eq!(used(c), parent, "{}", c.display());

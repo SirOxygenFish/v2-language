@@ -1249,4 +1249,5 @@ fn still_running_note(key: &str, language: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests;

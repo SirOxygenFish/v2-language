@@ -797,7 +797,7 @@ fn serve_to(out: *mut V2Buf, f: impl FnOnce(&mut Interp) -> Exec<Value>, done: i
     status.unwrap_or_else(|_| crate::engines::process::exit_now(101))
 }
 
-/// The bytes of a call's argument.
+/// The bytes of a call's argument, which stay as they are until that call returns.
 unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
     if n == 0 {
         return &[];
@@ -821,6 +821,7 @@ unsafe extern "C" fn host_block_begin(file: u32, offset: u32, out: *mut V2Buf) -
 unsafe extern "C" fn host_block(file: u32, offset: u32, args: *const u8, n: usize, want_value: c_int, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
         let b = block_of(file, offset);
+        // SAFETY: `v2_block` frees them after this call.
         let Value::List(args) = decode(&it.sm, unsafe { bytes(args, n) }) else { unreachable!("a block's args are a list") };
         it.block_args = Some(args.borrow().clone());
         let frame = it.files[&b.unit_id.file].frame.clone();
@@ -835,6 +836,7 @@ unsafe extern "C" fn host_block(file: u32, offset: u32, args: *const u8, n: usiz
 unsafe extern "C" fn host_block_failed(file: u32, offset: u32, err: *const u8, n: usize, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
         let b = block_of(file, offset);
+        // SAFETY: `v2_block_failed` frees them after this call.
         let Value::Error(e) = decode(&it.sm, unsafe { bytes(err, n) }) else { unreachable!("an arg's error") };
         let frame = it.files[&b.unit_id.file].frame.clone();
         it.unit_ran(&b, &frame, Err(Flow::Error(e)))
@@ -884,6 +886,7 @@ pub(crate) fn literal(e: &crate::syntax::ast::Expr) -> Option<Value> {
 unsafe extern "C" fn host_follow(id: u64, name: *const c_char, name_len: usize, at: V2At, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
         let at = span_at(&it.sm, at);
+        // SAFETY: a name in the program's own code, which is never unloaded.
         let name = member_name(unsafe { bytes(name as *const u8, name_len) }, at);
         let o = it.settled(kept(id), at)?;
         if let Some(target) = it.members_of(&o, at)? {
@@ -923,17 +926,20 @@ fn call_args(v: Value) -> (Vec<Value>, Vec<(Rc<str>, Value)>) {
 unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize, args: *const u8, n: usize, at: V2At, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
         let at = span_at(&it.sm, at);
+        // SAFETY: `v2_foreign_call` and `v2_carried_builtin` free them after this call.
         let (args, made) = decode_made(&it.sm, unsafe { bytes(args, n) });
         let (pos, named) = call_args(args);
         // Id 0: the builtin `method` names, which needs this runtime's state (`has_lang`; `exec`
         // and `parallel`, whose program and copies the watchdog stops and ends with the run, 6.5).
         if id == 0 {
+            // SAFETY: a literal of `v2_carried_builtin`'s callers.
             let name = unsafe { bytes(method as *const u8, method_len) };
             let def = crate::runtime::builtins::BUILTINS.iter().find(|d| d.name.as_bytes() == name).expect("a builtin of this runtime");
             return it.call_value(&Value::func(Callable::Builtin(def)), pos, named, at).map_err(|f| it.raise(f, at));
         }
         let r = match (kept(id), method.is_null()) {
             (Value::Handle(h), false) => {
+                // SAFETY: `v2_foreign_call`'s caller holds this str until that returns.
                 let name = String::from_utf8_lossy(unsafe { bytes(method as *const u8, method_len) }).into_owned();
                 it.handle_call(&h, Some(&name), pos, named, at)
             }
@@ -973,10 +979,11 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
 unsafe extern "C" fn host_plain(id: u64, args: *const V2Plain, n: c_int, at: V2At, got: *mut V2Plain, out: *mut V2Buf) -> c_int {
     let f = kept(id);
     let Some(f) = reached_native(&f) else { return -1 };
-    // SAFETY: the caller's array of `n`, up to 8, each word as its node says; `got` is the caller's too.
+    // SAFETY: `plain_call`'s own array, of which it filled `n`, up to 8.
     let args = unsafe { std::slice::from_raw_parts(args, n as usize) };
     let mut values: [Value; 8] = std::array::from_fn(|_| Value::Null);
     for (v, a) in values.iter_mut().zip(args) {
+        // SAFETY: the word is what its node says, and a str is copied while its value, an argument, holds it.
         *v = unsafe {
             match a.x as u8 {
                 X_NULL => Value::Null,
@@ -1005,6 +1012,7 @@ unsafe extern "C" fn host_plain(id: u64, args: *const V2Plain, n: c_int, at: V2A
                     (X_WROTE, PlainWord { i: 0 })
                 }
             };
+            // SAFETY: `plain_call`'s own variable, which it reads after this call.
             unsafe { got.write(V2Plain { x: x.into(), word, n: 0 }) };
         },
     )
@@ -1031,6 +1039,7 @@ fn reached_native(f: &Value) -> Option<&crate::ffi::call::NativeFn> {
 unsafe extern "C" fn host_get(id: u64, attr: c_int, key: *const u8, n: usize, at: V2At, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
         let at = span_at(&it.sm, at);
+        // SAFETY: `get` in `host.c` frees them after this call.
         let key = decode(&it.sm, unsafe { bytes(key, n) });
         let r = match (kept(id), &key, attr != 0) {
             (h, Value::List(ends), true) => {
@@ -1052,6 +1061,7 @@ unsafe extern "C" fn host_get(id: u64, attr: c_int, key: *const u8, n: usize, at
 unsafe extern "C" fn host_set(id: u64, attr: c_int, pair: *const u8, n: usize, at: V2At, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
         let at = span_at(&it.sm, at);
+        // SAFETY: `set` in `host.c` frees them after this call.
         let Value::List(pair) = decode(&it.sm, unsafe { bytes(pair, n) }) else { unreachable!("a key and a value") };
         let (key, v) = (pair.borrow()[0].clone(), pair.borrow()[1].clone());
         let r = match (kept(id), &key, attr != 0) {
@@ -1227,9 +1237,9 @@ pub fn call(it: &mut Interp, f: &CarriedFn, pos: Vec<Value>, named: Vec<(Rc<str>
     let call = prog().call.expect("a carried program");
     let mut out = V2Buf { p: std::ptr::null_mut(), n: 0 };
     let outer = HOST.replace(it as *mut Interp);
+    let at = V2At { file: at.file.0, line: at.line, col: at.col };
     // SAFETY: the compiled code's function, with a buffer that lives across the call; it reads
     // `it` only through HOST, which is this borrow until the call returns.
-    let at = V2At { file: at.file.0, line: at.line, col: at.col };
     let status = unsafe { call(f.id, args.as_ptr(), args.len(), at, &mut out) };
     HOST.set(outer);
     let v = take(&it.sm, out);
@@ -1284,9 +1294,10 @@ pub fn trace_at(sm: &SourceMap, span: Span, records: &[(Option<&str>, Span)]) ->
         }
         let i = n - level;
         let (mut name, mut name_len, mut file, mut file_len, mut line) = (std::ptr::null(), 0usize, std::ptr::null(), 0usize, 0 as c_int);
-        // SAFETY: the compiled code fills the five from its call records and tables, which live
-        // for the run.
+        // SAFETY: what the call below gives: a function's name or a file's, in the program's tables, which live for the
+        // run.
         let text = |p: *const c_char, n: usize| String::from_utf8_lossy(unsafe { bytes(p as *const u8, n) }).into_owned();
+        // SAFETY: the compiled code's function, which fills the five; more than `i` calls are in progress (`depth`).
         unsafe { p.frame.expect("a carried program")(i as c_int, &mut name, &mut name_len, &mut file, &mut file_len, &mut line) };
         out.push(match name.is_null() {
             false => format!("{} ({}:{})", text(name, name_len), loc.0, loc.1).into(),
@@ -1776,9 +1787,9 @@ pub fn run(found: Found) -> i32 {
     let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
     HOST.set(&mut it);
     let prog: *mut V2Prog = STATE.with(|s| &mut s.borrow_mut().prog as *mut V2Prog);
+    let mut early: c_int = 0;
     // SAFETY: the entry fills `*prog` (a thread-local's field, which stays where it is) before
     // it calls anything here, runs the program on this thread, and returns its exit code.
-    let mut early: c_int = 0;
     let code = unsafe { entry(&api, prog, args.len() as c_int, argv.as_ptr(), crate::interp_stack_bytes(), &mut early) };
     HOST.set(std::ptr::null_mut());
     // The compiled code ended its own output and printed its uncaught error; the languages end

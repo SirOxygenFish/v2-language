@@ -742,8 +742,9 @@ extern "C" fn bin(st: &mut St, pc: u64) -> u64 {
         return 0;
     }
     guard(st, 0, |st| {
-        // SAFETY: as in `op`.
+        // SAFETY: as in `step`.
         let (interp, code) = unsafe { (&mut *st.interp, &*st.code) };
+        // SAFETY: `pc` is one of the code's ops (`piece`).
         interp.machine_bin(code, st.base, unsafe { *code.ops.get_unchecked(pc as usize) })
     })
 }
@@ -1218,6 +1219,7 @@ mod tests {
         // SAFETY: `Callable` is `repr(u64)`: its first word is its kind.
         assert_eq!(unsafe { *words }, 0);
         let other = Callable::Route { route: 0, name: "g".into() };
+        // SAFETY: the same.
         assert_ne!(unsafe { *(&other as *const Callable as *const u64) }, 0);
     }
 }

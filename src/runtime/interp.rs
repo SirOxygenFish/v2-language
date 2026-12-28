@@ -27,7 +27,9 @@ use crate::syntax::ast::*;
 use crate::syntax::span::{shown_path, FileId, SourceMap, Span};
 
 mod compile;
+#[allow(unsafe_code)] // The way into machine code, and what it calls.
 mod machine;
+#[allow(unsafe_code)] // Registers read without a check, and code that only a callee's value keeps.
 pub mod vm;
 
 /// Past this many nested calls a call raises `RecursionError` (5.9).
@@ -1971,6 +1973,7 @@ impl Interp {
     /// The innermost call's record gone, its name dropped where it lies: a record moved out to be
     /// dropped is read back wider than it was written, a stall at the end of every short call.
     #[inline(always)]
+    #[allow(unsafe_code)] // Dropped where it lies.
     pub(crate) fn end_call(&mut self) {
         let Some(last) = self.calls.len().checked_sub(1) else { return };
         // SAFETY: the record at `last` is initialized; the length drops first, then its one field
@@ -1983,6 +1986,7 @@ impl Interp {
 
     /// One more active call, or `RecursionError` (5.9).
     #[inline]
+    #[allow(unsafe_code)] // Written in place.
     fn enter(&mut self, name: &Rc<str>, call_site: Span) -> Exec<()> {
         if self.active_calls() >= MAX_CALLS {
             return self.fail_at("RecursionError", format!("maximum call depth ({MAX_CALLS}) exceeded"), call_site);

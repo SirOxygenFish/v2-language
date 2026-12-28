@@ -210,8 +210,9 @@ fn rc_layout() -> bool {
     let rc = std::rc::Rc::new(7u64);
     let _other = rc.clone();
     let _weak = (std::rc::Rc::downgrade(&rc), std::rc::Rc::downgrade(&rc));
-    // SAFETY: an `Rc` is its allocation's pointer; the count and value are read within it.
+    // SAFETY: an `Rc` is one word, its allocation's pointer.
     let inner: usize = unsafe { std::mem::transmute_copy(&rc) };
+    // SAFETY: the two counts are read within that allocation, which `rc` keeps.
     let [strong, weak] = unsafe { *(inner as *const [usize; 2]) };
     std::rc::Rc::as_ptr(&rc) as usize == inner + 16 && strong == 2 && weak == 3 && std::mem::align_of::<Callable>() <= 16
 }
@@ -229,10 +230,11 @@ fn read_layout() -> Option<Layout> {
     if std::mem::size_of::<Option<Value>>() != 24 || std::mem::size_of::<Value>() != 24 {
         return None;
     }
-    // SAFETY: a value's first word is its tag; its payload's bytes are read only where it has one: an
-    // int's or a float's 8, a bool's one, an `Rc`'s pointer.
+    // SAFETY: a value's first word is its tag (`repr(u64)`), and `None` takes one that no value has.
     let tag = |v: &Option<Value>| unsafe { *(v as *const Option<Value> as *const u64) };
+    // SAFETY: asked only of ints and floats, whose 8 bytes stand after the tag.
     let payload = |v: &Option<Value>| unsafe { *(v as *const Option<Value> as *const u64).add(1) };
+    // SAFETY: asked only of bools, whose one byte stands after the tag.
     let bool_at = |v: &Option<Value>| unsafe { *(v as *const Option<Value> as *const u8).add(8) };
     let (f, t) = (Some(Value::Bool(false)), Some(Value::Bool(true)));
     let (i1, i2) = (Some(Value::Int(0x0102_0304_0506_0708)), Some(Value::Int(-2)));

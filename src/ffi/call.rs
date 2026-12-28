@@ -520,8 +520,9 @@ fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot]) -> Result<Value, Na
     let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
     mark_due(Some(c.flush));
     // SAFETY: V2 generated this shim with exactly this signature (15.4), in a library that is
-    // never unloaded; the arguments live in `words` and the caller's strings until it returns.
+    // never unloaded.
     let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(f.code) };
+    // SAFETY: the arguments live in `words` and the caller's strings until it returns.
     during(Stage::Native, || unsafe { entry(words.as_ptr(), &mut ret, &mut err) });
     if !err.is_null() {
         return Err(error_slot(err, c));
@@ -532,8 +533,9 @@ fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot]) -> Result<Value, Na
 
 /// The error a compiled export's shim left in its slot (15.4).
 fn error_slot(err: *mut std::ffi::c_char, c: &Compiled) -> NativeFail {
-    // SAFETY: a NUL-terminated string the library made (15.4), given back to its own free.
+    // SAFETY: a NUL-terminated string the library made (15.4).
     let text = unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned();
+    // SAFETY: given back to the library's own `free`, once.
     unsafe { (c.free)(err) };
     slot_error(&text, c.tag)
 }
@@ -740,9 +742,9 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
     let mut ret = Word { p: room.map_or(std::ptr::null(), |p| p.cast_const().cast()) };
     let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
     mark_due(Some(c.flush));
-    // SAFETY: V2 generated this shim with exactly this signature (15.4); the arguments and the
-    // result's room live in `words` and `keep` until it returns.
+    // SAFETY: as in `call_compiled`.
     let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(f.code) };
+    // SAFETY: the arguments and the result's room live in `words` and `keep` until it returns.
     during(Stage::Native, || unsafe { entry(words.as_ptr(), &mut ret, &mut err) });
     if !err.is_null() {
         return Err(error_slot(err, c));
@@ -887,6 +889,7 @@ mod tests {
     fn libffi_links_and_calls() {
         let cif = Cif::new([Type::i64(), Type::f64(), Type::i32()], Type::f64());
         let (a, b, c) = (2i64, 0.5f64, 40i32);
+        // SAFETY: `cif` has the types of `mixed`, and the arguments are there until it returns.
         let r: f64 = unsafe { cif.call(CodePtr(mixed as *mut _), &[arg(&a), arg(&b), arg(&c)]) };
         assert_eq!(r, 42.5);
     }

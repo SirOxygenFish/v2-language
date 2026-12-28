@@ -1693,9 +1693,9 @@ impl Interp {
     fn take_callee(&mut self, i: usize) -> crate::runtime::value::Func {
         let slot = self.reg(i);
         let Some(Value::Func(f)) = slot else { unreachable!("a compiled call's callee is a function") };
-        // SAFETY: the function is moved out by its pointer, then the slot is marked empty without
-        // a drop of what was moved.
+        // SAFETY: the function is moved out by its pointer, then the slot is marked empty.
         let f = unsafe { std::ptr::read(f) };
+        // SAFETY: what the slot held was moved out, so it needs no drop.
         unsafe { std::ptr::write(slot, None) };
         f
     }
@@ -2311,6 +2311,7 @@ impl Interp {
                     let map = d.borrow();
                     let at = map.find(k);
                     let regs = &mut self.vm.regs;
+                    // SAFETY: the dict it held was moved out above, so it needs no drop.
                     unsafe { std::ptr::write(&mut regs[first - 1], None) };
                     if let Some(i) = at {
                         regs[first - 1] = Some(map.at(i).clone());
@@ -2703,7 +2704,7 @@ impl Interp {
     pub(super) fn activations(&self) -> impl DoubleEndedIterator<Item = (usize, &Rc<str>, Span)> {
         self.vm.frames.iter().map(|a| {
             let (_, _, name) = closure(self.vm.regs[a.base + a.f as usize].as_ref().expect("a callee"));
-            // SAFETY: the caller's code outlives its activation, as in `run_code`.
+            // SAFETY: the caller's code outlives its activation, as in `vm_loop`.
             let at = unsafe { &*a.code }.sites[a.site as usize].span;
             (a.calls_at as usize, name, at)
         })
@@ -2821,19 +2822,20 @@ impl Interp {
     #[cold]
     #[inline(never)]
     pub(super) fn propagate(&mut self, code: *const Code, base: usize, site: u32, flow: Flow, floor: usize, captured: *const Env) -> Thrown {
-        // SAFETY: as in `run_code`.
+        // SAFETY: as in `vm_loop`.
         let mut flow = match self.unwind(unsafe { &*code }, base, site, flow) {
             Unwound::Caught(pc) => return Thrown::Caught { code, base, pc: pc as usize, captured },
             Unwound::Out(flow) => flow,
         };
         let (mut code, mut base, mut captured) = (code, base, captured);
         while self.vm.frames.len() > floor {
-            // SAFETY: as in `run_code`; the callee's code is not used after its value goes.
+            // SAFETY: as in `vm_loop`; the callee's code is not used after its value goes.
             let a = self.end_call_of(unsafe { &*code }, base, captured);
             drop(self.reg(a.base + a.f as usize).take());
             code = a.code;
             base = a.base;
             captured = a.captured;
+            // SAFETY: the caller's now, which its own callee value holds: that call hasn't ended.
             flow = match self.unwind(unsafe { &*code }, base, a.site, flow) {
                 Unwound::Caught(pc) => return Thrown::Caught { code, base, pc: pc as usize, captured: a.captured },
                 Unwound::Out(flow) => flow,
@@ -2988,6 +2990,7 @@ impl Interp {
             // SAFETY: the code and the frame chain belong to a callee value that this call's
             // caller holds (an `Activation`, or the walker's caller) until the call ends.
             let code: &Code = unsafe { &*code_at };
+            // SAFETY: as for `code`.
             let captured: &Env = unsafe { &*captured_at };
             // SAFETY: jump targets are within `ops`, and the last op returns (checked when built).
             let op = unsafe { *code.ops.get_unchecked(pc) };

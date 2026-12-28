@@ -16,6 +16,7 @@ pub struct LoadedLib {
 
 impl LoadedLib {
     /// The address of `name`, or `None` when the library doesn't have it.
+    #[allow(unsafe_code)] // `dlsym`, which can't know the type of what it finds.
     pub fn symbol(&self, name: &str) -> Option<*mut c_void> {
         // SAFETY: only the address is taken; nothing is called or read through it here.
         let sym: libloading::Symbol<'_, unsafe extern "C" fn()> = unsafe { self.lib.get(name.as_bytes()) }.ok()?;
@@ -173,6 +174,7 @@ fn system(candidates: &[String], tried: &mut Vec<String>) -> Option<&'static Loa
 const DIRS: [&str; 7] = ["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib", "/usr/local/lib"];
 
 /// A library by its path, or by a name the system looks for.
+#[allow(unsafe_code)] // It runs the library's code.
 fn open(file: impl libloading::AsFilename) -> Result<libloading::Library, libloading::Error> {
     use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
     super::crash::watch();

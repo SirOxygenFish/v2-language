@@ -7,6 +7,7 @@
 
 pub mod c;
 pub mod cache;
+#[allow(unsafe_code)] // The boundary to the C runtime: each calls the other, with pointers.
 pub mod carried;
 pub mod go;
 mod lz4;
@@ -1578,6 +1579,7 @@ impl Interp {
     /// The library loaded, its `__v2_*` functions found and `__v2_init` called, each export bound
     /// as a native function; or why not, and whether a rebuild would help. `group`: the block's
     /// index in the run's Go library, whose symbols carry it (15.4).
+    #[allow(unsafe_code)] // `dlsym` gives addresses: the generated tail says what they are.
     fn bind_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Artifact, path: &Path, routes: &[(Rc<str>, usize)], group: Option<usize>) -> Result<Vec<Export>, (String, bool)> {
         // Loading runs the library's constructors (C++ statics, `__attribute__((constructor))`),
         // which may print: V2's own output goes first (DOCS 4.6).
@@ -1891,6 +1893,7 @@ thread_local! {
 /// 15.9's `fatal`: a Zig panic, which can't unwind. What V2 and the libraries printed goes out,
 /// the panic is printed as an uncaught ForeignError at the call (the function's frame at its
 /// definition line, as a C++ exception's), and the run ends as a closed pipe ends it, with 1.
+#[allow(unsafe_code)] // A library calls it, with a pointer.
 unsafe extern "C" fn host_fatal(_unit: u64, message: *const u8, len: usize) -> ! {
     let text = if message.is_null() {
         String::new()
@@ -1965,6 +1968,7 @@ fn result_json(v: &Value) -> Result<String, String> {
 /// 15.9: compiled code calls a route of its unit by local name, with the arguments as a JSON
 /// array; the result's JSON text (valid until the next call into V2 on this thread), or NULL
 /// with `v2_last_error()` set.
+#[allow(unsafe_code)] // A library calls it, with pointers.
 unsafe extern "C" fn host_call(unit: u64, route: *const c_char, args: *const c_char) -> *const c_char {
     crate::ffi::crash::now(crate::ffi::crash::Stage::Reads);
     // Wrapped whole: no panic, not even a thread-local's, unwinds into C frames.
@@ -1984,6 +1988,7 @@ unsafe extern "C" fn host_call(unit: u64, route: *const c_char, args: *const c_c
     })
 }
 
+#[allow(unsafe_code)] // It reads what they point at, and gets back the interpreter that is in the call.
 fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Result<*const c_char, String> {
     let wrong_thread = "V2 can only be called from the thread that called into this library, while that call is running";
     // A thread whose thread-locals are being destroyed (a thread-exit destructor, or C's exit()
@@ -2019,6 +2024,7 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
         Vec::new()
     } else {
         // Bytes that aren't UTF-8 are a ConvertError, never replaced (0.1, 15.4).
+        // SAFETY: NUL-terminated too: a wrapper's copy, or the text a C block gave its import.
         let text = unsafe { std::ffi::CStr::from_ptr(args) }.to_str().map_err(|e| format!("ConvertError: args_json is not valid UTF-8 (at byte {})", e.valid_up_to()))?;
         match crate::codec::json::parse_compiled(text) {
             Ok(Value::List(l)) => l.borrow().clone(),

@@ -3,15 +3,18 @@
 
 pub mod builtins;
 pub mod call;
+#[allow(unsafe_code)] // Frames' layout, for machine code, and a collector that walks without counting.
 pub mod env;
 pub mod error;
 pub mod interp;
+#[allow(unsafe_code)] // Machine code.
 pub mod jit;
 pub mod methods;
 pub mod module;
 pub mod ops;
 pub mod parallel;
 pub mod strings;
+#[allow(unsafe_code)] // Values' layout, for machine code, and copies and drops without a look at each value.
 pub mod value;
 
 use std::rc::Rc;

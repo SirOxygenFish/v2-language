@@ -215,8 +215,10 @@ impl Str {
         unsafe { Str::written(text) }
     }
 
-    /// SAFETY: every byte of `text` is written, and they are UTF-8.
+    /// # Safety
+    /// Every byte of `text` is written, and they are UTF-8.
     unsafe fn written(text: Rc<[std::mem::MaybeUninit<u8>]>) -> Str {
+        // SAFETY: the caller's word; an `Rc<str>`'s allocation is laid out as one of its bytes.
         Str(Repr::Fixed(unsafe { Rc::from_raw(Rc::into_raw(text.assume_init()) as *const str) }))
     }
 

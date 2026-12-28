@@ -1148,6 +1148,7 @@ fn install_interrupt_handler() {
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 pub(crate) mod tests {
     use super::*;
     use crate::testing::temp;

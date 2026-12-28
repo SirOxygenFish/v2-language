@@ -1,5 +1,9 @@
 //! The `v2` binary: argument parsing, threads and exit codes (INTERNALS 1.2, 1.3, 6.5, 19.1).
 
+// `unsafe` is only where an `#[allow(unsafe_code)]` says why it has to be, and each block says why it is right.
+#![deny(unsafe_code)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64", target_os = "linux")))]
 compile_error!("V2 builds and runs on Linux on 64-bit Intel/AMD (x86-64) only");
 
@@ -38,6 +42,7 @@ macro_rules! stderrln {
 }
 
 mod adapters;
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)] // The allocator.
 mod alloc;
 mod build;
 mod cli;
@@ -48,6 +53,7 @@ mod engines;
 mod ffi;
 mod runtime;
 mod syntax;
+#[allow(unsafe_code)] // System calls, as safe functions.
 mod sys;
 #[cfg(test)]
 mod testing;
