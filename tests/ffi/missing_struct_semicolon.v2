@@ -1,0 +1,11 @@
+// exit: 1
+// stderr: missing_struct_semicolon.v2:8:6: SyntaxError: expected `;` after the struct
+// A struct in an extern body without the ; after its }: the error is there, not at the next
+// declaration, which was read on from it (INTERNALS 16.3).
+extern "c" as c {
+    struct point {
+        int x; int y;
+    }
+    int abs(int x);
+}
+print(c.abs(-1))

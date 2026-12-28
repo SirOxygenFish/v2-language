@@ -1755,7 +1755,7 @@ impl<'a> Parser<'a> {
         let file = raw.text_span.file;
         let at = |lo: usize, hi: usize| self.sm.span(file, base + lo as u32, base + hi.max(lo + 1) as u32);
         let parsed = cdecl::parse_extern(&raw.text).map_err(|e| {
-            let d = Diag::new(e.message, at(e.lo, e.hi)).hint("an extern body holds C declarations, as in double cos(double x);");
+            let d = Diag::new(e.message, at(e.lo, e.hi)).hint(e.hint.as_deref().unwrap_or("an extern body holds C declarations, as in double cos(double x);"));
             match e.note {
                 Some((text, lo, hi)) => d.note(text, at(lo, hi)),
                 None => d,
@@ -1765,8 +1765,14 @@ impl<'a> Parser<'a> {
         // under a name (16.11).
         if let (Some(line), None) = (parsed.preproc.first(), &alias) {
             let lo = raw.text.find(line.as_str()).unwrap_or(0);
-            return Err(Diag::new("an extern with #include needs a name for the header's functions", at(lo, lo + line.len()))
-                .hint("write extern \"lib\" as name { … } and call them as name.function(…)"));
+            let span = at(lo, lo + line.len());
+            let hint = "write extern \"lib\" as name { … } and call them as name.function(…)";
+            if parsed.preproc.iter().any(|l| cdecl::directive(l).starts_with("include")) {
+                return Err(Diag::new("an extern with #include needs a name for the header's functions", span).hint(hint));
+            }
+            // (`# if it is negative` reads as a directive too.)
+            return Err(Diag::new(format!("an extern with #{} needs a name for its functions", cdecl::directive(line)), span)
+                .hint(format!("{hint}; if the line is a comment, start it with //")));
         }
         let decl_spans = parsed.sigs.iter().map(|(_, lo, hi)| self.sm.span(file, base + *lo as u32, base + *hi as u32)).collect();
         let decls = parsed.sigs.into_iter().map(|(s, _, _)| s).collect();
@@ -2479,6 +2485,12 @@ extern "m" as m { double cos(double x); }
         // A header's names go under `as` (16.11): neither the parser nor `v2 check` sees them.
         assert_eq!(err("extern \"c\" {\n    #include <time.h>\n}"), "an extern with #include needs a name for the header's functions");
         assert!(parse_str("extern \"c\" as c {\n    #include <time.h>\n}").is_ok());
+        // Without one the line may be a comment in another language's way.
+        let d = diag("extern \"c\" {\n    # if it is negative\n    int abs(int x);\n}");
+        let hint = "write extern \"lib\" as name { … } and call them as name.function(…); if the line is a comment, start it with //";
+        assert_eq!((d.message.as_str(), d.hint.as_deref()), ("an extern with #if needs a name for its functions", Some(hint)));
+        let d = diag("extern \"c\" {\n    # the size\n    int abs(int x);\n}");
+        assert_eq!((d.message.as_str(), d.hint.as_deref()), ("C has no directive `#the`", Some("comments start with //, in an extern body too")));
         assert_eq!(err("@c fast {\n  @export { \"int f(...)\" }\n}"), "compiled blocks export functions by name");
         assert_eq!(err("import { f } from \"odd name\""), "a block label can't be a string");
         assert_eq!(err("import { f } from @py.\"odd name\""), "a block label can't be a string");

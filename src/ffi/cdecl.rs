@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use super::types::{CTy, CType, FnTy, Later, Param, Sig, StructDef};
+use crate::runtime::error::did_you_mean;
 use crate::runtime::value::Value;
 
 /// A declaration V2 can't read, at bytes `lo..hi` of the text, with an optional note.
@@ -18,13 +19,15 @@ pub struct CdeclError {
     pub lo: usize,
     pub hi: usize,
     pub note: Option<(String, usize, usize)>,
+    /// Its own hint, where the one about C declarations doesn't help.
+    pub hint: Option<String>,
     /// About a struct or an enum that V2 can't lay out: a pointer to it can be taken all the same.
     by_pointer: bool,
 }
 
 impl CdeclError {
     fn new(message: impl Into<String>, lo: usize, hi: usize) -> CdeclError {
-        CdeclError { message: message.into(), lo, hi, note: None, by_pointer: false }
+        CdeclError { message: message.into(), lo, hi, note: None, hint: None, by_pointer: false }
     }
 
     fn by_pointer(self) -> CdeclError {
@@ -62,12 +65,52 @@ pub(crate) type Constants = Vec<(Rc<str>, Value)>;
 /// definitions, typedefs (16.3).
 pub fn parse_extern(text: &str) -> Result<ExternBody, CdeclError> {
     let toks = tokenize(text);
+    if let Some(e) = no_directive(text, &toks) {
+        return Err(e);
+    }
     let preproc: Vec<String> = toks.iter().filter(|t| t.kind == CT::Preproc).map(|t| text[t.lo..t.hi].to_string()).collect();
     if !preproc.is_empty() {
         return Ok(ExternBody { preproc, ..ExternBody::default() });
     }
     let mut p = P::with_mode(text, Mode::Extern, Tables::default());
     Ok(ExternBody { sigs: p.extern_items()?, preproc, constants: constants(p.tables, BTreeMap::new()) })
+}
+
+/// The words that a preprocessor line can start with, gcc's and clang's own too.
+const DIRECTIVES: &[&str] = &[
+    "include", "define", "undef", "if", "ifdef", "ifndef", "elif", "elifdef", "elifndef", "else", "endif", "error", "warning", "pragma", "line", "embed",
+    "include_next", "import", "ident", "sccs", "assert", "unassert",
+];
+
+/// The word after the `#` that `line` starts with: `include`, or nothing.
+pub fn directive(line: &str) -> &str {
+    let rest = line[1..].trim_start();
+    &rest[..rest.find(|c: char| !(c == '_' || c.is_alphanumeric())).unwrap_or(rest.len())]
+}
+
+/// A `#` that starts no line of C's: Python's comment `# the cosine`, or a slip in `#include`. Not after
+/// an `#if`, which can leave out any text.
+fn no_directive(text: &str, toks: &[Tok<'_>]) -> Option<CdeclError> {
+    for t in toks.iter().filter(|t| matches!(t.kind, CT::Preproc | CT::Punct('#'))) {
+        let line = text[t.lo..].split('\n').next().unwrap_or("#");
+        let (word, rest) = (directive(line), line[1..].trim_start());
+        match word {
+            "if" | "ifdef" | "ifndef" => return None,
+            // A `#` alone, one with C's comment after it, and the compiler's `# 12 "file.h"`.
+            _ if DIRECTIVES.contains(&word) || rest.is_empty() || rest.starts_with("/*") || rest.starts_with("//") => continue,
+            _ if word.parse::<u32>().is_ok() && matches!(rest[word.len()..].trim_start().chars().next(), None | Some('"')) => continue,
+            _ => {}
+        }
+        let named = word.starts_with(|c: char| c == '_' || c.is_alphabetic());
+        let comments = "comments start with //, in an extern body too";
+        let hint = match did_you_mean(word, DIRECTIVES.iter().copied()).filter(|_| named && line[1..].starts_with(word)) {
+            Some(near) => format!("did you mean '#{near}'? ({comments})"),
+            None => comments.into(),
+        };
+        let message = if named { format!("C has no directive `#{word}`") } else { "unexpected character '#'".into() };
+        return Some(CdeclError { hint: Some(hint), ..CdeclError::new(message, t.lo, t.lo + 1) });
+    }
+    None
 }
 
 /// A body with `#include` lines, read once the headers are (16.11): the headers' functions (what
@@ -723,6 +766,26 @@ impl<'a> P<'a> {
         }
     }
 
+    /// `message`, about what should stand before token `k`: shown at that token, or, where a line ends before it, at the
+    /// end of what precedes it.
+    fn missing(&self, k: usize, message: String) -> CdeclError {
+        let end = self.toks[k - 1].hi;
+        match self.toks.get(k) {
+            Some(t) if !self.src[end..t.lo].contains('\n') => CdeclError::new(message, t.lo, t.hi),
+            _ => CdeclError::new(message, end, end),
+        }
+    }
+
+    /// What ends without its `;` at the cursor. (A `const` or an `extern` before the cursor was read as the declarator's
+    /// own, but starts the next declaration.)
+    fn no_semicolon(&self, what: &str) -> CdeclError {
+        let mut k = self.pos;
+        while matches!(self.kind_at(k - 1), Some(CT::Ident(w)) if QUALS.contains(&w) || IGNORED.contains(&w)) {
+            k -= 1;
+        }
+        self.missing(k, format!("expected `;` after the {what}"))
+    }
+
     fn err_tok(&self, i: usize, message: impl Into<String>) -> CdeclError {
         let t = self.toks[i];
         CdeclError::new(message, t.lo, t.hi)
@@ -1210,7 +1273,8 @@ impl<'a> P<'a> {
     fn extern_items(&mut self) -> Result<Vec<(Sig, usize, usize)>, CdeclError> {
         let mut sigs: Vec<(Sig, usize, usize)> = Vec::new();
         while !self.at_end() {
-            let Some((sig, lo, hi)) = self.item()? else { continue };
+            let start = self.pos;
+            let Some((sig, lo, hi)) = self.item().map_err(|e| self.cause(start, e))? else { continue };
             if let Some((_, first_lo, first_hi)) = sigs.iter().find(|(s, _, _)| s.name == sig.name) {
                 let mut e = CdeclError::new(format!("'{}' is declared twice in this extern block", sig.name), lo, hi);
                 e.note = Some(("first declared here".into(), *first_lo, *first_hi));
@@ -1219,6 +1283,43 @@ impl<'a> P<'a> {
             sigs.push((sig, lo, hi));
         }
         Ok(sigs)
+    }
+
+    /// The error `e` of the item at `start`, or the slip before it that led there: a bracket that is never closed, or a
+    /// struct, union or enum without the `;` after its `}`, so that the next declaration was read on from it.
+    fn cause(&self, start: usize, e: CdeclError) -> CdeclError {
+        for (o, c) in [('(', ')'), ('[', ']')] {
+            let mut open = Vec::new();
+            for (i, t) in self.toks.iter().enumerate().skip(start) {
+                if t.kind == CT::Punct(o) {
+                    open.push(i);
+                } else if t.kind == CT::Punct(c) {
+                    open.pop();
+                }
+            }
+            if let Some(&i) = open.first().filter(|&&i| self.toks[i].lo < e.lo) {
+                return self.err_tok(i, format!("`{o}` is never closed"));
+            }
+        }
+        let Some(open) = (start..self.toks.len()).find(|&i| matches!(self.toks[i].kind, CT::Punct('{' | ';'))) else { return e };
+        let what = self.toks[start..open].iter().find_map(|t| if let CT::Ident(w @ ("struct" | "union" | "enum")) = t.kind { Some(w) } else { None });
+        let end = group_after(&self.toks, open, '{', '}').filter(|&end| self.toks[open].kind == CT::Punct('{') && self.pos >= end);
+        let (Some(what), Some(end)) = (what, end) else { return e };
+        // A typedef's name is missing too.
+        let typedef = self.toks[start..open].iter().any(|t| t.kind == CT::Ident("typedef"));
+        let mut k = end;
+        while matches!(self.kind_at(k), Some(CT::Ident(w)) if QUALS.contains(&w) || IGNORED.contains(&w) || CALLCONV.contains(&w)) {
+            k += 1;
+        }
+        let next = match self.kind_at(k) {
+            None => true,
+            Some(CT::Ident(w)) => w == "typedef" || type_word(w) || (!typedef && matches!(self.kind_at(k + 1), Some(CT::Ident(_) | CT::Punct('*')))),
+            Some(_) => false,
+        };
+        if !next {
+            return e;
+        }
+        self.missing(end, format!("expected {} after the {what}", if typedef { "a name" } else { "`;`" }))
     }
 
     /// Header mode (16.11): an item V2 can't read is skipped; a function declared again keeps
@@ -1334,7 +1435,7 @@ impl<'a> P<'a> {
             Some(CT::Punct(',')) => return Err(self.err_here("declare one function per declaration")),
             Some(CT::Punct('{')) => return Err(self.err_here("a function's body can't be in extern: declare it, and define it in a @c block")),
             Some(CT::ColonColon) => return Err(self.err_here("cannot read this declaration")),
-            _ => return Err(self.err_here("expected `;` after the declaration")),
+            _ => return Err(self.no_semicolon("declaration")),
         }
         let ret = value_type(&f.ret, true).map_err(|m| CdeclError::new(self.refused_why(&f.ret, m), specs.lo, specs.hi))?;
         let sig = Sig {
@@ -1405,7 +1506,7 @@ impl<'a> P<'a> {
                     self.pos += 1;
                     return Ok(());
                 }
-                _ => return Err(self.err_here("expected `;` after the typedef")),
+                _ => return Err(self.no_semicolon("typedef")),
             }
         }
     }
@@ -1613,7 +1714,7 @@ impl<'a> P<'a> {
                         self.pos += 1;
                         break;
                     }
-                    _ => return Err(self.err_here("expected `;` after the field")),
+                    _ => return Err(self.no_semicolon("field")),
                 }
             }
         }
@@ -2683,6 +2784,86 @@ mod tests {
         }
         assert_eq!(err("int f(int * register p);"), "cannot read this declaration");
         assert_eq!(err("int f(int x) register;"), "expected `;` after the declaration");
+    }
+
+    /// The error in a text that holds a `^` where the error is told, without the `^`.
+    fn at_mark(marked: &str) -> String {
+        let e = parse_extern(&marked.replace('^', "")).unwrap_err();
+        assert_eq!(Some(e.lo), marked.find('^'), "{marked}: {e:?}");
+        e.message
+    }
+
+    #[test]
+    fn a_missing_semicolon_is_told_where_it_is_missing() {
+        // 16.3: at the end of its line, not at the next declaration, which has one.
+        for text in [
+            "int abs(int a)^\n    long labs(long a);",
+            "int abs(int a)^   // the absolute value\n\n    // for a long\n    long labs(long a);",
+            "\n    int abs(int a)^\n",
+            " int abs(int a)^ ",
+            "int abs(int a)^\n    const char* getenv(const char* name);",
+            "int abs(int a)^\n    extern long labs(long a);",
+            "int abs(int a) ^long labs(long a);",
+            "int abs(int a) ^const char* getenv(const char* name);",
+        ] {
+            assert_eq!(at_mark(text), "expected `;` after the declaration", "{text}");
+        }
+        for text in ["struct p {\n    int x^\n    int y;\n};", "struct p {\n    int x^\n    const char* name;\n};", "struct p {\n    int x^\n};", "struct p { int x ^};"] {
+            assert_eq!(at_mark(text), "expected `;` after the field", "{text}");
+        }
+        assert_eq!(at_mark("typedef int number^\nint abs(number a);"), "expected `;` after the typedef");
+        // After a definition's `}`, whatever the next declaration starts with.
+        for next in ["int abs(int a);", "const char* f(void);", "FILE* f(void);", "number f(void);", "static int f(void);", "struct q { int y; };", "typedef struct p p;", ""] {
+            assert_eq!(at_mark(&format!("typedef int number; struct p {{ int x; }}^\n    {next}")), "expected `;` after the struct", "{next}");
+        }
+        assert_eq!(at_mark("struct p { int x; } ^int f(void);"), "expected `;` after the struct");
+        assert_eq!(at_mark("enum c { RED, GREEN }^\nint f(enum c x);"), "expected `;` after the enum");
+        assert_eq!(at_mark("union u { int a; }^\nint f(union u* x);"), "expected `;` after the union");
+        assert_eq!(at_mark("typedef struct { int x; }^\nint f(void);"), "expected a name after the struct");
+        // A function may follow it, and an error in it is its own.
+        assert_eq!(parse_extern("struct pair { int quot; int rem; } div(int a, int b); struct p { int x; }\n*f(void);").unwrap().sigs.len(), 2);
+        assert_eq!(at_mark("struct p { int x; } ^origin;"), "only functions can be declared in extern");
+        assert!(at_mark("struct p { int x; } WINAPI f(^foo a);").starts_with("unknown type 'foo'"));
+        assert!(at_mark("struct p { ^foo x; }\nint f(void);").starts_with("unknown type 'foo'"));
+        assert!(at_mark("struct p { int x; };\n^foo f(void);").starts_with("unknown type 'foo'"));
+    }
+
+    #[test]
+    fn a_bracket_never_closed_is_told_at_the_bracket() {
+        // 16.3: a `;` in the parameters is allowed (man pages'), so a missing `)` was told at the end.
+        for text in [
+            "double cos^(double x;\ndouble sin(double x);",
+            "double sin(double x);\ndouble cos^(double x;\n",
+            "double cos^(double x\ndouble sin(double x);",
+            "int getpid^(;",
+            "void qsort^(void* xs, size_t n, size_t size, int (*cmp)(const void*, const void*);\nint abs(int a);",
+            "void* memset^(size_t n; char buf[n], int c, size_t n;",
+        ] {
+            assert_eq!(at_mark(text), "`(` is never closed", "{text}");
+        }
+        assert_eq!(at_mark("int sum(int a^[3, int n);\nint abs(int a);"), "`[` is never closed");
+        assert!(parse_extern("void* memset(size_t n; char buf[n], int c, size_t n);").is_ok());
+    }
+
+    #[test]
+    fn a_hash_that_is_no_directive_is_a_comment_s() {
+        // 16.11: with a `#` line the body waits for its headers, so this is told first.
+        let comments = "comments start with //, in an extern body too";
+        for (text, message, hint) in [
+            ("^# the cosine\ndouble cos(double x);", "C has no directive `#the`", comments.to_string()),
+            ("double cos(double x);  ^# the cosine", "C has no directive `#the`", comments.to_string()),
+            ("#include <math.h>\ndouble cos(double x); ^# größe", "C has no directive `#größe`", comments.to_string()),
+            ("^# is it right?", "C has no directive `#is`", comments.to_string()),
+            ("^#inlcude <math.h>", "C has no directive `#inlcude`", format!("did you mean '#include'? ({comments})")),
+            ("^# 1. the cosine", "unexpected character '#'", comments.to_string()),
+            ("^##### math #####", "unexpected character '#'", comments.to_string()),
+        ] {
+            assert_eq!(at_mark(text), message, "{text}");
+            assert_eq!(parse_extern(&text.replace('^', "")).unwrap_err().hint, Some(hint), "{text}");
+        }
+        for text in ["#include <math.h>", "#\tdefine N \\\n  4", "#", "# 12 \"math.h\"", "# /* the cosine */", "#if 0\n# the cosine\n#endif", "// # one\n/* # two\n# three */\n#pragma once"] {
+            assert!(parse_extern(text).is_ok(), "{text}");
+        }
     }
 
     #[test]

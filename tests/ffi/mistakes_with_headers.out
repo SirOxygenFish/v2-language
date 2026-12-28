@@ -1,0 +1,3 @@
+14 LibraryError expected `;` after the declaration
+22 LibraryError `(` is never closed
+29 LibraryError expected `;` after the struct

@@ -1,0 +1,9 @@
+// exit: 1
+// stderr: hash_comment.v2:6:5: SyntaxError: C has no directive `#the`
+// stderr: hint: comments start with //, in an extern body too
+// A comment in Python's way isn't taken for a line of the C preprocessor (INTERNALS 16.3).
+extern "m" as m {
+    # the cosine
+    double cos(double x);
+}
+print(m.cos(0.0))

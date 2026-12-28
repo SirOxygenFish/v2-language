@@ -1,0 +1,32 @@
+// requires: c
+// A body with #include is read when the statement runs (INTERNALS 16.11): a mistake in it is told
+// where it is, at the end of the line without its ; or at the bracket that is never closed.
+func told(f) {
+    try {
+        f()
+    } catch e {
+        print(e.line, e.type, e.message)
+    }
+}
+told(() => {
+    extern "c" as c {
+        #include <stdlib.h>
+        int abs(int x)
+
+        long labs(long x);
+    }
+})
+told(() => {
+    extern "m" as m {
+        #include <math.h>
+        double cos(double x;
+        double sin(double x);
+    }
+})
+told(() => {
+    extern "c" as c {
+        #include <stdlib.h>
+        struct point { int x; int y; }
+        int abs(int x);
+    }
+})
