@@ -1537,7 +1537,12 @@ impl<'a> Lexer<'a> {
         let m = self.mark();
         let quote_next = matches!(self.peek_at(1), Some('"' | '\''));
         match self.peek() {
-            Some('"' | '\'') => self.string(StrKind::Plain, m)?,
+            Some('"' | '\'') => {
+                self.string(StrKind::Plain, m)?;
+                if let Some(Token { tok: Tok::FStr(_), span }) = self.toks.last() {
+                    return Err(Diag::new("the library name can't have ${…} in it: V2 reads it before the script runs", *span));
+                }
+            }
             // extern r"/opt/x/libx.so" (16.2).
             Some('r') if quote_next => {
                 self.bump();
@@ -2065,6 +2070,7 @@ let n = names
         // extern: raw-string paths (`\l` is no escape in one), no fence advice, no keyword alias.
         assert!(lex_str("extern r\"/opt/my\\libs/libx.so\" { int f(void); }").is_ok());
         assert_eq!(err("extern b\"m\" { }"), "the library name must be a plain \"…\" or raw r\"…\" string");
+        assert_eq!(err("extern \"lib${n}\" { }"), "the library name can't have ${…} in it: V2 reads it before the script runs");
         assert_eq!(err("extern \"m\" as for { }"), "expected a name after `as`, found keyword `for`");
         let d = diag("extern \"m\" {\n  double cos(double x); }");
         assert!(!d.hint.as_deref().unwrap_or("").contains("fence"), "extern has no fence form");
