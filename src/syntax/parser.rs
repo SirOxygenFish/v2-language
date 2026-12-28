@@ -27,37 +27,81 @@ pub fn parse_program(sm: &SourceMap, toks: Vec<Token>) -> Result<Vec<Stmt>, Diag
     result.map_err(|d| misspelled(&p.toks, d.span, sm).unwrap_or_else(|| Diag { hint: d.hint.or_else(|| habit(&p.toks, d.span, sm)), ..d }))
 }
 
-/// The error in a file whose tokens the lexer ended at a bracket that closes nothing, if the ones
-/// before it settle one (3.3): it is where the parser stopped, or at the token before, or others
-/// follow. `try { … }` at the end isn't one, as its `catch` could come, and for `import a, b }` the
-/// bracket says it better.
-pub fn error_before_end(sm: &SourceMap, toks: Vec<Token>) -> Option<Diag> {
+/// The error in a file whose tokens the lexer ended at `stop`, mostly a bracket that closes nothing, if
+/// the ones before it settle one (3.3): it is where the parser stopped, or at the token before, or
+/// others follow. `try { … }` at the end isn't one, as its `catch` could come, nor one whose `catch`
+/// comes after a `}` too many; and for `import a, b }` the bracket says it better. (Without a `stop` it
+/// is any error. `misspelled` isn't asked: it calls the lexer, which calls this.)
+pub fn error_before_end(sm: &SourceMap, toks: Vec<Token>, stop: Option<&Diag>) -> Option<Diag> {
     let mut p = Parser { sm, toks, pos: 0, depth: 0, links: 0, peak: 0 };
-    let d = p.program().err()?;
+    let mut d = p.program().err()?;
+    let Some(stop) = stop else { return Some(Diag { hint: d.hint.or_else(|| habit(&p.toks, d.span, sm)), ..d }) };
+    // The `@export` of a compiled block that ended early comes after it: the error is there.
+    let export = p.toks[p.pos..].iter().position(|t| matches!(t.tok, Tok::DirExport));
+    if let Some(k) = export.filter(|_| d.message.starts_with("a compiled block without @export")) {
+        p.pos += k;
+        d = p.program().err()?;
+    }
     let (lo, i) = (d.span.lo, p.toks.partition_point(|t| t.span.lo < d.span.lo));
     let follow = p.toks[p.pos..].iter().any(|t| !matches!(t.tok, Tok::Newline | Tok::Semi | Tok::Eof));
     let settled = follow || (lo >= p.prev_span().lo && p.toks.last().is_some_and(|end| lo < end.span.lo));
     let after_names = p.toks[i..].iter().map(|t| &t.tok).find(|t| !matches!(t, Tok::Ident(_) | Tok::Op(Op::Comma) | Tok::Kw(Kw::As)));
     let names = matches!(p.toks[..i].last().map(|t| &t.tok), Some(Tok::Kw(Kw::Import))) && matches!(after_names, Some(Tok::RBrace | Tok::Eof));
-    if !settled || names {
+    let lost = |k: usize| matches!(p.toks[k].tok, Tok::Kw(Kw::Catch | Kw::Finally)) && !matches!(closed_by(&p.toks, k), Some(Kw::Try | Kw::Catch));
+    let rest = sm.file(stop.span.file).text[stop.span.hi as usize..].trim_start();
+    let has_catch = d.message.starts_with("try needs a catch") && ((p.pos..p.toks.len()).any(lost) || rest.starts_with("catch") || rest.starts_with("finally"));
+    if !settled || names || has_catch {
         return None;
     }
-    // A block whose `}` stands further in or out than its first line may have ended early, at a `{`
-    // that is missing in its code: V2 reads the rest of that code as its own.
-    let text = &sm.file(d.span.file).text;
+    let text = |s: Span| &sm.file(s.file).text[s.lo as usize..s.hi as usize];
+    let stray = stop.message.starts_with("unmatched");
+    // The same bracket right before the error may be the one too many: `max(len("ab")), 3)`, `}} else {`.
+    let before = p.toks[..i].iter().rfind(|t| !matches!(t.tok, Tok::Newline));
+    let extra = stray
+        && before.is_some_and(|t| text(t.span) == text(stop.span))
+        && matches!(p.toks.get(i).map(|t| &t.tok), Some(Tok::Op(Op::Comma | Op::FatArrow) | Tok::Kw(Kw::Elif | Kw::Else | Kw::Catch)));
+    let hint = d.hint.take().or_else(|| habit(&p.toks, d.span, sm));
+    let ended = ended_early(&p.toks, d.span, hint.is_some() && stray, sm);
+    d.hint = hint.filter(|_| !extra && ended.is_none());
+    if let Some((what, close)) = ended {
+        d = d.note(format!("the {what} ended here"), close);
+    }
+    if stray {
+        d = d.note(format!("this `{}` closes nothing", text(stop.span)), stop.span);
+    }
+    Some(d)
+}
+
+/// The block or extern before the error at `at`, and its `}`, if that `}` ended it early, at a `{`
+/// missing in its code or a `}` too many: V2 then reads the rest of that code as its own (3.3). It did
+/// if an `@export` or `@import` comes after it, if the `}` stands further in or out than the first line,
+/// or if the error, with a hint for V2 code (`hinted`), is in the first statement after it.
+fn ended_early(toks: &[Token], at: Span, hinted: bool, sm: &SourceMap) -> Option<(String, Span)> {
+    let i = toks.partition_point(|t| t.span.lo < at.lo);
+    let head = toks[..i].iter().rposition(|t| matches!(t.tok, Tok::BlockHead { .. } | Tok::Kw(Kw::Extern)))?;
+    let body = head + toks[head..i].iter().position(|t| matches!(t.tok, Tok::BlockBody(_) | Tok::ExternBody(_)))?;
+    let (Tok::BlockBody(raw) | Tok::ExternBody(raw)) = &toks[body].tok else { return None };
+    if raw.delim != Delim::Brace || raw.close.lo > at.lo {
+        return None;
+    }
+    let text = &sm.file(raw.close.file).text;
     let indent = |s: Span| text[..s.lo as usize].rsplit('\n').next().map_or(0, |line| line.len() - line.trim_start().len());
-    let head = p.toks.iter().rposition(|t| t.span.lo <= lo && matches!(t.tok, Tok::BlockHead { .. }));
-    let ended = head.and_then(|h| match (&p.toks[h].tok, p.toks[h..].iter().find(|t| matches!(t.tok, Tok::BlockBody(_)))) {
-        (Tok::BlockHead { tag, .. }, Some(Token { tok: Tok::BlockBody(raw), .. })) if raw.delim == Delim::Brace && indent(raw.close) != indent(p.toks[h].span) => {
-            Some((format!("the @{tag} block ended here"), raw.close))
-        }
-        _ => None,
+    let mut depth = 0;
+    let mut after = toks[body + 1..i].iter().skip_while(|t| matches!(t.tok, Tok::Newline | Tok::Semi));
+    let next = !after.any(|t| {
+        depth += matches!(t.tok, Tok::LBrace(_)) as i32 - matches!(t.tok, Tok::RBrace) as i32;
+        depth == 0 && matches!(t.tok, Tok::Newline | Tok::Semi)
     });
-    let d = Diag { hint: d.hint.or_else(|| habit(&p.toks, d.span, sm)), ..d };
-    Some(match ended {
-        Some((text, close)) => d.note(text, close),
-        None => d,
-    })
+    // (One with code on a line of its own is whole: `@py { print(1) }`, not `@py {}` or `@py { // }`.)
+    let empty = raw.text.trim().is_empty() || raw.text.trim_start().starts_with("//");
+    let whole = !raw.text.contains('\n') && !empty && raw.close.line != at.line;
+    let mut rest = toks[body + 1..].iter().take_while(|t| !matches!(t.tok, Tok::BlockBody(_) | Tok::ExternBody(_)));
+    let early = rest.any(|t| matches!(t.tok, Tok::DirExport | Tok::DirImport)) || !whole && (indent(raw.close) != indent(toks[head].span) || next && hinted);
+    let what = match &toks[head].tok {
+        Tok::BlockHead { tag, .. } => format!("@{tag} block"),
+        _ => "extern".into(),
+    };
+    early.then_some((what, raw.close))
 }
 
 /// Python's `def f(a, **kwargs)`, written as `func f(a, **kw)` or `(**kw) => …` (2.4).
@@ -132,13 +176,17 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         Some(Tok::Op(op)) => matches!(op, Op::RParen | Op::RBracket),
         _ => false,
     };
-    let closes_typed = !applied && paren.and_then(|j| closing(toks, j)).is_some_and(|k| return_type(toks, k + 1));
+    let close = paren.and_then(|j| closing(toks, j));
+    let closes_typed = !applied && close.is_some_and(|k| return_type(toks, k + 1));
+    // `xs.sort((a, b)) => b - a)`: a function's parameters, and a bracket too many after them.
+    let before_arrow = close.and_then(|k| toks[k..].iter().find(|t| !matches!(t.tok, Tok::Op(Op::RParen)))).is_some_and(|t| matches!(t.tok, Tok::Op(Op::FatArrow)));
     // Python's tuples, comprehensions and unpacking.
     match tok(0) {
         // `[1,, 2]`, `f(, 1)`: a value is missing.
         Some(Tok::Op(Op::Comma)) if !after_value => return None,
         // `(a, b): number => …`: a return type.
         Some(Tok::Op(Op::Comma)) if closes_typed => return Some(ARROW_TYPES_HINT.into()),
+        Some(Tok::Op(Op::Comma)) if before_arrow => return None,
         Some(Tok::Op(Op::Comma)) if paren.is_some() => return Some("V2 has no tuples: write a list, as in [1, 2]".into()),
         // `df.loc[r, "col"]`, `a[i, j]`: an index takes one key.
         Some(Tok::Op(Op::Comma)) if matches!(opener, Some(Tok::Op(Op::LBracket))) && applied => {

@@ -210,18 +210,17 @@ pub fn lex(sm: &SourceMap, file: FileId) -> Result<Vec<Token>, Diag> {
         stack: Vec::new(),
         interp_newlines: true,
         interp_depth: 0,
+        bar: None,
         heads: Vec::new(),
     };
-    if let Err(d) = lx.run() {
-        // At a bracket that closes nothing: the mistake may be a missing one before it (`if x > 2`
-        // without its `{`), which the parser finds (3.3). At a `|`, a type (`let x: str | null`).
-        let before = (d.message.starts_with("unmatched") || d.hint.as_ref().is_some_and(|h| h.ends_with(MERGE_HINT))).then(|| {
-            lx.toks.push(Token { tok: Tok::Eof, span: lx.span_here(1) });
-            super::parser::error_before_end(sm, lx.toks)
-        });
-        return Err(before.flatten().unwrap_or(d));
-    }
-    Ok(lx.toks)
+    let (error, bar) = (lx.run().err(), lx.bar.take());
+    // At a bracket that closes nothing: the mistake may be a missing one before it (`if x > 2`
+    // without its `{`), which the parser finds (3.3). At a `|`, a type (`let x: str | null`).
+    let before = (bar.is_some() || error.as_ref().is_some_and(|d| d.message.starts_with("unmatched"))).then(|| {
+        lx.toks.push(Token { tok: Tok::Eof, span: lx.span_here(1) });
+        super::parser::error_before_end(sm, std::mem::take(&mut lx.toks), error.as_ref())
+    });
+    [before.flatten(), error, bar].into_iter().flatten().min_by_key(|d| d.span.lo).map_or(Ok(lx.toks), Err)
 }
 
 struct Lexer<'a> {
@@ -236,6 +235,8 @@ struct Lexer<'a> {
     interp_newlines: bool,
     /// Nesting of `${…}`, limited like the parser's depth (4.1) to protect the host stack.
     interp_depth: u32,
+    /// The error at the first `|` after a value. Lexing goes on without it, for the parser.
+    bar: Option<Diag>,
     /// Block heads whose `( … )` args are being lexed.
     heads: Vec<Head>,
 }
@@ -751,11 +752,16 @@ impl<'a> Lexer<'a> {
                     return Err(self.format_error(self.span_here(1), self.pos));
                 }
                 let d = Diag::new("V2 has no bitwise operators", self.span_here(bad.chars().count()));
+                // Python's `a | b` of two dicts, or a type.
+                if after_value && bad == "|" && !r.starts_with("|=") {
+                    self.bar.get_or_insert(d.hint(format!("to merge two dicts, {MERGE_HINT}")));
+                    self.bump();
+                    return Ok(());
+                }
                 return Err(match bad {
                     "^" => d.hint("V2 writes a power as 2 ** 3"),
-                    // Python's `a | b` and `a |= b` of two dicts.
+                    // Python's `a |= b` of two dicts.
                     "|" if r.starts_with("|=") => d.hint("to add one dict's keys to another, set them: for k, v in b { a[k] = v }"),
-                    "|" if after_value => d.hint(format!("to merge two dicts, {MERGE_HINT}")),
                     // Rust's and Ruby's `|x| x * 2`.
                     "|" if self.function_bars() => d.hint("V2 writes an anonymous function as x => x * 2"),
                     _ => d,
@@ -2315,9 +2321,134 @@ let n = names
         assert_eq!(err("if (x > 2)) {\n}"), "unmatched `)`");
         // A block that a missing or extra brace of its own ended early: where that was.
         let early = |src: &str| diag(src).notes.into_iter().map(|(text, at)| (text, at.line, at.col)).collect::<Vec<_>>();
-        assert_eq!(early("@js m {\n    function f() {\n        return 1\n    }\n    }\n    @export { f }\n}\n"), [("the @js block ended here".to_string(), 5, 5)]);
-        assert_eq!(early("let r = @go {\n    func half(n int) int\n        return n / 2\n    }\n    func evens(n int) []int {\n    }\n}\n"), [("the @go block ended here".to_string(), 4, 5)]);
-        assert_eq!(early("@js m {\n    let a = 1\n}\nif x > 2\n    print(1)\n}\n"), []);
+        assert_eq!(early("@js m {\n    function f() {\n        return 1\n    }\n    }\n    @export { f }\n}\n"), [("the @js block ended here".to_string(), 5, 5), ("this `}` closes nothing".to_string(), 7, 1)]);
+        assert_eq!(early("let r = @go {\n    func half(n int) int\n        return n / 2\n    }\n    func evens(n int) []int {\n    }\n}\n"), [("the @go block ended here".to_string(), 4, 5), ("this `}` closes nothing".to_string(), 7, 1)]);
+        assert_eq!(early("@js m {\n    let a = 1\n}\nif x > 2\n    print(1)\n}\n"), [("this `}` closes nothing".to_string(), 6, 1)]);
+    }
+
+    /// A program's first error, the lexer's or else the parser's.
+    fn first_error(src: &str) -> Option<Diag> {
+        let mut sm = SourceMap::new();
+        let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
+        lex(&sm, id).and_then(|toks| super::super::parser::parse_program(&sm, toks)).err()
+    }
+
+    /// An error in one line: its place and message, its notes with their places, its hint.
+    fn shown(src: &str) -> String {
+        let d = diag(src);
+        let notes: String = d.notes.iter().map(|(text, at)| format!("; {text} {}:{}", at.line, at.col)).collect();
+        let hint = d.hint.map_or(String::new(), |h| format!("; hint: {h}"));
+        format!("{}:{} {}{notes}{hint}", d.span.line, d.span.col, d.message)
+    }
+
+    #[test]
+    fn a_bracket_too_many_is_named_and_gets_no_other_hint() {
+        // 3.3: these lines declare one name and make no tuple.
+        for (src, want) in [
+            ("let r = max(len(\"ab\")), 3)", "1:23 expected end of line, found `,`; this `)` closes nothing 1:26"),
+            ("let config = {\n    server: {host: \"x\", port: 80}},\n    db: {url: \"y\"}\n}", "2:35 expected end of line, found `,`; this `}` closes nothing 4:1"),
+            ("const r = max(\n    len(\"ab\")),\n    3\n)", "2:15 expected end of line, found `,`; this `)` closes nothing 4:1"),
+            ("let xs = [3, 1]\nxs.sort((a, b)) => b - a)", "2:11 expected `)`, found `,`; this `)` closes nothing 2:25"),
+            ("print(len(\"ab\")), 3)", "1:17 expected end of line, found `,`; this `)` closes nothing 1:20"),
+            // The opening one is missing.
+            ("show() => twice(-1))", "1:8 expected end of line, found `=>`; this `)` closes nothing 1:20"),
+            ("func f() {\n    if x {\n        g()\n    }} else {\n        h()\n    }\n}", "4:8 expected end of line, found keyword `else`; this `}` closes nothing 7:1"),
+        ] {
+            assert_eq!(shown(src), want, "{src}");
+        }
+        // A hint about the code before another bracket stays: here `one list` puts back the `[`.
+        let one_name = "hint: V2 declares one name per let: let a = 1, then let b = 2 (or one list, let ab = [1, 2])";
+        for (src, error, hint) in [
+            ("let primes = 2, 3, 5, 7]", "1:15 expected end of line, found `,`; this `]` closes nothing 1:24", one_name),
+            ("let xs = {a: 1}, {a: 2}]", "1:16 expected end of line, found `,`; this `]` closes nothing 1:24", one_name),
+            ("let a = 1, b = 2\n}", "1:10 expected end of line, found `,`; this `}` closes nothing 2:1", one_name),
+            ("let a = f(1), b = 2\n}", "1:13 expected end of line, found `,`; this `}` closes nothing 2:1", one_name),
+            ("let t = (1, 2))", "1:11 expected `)`, found `,`; this `)` closes nothing 1:15", "hint: V2 has no tuples: write a list, as in [1, 2]"),
+            ("print\"x\")", "1:6 expected end of line, found string; this `)` closes nothing 1:9", "hint: print is a function in V2: print(\"hello\")"),
+        ] {
+            assert_eq!(shown(src), format!("{error}; {hint}"), "{src}");
+        }
+    }
+
+    #[test]
+    fn the_rest_of_a_block_that_ended_early_gets_no_hint() {
+        // 3.3: V2 reads it as its own code, so a hint would have right C or Python rewritten.
+        for (src, want) in [
+            // The first statement after it, with the code at the first column.
+            ("@js {\nfunction f(n)\n    return n\n}\nfunction g(n) { return n }\n}", "5:10 expected end of line, found name `g`; the @js block ended here 4:1; this `}` closes nothing 6:1"),
+            ("extern \"m\" as m {\nstruct p { int x; };\n}\ndouble cos(double x);\n}", "4:8 expected end of line, found name `cos`; the extern ended here 3:1; this `}` closes nothing 5:1"),
+            // A later one: the `}` stands further in, or an `@export` comes after it.
+            ("@js {\n    if (x)\n        f()\n    }\n    f()\n    var a = 1\n}", "6:9 expected end of line, found name `a`; the @js block ended here 4:5; this `}` closes nothing 7:1"),
+            ("@js m {\nfunction f(n)\n    return n\n}\nf(1)\nvar a = 1\n@export { f }\n}", "6:5 expected end of line, found name `a`; the @js block ended here 4:1; this `}` closes nothing 8:1"),
+            ("@js m {\n    if (x)\n        f()\n    }\n    @export { f }\n}", "5:5 @export is only valid inside an embedded block; the @js block ended here 4:5; this `}` closes nothing 6:1"),
+            // Nothing is in it, or a remark that Python doesn't take for one.
+            ("@py { // }\n    import sys\n}", "2:12 only a package selector (py.name, js.name) can be imported as a whole module; the @py block ended here 1:10; this `}` closes nothing 3:1"),
+            ("@py {}\n    def double(x):\n        return x * 2\n}", "2:9 expected end of line, found name `double`; the @py block ended here 1:6; this `}` closes nothing 4:1"),
+        ] {
+            assert_eq!(shown(src), want, "{src}");
+        }
+        // After a whole block the code is V2's.
+        for (src, want) in [
+            ("@js m {\n    let a = 1\n}\nlet x = 3\nif x > 2 and x < 5 {\n}\n}", "5:10 expected {, found name `and`; this `}` closes nothing 7:1; hint: V2 writes and, or and not as &&, || and !"),
+            ("@js { f() }\nif x > 2 and x < 5 {\n}\n}", "2:10 expected {, found name `and`; this `}` closes nothing 4:1; hint: V2 writes and, or and not as &&, || and !"),
+        ] {
+            assert_eq!(shown(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn an_export_after_a_brace_too_many_isnt_missing() {
+        // 3.3: the block's `@export` is there, after the `}` that ended the block early.
+        let block = "@c t {\n    @import { say } from v2\n    void hello(int n)\n        if (n) {\n            say(\"[1]\");\n        }\n    }\n    @export { hello }\n}";
+        assert_eq!(shown(block), "8:5 @export is only valid inside an embedded block; the @c block ended here 7:5; this `}` closes nothing 9:1");
+        let none = "a compiled block without @export runs as a program and can't @import";
+        let hint = "hint: export a function from this block, or call the other language from V2 code";
+        assert_eq!(shown("@c t {\n    @import { say } from v2\n}\n}"), format!("2:5 {none}; this `}}` closes nothing 4:1; {hint}"));
+    }
+
+    #[test]
+    fn a_catch_after_a_brace_too_many_isnt_missing() {
+        // 3.3: the try has its catch, and the bracket says what is wrong.
+        for src in [
+            "func f(x) {\n    try {\n        if x {\n            print(1)\n        }}\n    } catch e {\n        print(e)\n    }\n}",
+            "func f(x) {\n    try {\n        if x {\n            print(1)\n        }}\n    } finally {\n        print(2)\n    }\n}",
+            "try {\n    if x {\n        print(1)\n    }}\n    print(2)\n    if x {\n        print(3)\n    }\n} catch e {\n    print(e)\n}",
+        ] {
+            assert_eq!(shown(src), "9:1 unmatched `}`", "{src}");
+        }
+        let none = "func f(x) {\n    try {\n        print(1)\n    }\n    try {\n        print(2)\n    } catch e {\n    }\n}\n}";
+        assert_eq!(shown(none), "2:5 try needs a catch or a finally; this `}` closes nothing 10:1");
+    }
+
+    #[test]
+    fn a_type_with_a_bar_is_told_like_one_without() {
+        // 3.3: what comes after the `|` (a `=>`, a `=`) tells a type from two dicts.
+        for src in [
+            "let f = (a, b: int | None) => a",
+            "let xs = [1]\nprint(xs.map((a, b: str | None) => a))",
+            "let f = (b: int | None) => b",
+            "let f = (a, b): int | None => a",
+            "x: int | None = 5",
+            "let x: str | None = \"a\"",
+            "func f(a: int | None, b: str | None) {\n}",
+            "func f(a) -> int | None {\n}",
+        ] {
+            let d = first_error(&src.replace(" | None", "")).unwrap();
+            assert!(d.hint.as_ref().is_some_and(|h| h.starts_with("V2 has no type annotations")), "{src}: {:?}", d.hint);
+            assert_eq!(told(src), (d.message, (d.span.line, d.span.col), d.hint), "{src}");
+        }
+        for src in ["let c = a | b", "f(1, opts: a | b)", "let d = {k: a | b}", "let c = x ? a : a | b", "print(a |\n    b)"] {
+            assert_eq!(told(src).2, Some(format!("to merge two dicts, {MERGE_HINT}")), "{src}");
+        }
+        // The first error in the file. (No misspelled keyword: `misspelled` lexes a copy of the file with
+        // the right one, which has the `|` too, and would do so again for each such word.)
+        for (src, want) in [
+            ("let xs = [1 2 | 3", "1:10 `[` is never closed"),
+            ("let r = @js {\n    return 1\n    }\nlet x: str | null = null", "4:6 expected end of line, found `:`; hint: V2 has no type annotations: write let x = …"),
+            ("whlie x < 3 {\n    x += 1\n}\nlet c = a | b", "1:7 expected end of line, found name `x`"),
+        ] {
+            assert_eq!(shown(src), want, "{src}");
+        }
     }
 
     #[test]
