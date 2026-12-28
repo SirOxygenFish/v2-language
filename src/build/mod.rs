@@ -1621,7 +1621,7 @@ impl Interp {
             )
         };
         let unit = self.compiled.units.len();
-        let flush = crate::ffi::call::flush_target(flush);
+        let flush = crate::ffi::call::flush_target(flush, tag == "go");
         self.compiled.units.push(CompiledUnit { routes: routes.iter().cloned().collect(), active: std::cell::Cell::new(0), flush });
         let api: &'static HostApi = Box::leak(Box::new(HostApi { unit: unit as u64, call: host_call, last_error: host_last_error, fatal: host_fatal }));
         // SAFETY: the library stores the pointer, which lives for the rest of the process.

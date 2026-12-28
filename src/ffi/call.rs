@@ -103,6 +103,11 @@ static C_RUNTIME_DIRTY: AtomicBool = AtomicBool::new(false);
 /// native call. An error is stdout's (a reader that went away, a full disk), which the caller
 /// treats as its own write's (6.5).
 pub fn flush_native() -> std::io::Result<()> {
+    flush_libraries(false)
+}
+
+/// `flush_native`, for the report of a crash too: Go, which may be ending the process itself, takes no call then.
+pub fn flush_libraries(crashed: bool) -> std::io::Result<()> {
     // A library whose own stdout stream failed (a C++ `std::cout` unsynced from C's, Rust's
     // `stdout()`) says so through its `__v2_flush` (15.4).
     let mut failed = false;
@@ -112,7 +117,7 @@ pub fn flush_native() -> std::io::Result<()> {
     if ANY_DUE.swap(false, Ordering::AcqRel) {
         let targets: Vec<&'static FlushTarget> = TARGETS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for t in targets {
-            if t.due.swap(false, Ordering::AcqRel) {
+            if t.due.swap(false, Ordering::AcqRel) && !(crashed && t.go) {
                 // SAFETY: a loaded library's `__v2_flush`, which is never unloaded.
                 failed |= unsafe { (t.flush)() } != 0;
             }
@@ -161,6 +166,8 @@ pub struct FlushTarget {
     /// `int __v2_flush(void)`: non-zero when the library's own stdout stream failed.
     flush: unsafe extern "C" fn() -> i32,
     due: AtomicBool,
+    /// Go's has nothing to flush: it says whether the output's reader is gone.
+    go: bool,
 }
 
 /// Every loaded library's flush target, in load order.
@@ -170,8 +177,8 @@ static TARGETS: std::sync::Mutex<Vec<&'static FlushTarget>> = std::sync::Mutex::
 static ANY_DUE: AtomicBool = AtomicBool::new(false);
 
 /// A loaded library's flush target, for the rest of the process (libraries are never unloaded).
-pub fn flush_target(flush: unsafe extern "C" fn() -> i32) -> &'static FlushTarget {
-    let t: &'static FlushTarget = Box::leak(Box::new(FlushTarget { flush, due: AtomicBool::new(false) }));
+pub fn flush_target(flush: unsafe extern "C" fn() -> i32, go: bool) -> &'static FlushTarget {
+    let t: &'static FlushTarget = Box::leak(Box::new(FlushTarget { flush, due: AtomicBool::new(false), go }));
     TARGETS.lock().unwrap_or_else(|e| e.into_inner()).push(t);
     t
 }

@@ -4295,6 +4295,40 @@ print(\"after\")
     assert_eq!((status.code(), err.as_str()), (Some(7), "theirs\n"));
 }
 
+/// 16.7: where Go's runtime ends the process itself (its fatal errors are no panics), the report calls nothing of Go's:
+/// that was a second fatal error, and exit code 4.
+#[test]
+fn a_fatal_error_of_go_is_told_at_the_function() {
+    needs!("go");
+    let home = home_with(&[(
+        "app.v2",
+        "@go lib {
+    import \"sync\"
+    func opens(n int) int {
+        var m sync.Mutex
+        m.Unlock()
+        return n
+    }
+    @export { opens }
+}
+import { opens } from lib
+try { opens(1) } catch e { print(\"caught\", e) }
+",
+    )]);
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("app.v2").current_dir(&home.0);
+    let out = wait_with_timeout(start(with_limit(&mut cmd, libc::RLIMIT_CORE, 0)), Vec::new(), Duration::from_secs(120)).unwrap();
+    use std::os::unix::process::ExitStatusExt;
+    let report = "app.v2:3:5: ForeignError: SIGABRT: opens() called abort()
+    func opens(n int) int {
+    ^
+  hint: a crash ends the program: `try` can't catch it
+  at opens (app.v2:3, in @go lib)
+  at app.v2:11
+";
+    assert!(out.status.signal() == Some(libc::SIGABRT) && out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).ends_with(report), "{out:?}");
+}
+
 /// `v2 ARGS` in a fresh home with `files` (path, text) written there; (code, stdout, stderr).
 #[track_caller]
 fn run_with_files(files: &[(&str, &str)], args: &[&str]) -> (Option<i32>, String, String, TempHome) {

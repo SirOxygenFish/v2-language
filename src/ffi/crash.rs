@@ -106,8 +106,9 @@ pub(crate) fn report(call: &Call, e: ErrorValue) {
     // SAFETY: the interpreter is inside this native call, on this thread, and holds no borrow of its
     // state across it (15.9).
     let (it, f) = unsafe { (&mut *call.it, call.f.as_ref()) };
+    // (First: V2's own flush would call Go too.)
+    let _ = super::call::flush_libraries(true);
     let _ = it.out.flush();
-    let _ = super::call::flush_native();
     let e = Flow::Error(Rc::new(e));
     let e = match f {
         Some(f) => it.slot_raise(f, e, 0, call.at),
