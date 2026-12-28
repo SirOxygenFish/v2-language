@@ -161,16 +161,22 @@ static int words_hint(const List *argv, const char *path, const char *cwd, Buf *
     return found;
 }
 
-/* The program that a script's `#!` line names, as the kernel reads it, when it isn't there: then the script doesn't
- * start, and the OS says so of the script. Its name, or NULL. */
-static Str *lost_interpreter(const char *file) {
-    char start[257];
+/* The start of `file` when it has a `#!` line, as much as the kernel reads of it; 0 for a file without one. */
+static int hash_bang(const char *file, char start[257]) {
     int fd = open(file, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return NULL;
+    if (fd < 0) return 0;
     ssize_t n = read(fd, start, 256);
     close(fd);
-    if (n < 2 || memcmp(start, "#!", 2)) return NULL;
+    if (n < 2 || memcmp(start, "#!", 2)) return 0;
     start[n] = 0;
+    return 1;
+}
+
+/* The program that a script's `#!` line names when it isn't there: then the script doesn't start, and the OS says so
+ * of the script. Its name, or NULL. */
+static Str *lost_interpreter(const char *file) {
+    char start[257];
+    if (!hash_bang(file, start)) return NULL;
     char *p = start + 2 + strspn(start + 2, " \t");
     p[strcspn(p, " \t\n")] = 0;
     struct stat st;
@@ -222,8 +228,12 @@ static int unmarked_hint(const char *file, const char *shown, size_t sn, int bar
     } else
         v2_buf_fmt(&mark, "mark it once with chmod +x %s", word.p);
     v2_buf_add(h, shown, sn);
-    if (script_call(shown, sn, &call, &ext)) v2_buf_fmt(h, " isn't marked as a program: write %s, or %s", call.p, mark.p);
-    else v2_buf_fmt(h, " isn't marked as a program: %s, or run it through its program, as in exec([\"sh\", %s])", mark.p, q.p);
+    char line[257];
+    if (script_call(shown, sn, &call, &ext)) {
+        v2_buf_fmt(h, " isn't marked as a program: write %s", call.p);
+        /* Once marked, a file without a `#!` line is read by sh, whatever its language is. */
+        if (!strcmp(ext.p, "sh") || hash_bang(file, line)) v2_buf_fmt(h, ", or %s", mark.p);
+    } else v2_buf_fmt(h, " isn't marked as a program: %s, or run it through its program, as in exec([\"sh\", %s])", mark.p, q.p);
     free(word.p);
     free(q.p);
     free(mark.p);

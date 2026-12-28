@@ -5349,18 +5349,25 @@ fn exec_of_a_file_not_marked_as_a_program_says_what_works() {
         std::fs::write(home.0.join(f), "#!/bin/sh\necho hi\n").unwrap();
         std::fs::set_permissions(home.0.join(f), std::fs::Permissions::from_mode(0o644)).unwrap();
     }
-    let src = "for argv in [[\"job.sh\"], [\"./job.sh\"], [\"tool\"], [\"./tool\"]] {\n    try { exec(argv) } catch e { print(e.type, e.message, \"|\", e.hint) }\n}\nprint(exec([\"sh\", \"./job.sh\"]).stdout.trim())\n";
+    // One without a `#!` line would be read by sh once it is marked, so only its own program is named.
+    std::fs::write(home.0.join("job.py"), "print('hi')\n").unwrap();
+    std::fs::write(home.0.join("bang.py"), "#!/usr/bin/env python3\nprint('hi')\n").unwrap();
+    let src = "for argv in [[\"job.sh\"], [\"./job.sh\"], [\"tool\"], [\"./tool\"], [\"job.py\"], [\"./bang.py\"]] {\n    try { exec(argv) } catch e { print(e.type, e.message, \"|\", e.hint) }\n}\nprint(exec([\"sh\", \"./job.sh\"]).stdout.trim())\n";
     std::fs::write(home.0.join("t.v2"), src).unwrap();
-    let out = v2_command(&home.0).arg("t.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let expected = concat!(
         "IOError exec: cannot start 'job.sh': not found on PATH | V2 doesn't look in the current folder for a bare name, and ./job.sh isn't marked as a program: write exec([\"sh\", \"./job.sh\"]), or mark it once with chmod +x ./job.sh and write exec([\"./job.sh\"])\n",
         "IOError exec: cannot start './job.sh': Permission denied | ./job.sh isn't marked as a program: write exec([\"sh\", \"./job.sh\"]), or mark it once with chmod +x ./job.sh\n",
         "IOError exec: cannot start 'tool': not found on PATH | V2 doesn't look in the current folder for a bare name, and ./tool isn't marked as a program: mark it once with chmod +x ./tool and write exec([\"./tool\"]), or run it through its program, as in exec([\"sh\", \"./tool\"])\n",
         "IOError exec: cannot start './tool': Permission denied | ./tool isn't marked as a program: mark it once with chmod +x ./tool, or run it through its program, as in exec([\"sh\", \"./tool\"])\n",
+        "IOError exec: cannot start 'job.py': not found on PATH | V2 doesn't look in the current folder for a bare name, and ./job.py isn't marked as a program: write exec([\"python3\", \"./job.py\"]), or run its code in a @py block\n",
+        "IOError exec: cannot start './bang.py': Permission denied | ./bang.py isn't marked as a program: write exec([\"python3\", \"./bang.py\"]), or run its code in a @py block, or mark it once with chmod +x ./bang.py\n",
         "hi\n",
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    for (kind, mut cmd) in built_kinds(&home, "t") {
+        let (code, stdout, stderr) = finish(&mut cmd);
+        assert_eq!((code, stderr.as_str()), (Some(0), ""), "{kind}");
+        assert_eq!(stdout, expected, "{kind}");
+    }
 }
 
 #[test]

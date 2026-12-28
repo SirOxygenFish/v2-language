@@ -748,14 +748,19 @@ fn joined(words: &[Value]) -> String {
     words.iter().map(|v| if let Value::Str(s) = v { &**s } else { "" }).collect::<Vec<_>>().join(" ")
 }
 
-/// The program that a script's `#!` line names, as the kernel reads it, when it isn't there: then
-/// the script doesn't start, and the OS says so of the script (5.10).
-fn lost_interpreter(file: &std::path::Path) -> Option<String> {
+/// A script's `#!` line, as much of it as the kernel reads; `None` for a file without one.
+fn hash_bang(file: &std::path::Path) -> Option<Vec<u8>> {
     use std::io::Read;
-    use std::os::unix::ffi::OsStrExt;
     let mut start = Vec::new();
     std::fs::File::open(file).ok()?.take(256).read_to_end(&mut start).ok()?;
-    let line = start.strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?;
+    Some(start.strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?.to_vec())
+}
+
+/// The program that a script's `#!` line names when it isn't there: then the script doesn't
+/// start, and the OS says so of the script (5.10).
+fn lost_interpreter(file: &std::path::Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let line = hash_bang(file)?;
     let program = line.split(|b| matches!(b, b' ' | b'\t')).find(|w| !w.is_empty())?;
     let there = std::fs::metadata(std::ffi::OsStr::from_bytes(program));
     there.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound).then(|| String::from_utf8_lossy(program).into_owned())
@@ -804,6 +809,8 @@ fn unmarked_hint(file: &std::path::Path, shown: &str, bare: bool) -> Option<Stri
         ("", format!("mark it once with chmod +x {word}"))
     };
     Some(match script_call(shown) {
+        // Once marked, a file without a `#!` line is read by sh, whatever its language is.
+        Some((ext, call)) if ext != "sh" && hash_bang(file).is_none() => format!("{start}{shown} isn't marked as a program: write {call}"),
         Some((_, call)) => format!("{start}{shown} isn't marked as a program: write {call}, or {mark}"),
         None => format!("{start}{shown} isn't marked as a program: {mark}, or run it through its program, as in exec([\"sh\", {q}])"),
     })
