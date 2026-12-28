@@ -101,9 +101,9 @@ pub fn format_hint(spec: &str, expr: &str) -> String {
 }
 
 /// For a name that isn't a V2 name (`$x`, JavaScript's) at the start of `rest`, in an `import`
-/// list (V2's) or a block's `@import` list: the list's quoted form with a name after `as` (DOCS
+/// (V2's) or a block's `@import`: the quoted form with a name after `as` (DOCS
 /// 6.2): the one written, else the name without its `$`, else `other`. V2 code (`v2`) binds a quoted name only with a V2 name after
-/// `as`; a block's own list needs the alias in Python, which binds an imported name only as a
+/// `as`; a block's own import needs the alias in Python, which binds an imported name only as a
 /// Python name (12.2), so there the name without its `$` must be a Python name too. After `as`
 /// goes the importer's own name, a plain one.
 pub fn quote_import_hint(rest: &str, after_as: bool, v2: bool) -> String {
@@ -871,10 +871,12 @@ impl<'a> Lexer<'a> {
         line.split_once('|').is_some_and(|(params, body)| names(params) && body.trim_start().starts_with(|c| is_ident_continue(c) || "\"'([{!".contains(c)))
     }
 
-    /// Right after a V2-level `import`, or inside the `{ }` of `import { … }` (or of an `@import`, refused by the parser).
+    /// Where a V2-level `import` has a name: right after it, after its `NAME as`, or inside the `{ }` of `import { … }` (or of
+    /// an `@import`, refused by the parser).
     fn in_import_list(&self) -> bool {
         let import = |i: Option<usize>| i.is_some_and(|i| matches!(self.toks[i].tok, Tok::Kw(Kw::Import) | Tok::DirImport));
-        if import(self.toks.len().checked_sub(1)) {
+        let renamed = matches!(self.toks.last().map(|t| &t.tok), Some(Tok::Kw(Kw::As)));
+        if import(self.toks.len().checked_sub(if renamed { 3 } else { 1 })) {
             return true;
         }
         let Some(&(Open::Dict, open)) = self.stack.last() else { return false };
@@ -919,7 +921,8 @@ impl<'a> Lexer<'a> {
             Some(k) if !after_dot => Tok::Kw(k),
             _ => Tok::Ident(intern(w)),
         };
-        let is_extern = matches!(tok, Tok::Kw(Kw::Extern));
+        // (Not in `import extern as e from m`.)
+        let is_extern = matches!(tok, Tok::Kw(Kw::Extern)) && !self.in_import_list();
         self.push(tok, m);
         if is_extern {
             self.extern_head(m)?;

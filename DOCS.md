@@ -838,7 +838,8 @@ An **embedded block** is a piece of another language written directly in a `.v2`
   across lines; the `{` goes after its closing `)`). In a block that spans several lines, nothing
   but whitespace may follow that `{`: the code starts on the next line.
 
-Your code is handed to the other language **as written**. V2 doesn't parse it: it looks for the
+Your code is handed to the other language **as written**. V2 doesn't parse it, except for the
+signatures of the functions a compiled block exports ([11.2](#112-types)): it looks for the
 block's end ([4.2](#42-braces-inside-foreign-code)), removes the common indentation
 of the code lines (so you can indent blocks to match the surrounding V2 code; mixing tabs and spaces
 there is an error) and blanks out its own `@export`/`@import` lines, keeping line numbers intact.
@@ -846,9 +847,10 @@ V2 never pastes V2 values into foreign code. The only code V2 ever adds is the s
 generates around compiled blocks (chapter 11).
 
 A line is V2's when it starts with the word `@export` or `@import` and a space or a `{` comes next
-(`@import down from v2`), or nothing. All others are the language's own: Python's decorators
-(`@cache`, `@app.route("/")`), Zig's `@import("std")`. A line of the language that starts just like
-V2's, such as a decorator named `export`, is written with two `@` ([6.1](#61-export)).
+(`@import down from v2`), or nothing, in a comment or a string of the block too (`// @export f`
+starts with something else: that switches one off). All others are the language's own: Python's
+decorators (`@cache`, `@app.route("/")`), Zig's `@import("std")`. A line of the language that starts
+just like V2's, such as a decorator `@export`, is written with two `@` ([6.1](#61-export)).
 
 ### 4.2 Braces inside foreign code
 
@@ -1314,9 +1316,10 @@ Inside a block, on its own line:
 - Every exported name is checked when the block loads; a missing name is an `ImportError`.
 - A name that isn't a valid V2 name (JavaScript's `$x`) goes in quotes: `@export "$x"`. Compiled
   blocks export functions by plain name; a quoted name there is a `SyntaxError`.
-- If your foreign code has a line that really starts with `@export` or `@import` (a decorator named
-  `export`, a CSS `@import` line in a template literal), write `@@export` / `@@import` and V2 passes it
-  through with a single `@`.
+- If your foreign code has a line that V2 would take for its own ([4.1](#41-syntax)), such as a
+  decorator `@export` without arguments or a CSS `@import "a.css"` in a template literal, write
+  `@@export` / `@@import` and V2 passes it through with a single `@`. `@export("api")` and Zig's
+  `@import("std")` stay as they are.
 
 ### 6.2 `import`
 
@@ -2439,8 +2442,8 @@ print("perl ${version}")
   so a script that looks for files next to itself sees that folder: use paths relative to the
   working directory, or pass them in as block args.
 - `ext` is the file's extension (default: the tag).
-- Block args arrive as environment variables named `V2_ARG_<name>` (lists and dicts as JSON).
-  They are never pasted into the code.
+- Block args arrive as environment variables named `V2_ARG_<name>` (lists and dicts as JSON), each
+  of 128 KB at most (Linux's limit): for more, pass a file's path. They are never pasted into the code.
 - Error output is shown live. A non-zero exit status raises `ExitError`, with the last part
   of the error output in `e.data.stderr`.
 - Processes the block starts in the background are stopped when the block finishes.
@@ -3033,7 +3036,8 @@ lambda      = ( NAME | "(" params ")" ) "=>" ( body | expr )
 `let` `const` `func` `return` `if` `elif` `else` `while` `for` `in` `not` `break`
 `continue` `try` `catch` `finally` `throw` `import` `as` `from` `extern` `true` `false` `null`
 
-Keywords may still be used after a `.` (`h.from`, `result.in`) and as names to import ([6.2](#62-import)).
+Keywords may still be used after a `.` (`h.from`, `result.in`), as a dict's keys, as argument names
+and as names to import or export ([6.2](#62-import)).
 `lang` is no keyword: it starts a statement only as `lang NAME {` (13.3), and is a name anywhere
 else.
 

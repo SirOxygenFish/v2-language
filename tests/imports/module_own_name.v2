@@ -18,7 +18,20 @@ tries(() => {
     import string from lua.string
     return string
 })
-// In a block, which imports names only.
+// A name near it in the module is not what was meant (Logger, scrypt).
+tries(() => {
+    import logging from py.logging
+    return logging
+})
+tries(() => {
+    import crypto as c from js.crypto
+    return c
+})
+tries(() => {
+    import { url } from js.url
+    return url
+})
+// In a block, which imports names only: another language's module, and its own language's.
 @py own {
     @import path from js.path
     def f(): return path("a")
@@ -33,10 +46,38 @@ import f from own
 import g from @js
 tries(f)
 tries(g)
+tries(() => @js {
+    @import fs as files from js.fs
+    files.existsSync("/")
+})
+tries(() => @py {
+    @import logging from py.logging
+    logging.INFO
+})
+tries(() => @lua {
+    @import string as s from lua.string
+    return s
+})
+// A module that is an object can't be imported as "default" either.
+try {
+    @js {
+        @import default as files from js.fs
+        files.existsSync("/")
+    }
+} catch e { print(e.message, "|", e.hint) }
+try {
+    @py {
+        @import ascii_letters as letters from py.string
+        letters
+    }
+} catch e { print(e.message, "|", e.hint) }
 
 // What the messages name works.
 import py.math as math
 import js.path as node_path
 import default as dpath from js.path
 import lua.string as lstring
-print(math.sqrt(9), node_path.basename("a/b"), dpath.basename("a/c"), lstring.upper("d"))
+import py.logging as logging
+import js.crypto as c
+print(math.sqrt(9), node_path.basename("a/b"), dpath.basename("a/c"), lstring.upper("d"), logging.INFO, len(c.randomUUID()))
+print(@js { const files = require("fs"); files.existsSync("/") }, @py { import logging; logging.INFO }, @lua { local s = require("string"); return s.upper("e") })

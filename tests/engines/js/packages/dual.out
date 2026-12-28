@@ -5,5 +5,8 @@ ImportError | 'only' is not exported by 'js."v2-test-dual/extra"'
 16 cjs
 ImportError | 'sqare' is not exported by 'js."v2-test-dual"' — did you mean 'square'?
   hint: null
+ImportError | 'shout' is not exported by 'js."v2-test-dual/shout"'; the module itself is imported with import js."v2-test-dual/shout" as shout
+  hint: V2 loaded <here>/node_modules/v2-test-dual/cjs/shout.cjs, the package's "require" build, as require() does; its "import" build, <here>/node_modules/v2-test-dual/esm/shout.js, is loaded with import(), which a @js block can do: async function load() { return await import("v2-test-dual/shout") }, then @export load and call load()
+A!
 ImportError | 'nope' is not exported by 'js."v2-test-pkg"'
   hint: null

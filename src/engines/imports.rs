@@ -358,32 +358,70 @@ fn find<'e>(exports: &'e [Export], name: &str) -> Option<&'e Export> {
 /// The import list's (name, local name, span).
 type Item = (Rc<str>, Rc<str>, Span);
 
-/// `'chunk' is not exported by 'js."lodash/chunk"'`: and when the name is the package's own last part, or stands without braces,
-/// as JavaScript imports a default export, how that or the module itself is imported (13.5), as `local`. `import`: the statement
-/// as written, if no hint says why the name isn't there.
-fn not_exported(name: &str, local: &str, text: &str, names: &[Rc<str>], import: Option<&str>) -> String {
+/// A JavaScript package's path, for `js."lodash/chunk"`.
+fn js_package(text: &str) -> Option<&str> {
+    text.strip_prefix("js.").or_else(|| text.strip_prefix("ts.")).map(|p| p.trim_matches('"'))
+}
+
+/// Whether `name` is what a module is called: the last part of its path, without a file's extension (`chunk` for
+/// `js."lodash/chunk"`, `path` for `py.os.path`), however its words are joined (`React`, `dateFns` for `js."date-fns"`).
+fn is_own_name(name: &str, text: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let last = match js_package(text) {
+        Some(path) => {
+            let file = path.rsplit('/').next().unwrap_or(path);
+            file.rsplit_once('.').filter(|(_, ext)| OWN_EXTS.contains(ext)).map_or(file, |(stem, _)| stem)
+        }
+        None => text.rsplit('.').next().unwrap_or(text),
+    };
+    !plain(name).is_empty() && plain(last) == plain(name)
+}
+
+/// How a block of the session `key` imports the module itself, its default export or another `name` of it, as `local`, in its
+/// own language; `None` for a language that V2 doesn't know.
+fn own_import(key: &str, module: &str, name: Option<&str>, local: &str) -> Option<String> {
+    let module = module.trim_matches('"');
+    let renamed = |with: &str| if name.is_none_or(|n| n == local) { String::new() } else { format!("{with}{local}") };
+    Some(match (key, name) {
+        ("py", None) if module == local => format!("import {module}"),
+        ("py", None) => format!("import {module} as {local}"),
+        ("py", Some(n)) => format!("from {module} import {n}{}", renamed(" as ")),
+        ("js", None) => format!("const {local} = require(\"{module}\")"),
+        ("js", Some("default")) => format!("const {local} = require(\"{module}\").default"),
+        ("js", Some(n)) => format!("const {{ {n}{} }} = require(\"{module}\")", renamed(": ")),
+        ("lua", None) => format!("local {local} = require(\"{module}\")"),
+        ("lua", Some(n)) => format!("local {local} = require(\"{module}\").{n}"),
+        _ => return None,
+    })
+}
+
+/// `'chunk' is not exported by 'js."lodash/chunk"'`: and when the name is the module's own, or stands without braces, as
+/// JavaScript imports a default export, how that or the module itself is imported (13.5), as `local`; in a block of the
+/// module's own language (`key`), by that language. `import`: the statement as written, unless a hint says why the name
+/// isn't there.
+fn not_exported(name: &str, local: &str, text: &str, names: &[Rc<str>], import: Option<&str>, key: Option<&str>) -> String {
     let base = format!("'{name}' is not exported by '{text}'");
-    // `meen` for `mean`: the module's own names, which its worker sent (13.5).
-    if let Some(near) = did_you_mean(name, names.iter().map(|n| &**n)) {
+    let own = is_own_name(name, text);
+    // `meen` for `mean`: the module's own names, which its worker sent (13.5). (`import logging from py.logging` is no slip
+    // for its `Logger`.)
+    if let Some(near) = did_you_mean(name, names.iter().map(|n| &**n)).filter(|_| !own) {
         return format!("{base} — did you mean '{near}'?");
     }
-    let Some(import) = import else { return base };
+    let js = js_package(text).is_some();
+    let Some(import) = import.filter(|i| own || js && !i.contains('{')) else { return base };
     let in_block = import.starts_with('@'); // where only names are imported
-    let package = text.strip_prefix("js.").or_else(|| text.strip_prefix("ts.")).map(|p| p.trim_matches('"'));
-    let stem = |last: &str| [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"].iter().find_map(|e| last.strip_suffix(e)).unwrap_or(last).to_string();
-    match package.and_then(|p| p.rsplit('/').next()).map(stem) {
-        Some(last) if last == name || !import.contains('{') => {
-            if names.iter().any(|n| &**n == "default") {
-                format!("{base}; its default export is imported with {}import default as {local} from {text}", if in_block { "@" } else { "" })
-            } else if in_block {
-                format!("{base}; a module that is one function is imported with @import default as {local} from {text}")
-            } else {
-                format!("{base}; the module itself is imported with import {text} as {local}")
-            }
-        }
-        // `import math from py.math`.
-        None if text.rsplit('.').next() == Some(name) && !in_block => format!("{base}; the module itself is imported with import {text} as {local}"),
-        _ => base,
+    let default = js && names.iter().any(|n| &**n == "default");
+    let module = text.split_once('.').map_or(text, |(_, m)| m);
+    if let Some(own) = key.and_then(|k| own_import(k, module, default.then_some("default"), local)) {
+        format!("{base}; in the block, use {own}")
+    } else if default {
+        format!("{base}; its default export is imported with {}import default as {local} from {text}", if in_block { "@" } else { "" })
+    } else if !in_block {
+        format!("{base}; the module itself is imported with import {text} as {local}")
+    } else if js {
+        format!("{base}; a module that is one function is imported with @import default as {local} from {text}")
+    } else {
+        base
     }
 }
 
@@ -1613,7 +1651,7 @@ impl Interp {
                         for (name, alias, span) in named_items(list) {
                             match find(&exports, &name) {
                                 Some(e) if !missing.contains(&name) => bound.push((alias, e.value.clone())),
-                                _ => return Err(self.raise(self.not_exported_error(file, &name, imp, &have), span)),
+                                _ => return Err(self.raise(self.not_exported_error(file, &name, imp, &have, None), span)),
                             }
                         }
                     }
@@ -1783,21 +1821,27 @@ impl Interp {
     }
 
     /// 13.5's not-exported error, with a hint: a file of the script's own has that name, the
-    /// name is a TypeScript type, or the worker's (a dual package's), unless a name is near.
-    fn not_exported_error(&self, file: FileId, name: &str, imp: &EngineImport, have: &Have) -> Flow {
+    /// name is a TypeScript type, or the worker's (a dual package's), unless a name is near. `key`: the importing block's
+    /// session, when the module is of its own language.
+    fn not_exported_error(&self, file: FileId, name: &str, imp: &EngineImport, have: &Have, key: Option<&str>) -> Flow {
         let sel = &imp.selector;
         let text = self.selector_text(sel);
         let dir = self.sm.folder(file);
         let Selector::Module { path, .. } = sel else { unreachable!("a module selector") };
         let module = path.iter().map(|n| &*n.text).collect::<Vec<_>>().join(".");
-        let worker = || have.hint.as_ref().filter(|_| did_you_mean(name, have.names.iter().map(|n| &**n)).is_none()).map(|h| h.to_string());
-        let hint = shadowed_hint(&text, &dir).or_else(|| ts_type_hint(name, &module, &dir)).or_else(worker);
+        let own = is_own_name(name, &text);
+        let worker = || have.hint.as_ref().filter(|_| own || did_you_mean(name, have.names.iter().map(|n| &**n)).is_none()).map(|h| h.to_string());
+        let why = shadowed_hint(&text, &dir).or_else(|| ts_type_hint(name, &module, &dir));
+        let told = why.is_some();
+        let hint = why.or_else(worker);
         let local = match &imp.items {
             ImportItems::Names(items) => items.iter().find(|i| &*i.name == name).and_then(|i| i.alias.as_ref()).map_or(name, |a| &a.text),
             ImportItems::Module(_) => name,
         };
         let written = &self.sm.file(file).text[imp.span.lo as usize..imp.span.hi as usize];
-        import_error(not_exported(name, local, &text, &have.names, hint.is_none().then_some(written))).hint(hint)
+        // (A dual package's hint says where its other names are, not how its own name is imported.)
+        let written = (!told && (own || hint.is_none())).then_some(written);
+        import_error(not_exported(name, local, &text, &have.names, written, key)).hint(hint)
     }
 
     /// The route for one item of an inner `@import`; a later load of the importer resets it (13.6).
@@ -1865,17 +1909,16 @@ impl Interp {
                     for (name, alias, span) in named_items(list) {
                         let found = find(&exports, &name).filter(|_| !missing.contains(&name));
                         let Some(e) = found else {
-                            return Err(self.raise(self.not_exported_error(file, &name, imp, &have), span));
+                            return Err(self.raise(self.not_exported_error(file, &name, imp, &have, Some(key)), span));
                         };
                         if !e.func {
                             // A package's object (zod's `z`): the block's language imports it itself.
                             let module = path.iter().map(|n| &*n.text).collect::<Vec<_>>().join(".");
-                            let own = match key {
-                                "py" => format!("from {module} import {name}"),
-                                "lua" => format!("local {name} = require(\"{}\").{name}", module.trim_matches('"')),
-                                _ => format!("const {{ {name} }} = require(\"{}\")", module.trim_matches('"')),
-                            };
-                            let hint = format!("a block imports only functions; in the block, import the package the language's own way: {own}");
+                            // (`default` is the module itself when it has no default export.)
+                            let itself = key == "js" && &*name == "default";
+                            let own = own_import(key, &module, (!itself).then_some(&*name), &alias).map(|i| format!(": {i}")).unwrap_or_default();
+                            let es = if itself { ", or .default of that for an ES module's default export" } else { "" };
+                            let hint = format!("a block imports only functions; in the block, import the package the language's own way{own}{es}");
                             return Err(self.raise(constant_error(&name).hint(Some(hint)), span));
                         }
                         let Value::Func(f) = &e.value else { unreachable!("a func export is a Proxy") };
@@ -1959,7 +2002,7 @@ impl Interp {
             return match find(&exports, name) {
                 Some(e) if !missing.contains(name) && e.func => Ok(e.value.clone()),
                 Some(_) if !missing.contains(name) => Err(constant_error(name)),
-                _ => Err(self.not_exported_error(file, name, imp, &have)),
+                _ => Err(self.not_exported_error(file, name, imp, &have, None)),
             };
         }
         // What can only fail starts nothing (13.3).

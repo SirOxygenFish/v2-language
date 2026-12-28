@@ -19,6 +19,6 @@ v2 examples/hello.v2
 | [sqlite.v2](sqlite.v2)           | a database through a handle, and SQL that calls a V2 function | Python                |
 | [sales.v2](sales.v2)             | a report from a CSV file, with Python and JavaScript         | Python, Node.js        |
 | [mandelbrot.v2](mandelbrot.v2)   | a heavy loop in C                                            | gcc or clang           |
-| [relay.v2](relay.v2)             | functions of five languages in one list                      | Python, Node.js, Lua, gcc or clang, Rust |
+| [relay.v2](relay.v2)             | functions of four languages in one list, and a fifth's called | Python, Node.js, Lua, gcc or clang, Rust |
 
 The [cookbook](../DOCS.md#17-cookbook) has more: an npm package, a loop in Rust, a web server.

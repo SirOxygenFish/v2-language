@@ -2116,10 +2116,10 @@ const isNamespace = (o) => o !== null && typeof o === 'object' && Object.prototy
 function notAFunction(obj, name) {
   const d = isNamespace(obj) ? obj.default : undefined;
   if (name === undefined && typeof d === 'function') {
-    return new TypeError("the module is not a function, but its default export is: call it through .default, as in m.default(…), or import it with import default as f");
+    return new TypeError("the module is not a function, but its default export is: call it through .default, as in m.default(…), or import it with import default as f from …");
   }
   if (name !== undefined && d !== null && (typeof d === 'object' || typeof d === 'function') && typeof d[name] === 'function') {
-    return new TypeError(`${name} is not a function of the module itself, but of its default export: write m.default.${name}(…), or import the default export with import default as m`);
+    return new TypeError(`${name} is not a function of the module itself, but of its default export: write m.default.${name}(…), or import the default export with import default as m from …`);
   }
   return new TypeError(`${name === undefined ? typeName(obj) : name} is not a function`);
 }

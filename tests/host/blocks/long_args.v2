@@ -1,0 +1,15 @@
+// A run language's block arg is an environment variable, of which Linux takes 128 KB at most in one
+// (DOCS 13.1): 131072 bytes with the name, the = and the end.
+lang sh { run: "sh {file}" }
+
+func size(n) {
+    let text = "x" * n
+    try {
+        return @sh(text) { printf '%s' "$V2_ARG_text" | wc -c }
+    } catch e {
+        print(e.type, "|", e.message, "|", e.line)
+        return e.hint
+    }
+}
+print(size(131059))
+print(size(131060))

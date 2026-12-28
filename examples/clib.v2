@@ -1,5 +1,5 @@
-// A C library without a wrapper: `extern` takes the prototypes from its header.
-// "c" is the C library that every Linux system has.
+// A C library without a wrapper: write the prototypes of its functions, and call them.
+// "c" is the C library that every Linux system has. Where its header says void* (qsort's items), write the items' type.
 
 extern "c" as c {
     int fnmatch(const char* pattern, const char* name, int flags);

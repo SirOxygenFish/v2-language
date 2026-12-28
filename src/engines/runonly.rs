@@ -238,7 +238,9 @@ impl Interp {
         let done = ran.map_err(|spawn| {
             // A program that V2 built is there, whatever keeps it from running: only another is the language's own.
             let program = std::path::Path::new(&argv[0]);
+            let long = "its block args are too long for the system (128 KB each at most): pass a file's path, or use exec with input:";
             let f = match crate::build::cache::built(program) {
+                _ if spawn.code == Some(libc::E2BIG) => flow("IOError", format!("cannot run {}: {}", self.block_name(b), spawn.reason)).hint(Some(long.to_string())),
                 true => flow("IOError", crate::build::cache::noexec(program).map_or(spawn.message, |why| format!("cannot run {}: {why}", self.block_name(b)))),
                 false => flow("LangNotFoundError", spawn.message),
             };

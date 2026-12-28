@@ -5,7 +5,8 @@ import { date } from py.datetime
 
 print("mean ${mean([3, 8, 1, 9, 4])}, median ${median([3, 8, 1, 9, 4])}")
 
-// What Python makes stays in Python; V2 holds a handle to it and calls its methods.
+// Numbers, text and lists come over as V2's own. Any other object, like this date, stays in Python: V2 holds a
+// handle to it and calls its methods.
 let first_program = date(1843, 9, 1)
 print(first_program.strftime("%d %B %Y was a %A"))
 

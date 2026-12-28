@@ -23,7 +23,7 @@ print(shout("the mean is ${mean(marks.values())}"))
 THE MEAN IS 79!
 ```
 
-- [examples](examples) has short programs to run and read: a command line tool, a report from a CSV
+- [examples](https://github.com/SirOxygenFish/v2-language/tree/main/examples) has short programs to run and read: a command line tool, a report from a CSV
   file, SQLite, a heavy loop in C, the Game of Life.
 - Ruby, Java and C# blocks run as scripts, [any other language](DOCS.md#13-custom-languages) can be
   added with a line, and [`extern`](DOCS.md#12-native-libraries-extern) calls C libraries.

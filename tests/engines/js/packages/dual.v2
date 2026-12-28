@@ -30,6 +30,13 @@ show(() => {
     import { sqare } from js."v2-test-dual"
     return sqare
 })
+// Its own name, as JavaScript imports a default export: the statement that imports it stands beside the hint.
+show(() => {
+    import shout from js."v2-test-dual/shout"
+    return shout("a")
+})
+import js."v2-test-dual/shout" as shout
+print(shout("a"))
 // A package with one build: no hint.
 show(() => {
     import { nope } from js."v2-test-pkg"

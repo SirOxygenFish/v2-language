@@ -368,8 +368,8 @@ pub struct ExportItem {
     pub span: Span,
 }
 
-/// `import { items } from SELECTOR` or `import PACKAGE as NAME` in V2 code, or a block's
-/// `@import { items } from SELECTOR` (4.1, 4.3).
+/// `import NAME from SELECTOR`, `import { items } from SELECTOR` or `import PACKAGE as NAME` in V2 code, or a block's
+/// `@import` of names (4.1, 4.3).
 #[derive(Debug)]
 pub struct EngineImport {
     pub items: ImportItems,

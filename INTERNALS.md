@@ -149,7 +149,7 @@ DOCS 3.4's table.
 ### 4.4 Block bodies: lines, directives, dedent
 `syntax/directives.rs`:
 1. **Lines**: a one-line body is trimmed, never dedented; multi-line bodies drop the header and closing lines.
-2. **Directives**: a line whose first token is `@export` or `@import` is V2's, whatever the foreign string state; `@@` escapes it. Its lines are blanked. `@export { * | NAME | KEYWORD | STRING, … }`, or one of them without braces; `@import` likewise, with `as NAME` and `from SEL`. Several `@export`s merge; compiled blocks export bare function names.
+2. **Directives**: a line whose first token is `@export` or `@import` is V2's, whatever the foreign string state; `@@` escapes it. Its lines are blanked. `@export { * | NAME | KEYWORD | STRING, … }`, or one of them without braces; `@import` likewise, with `as NAME` and `from SEL` and without `*`. One after code on its line is an error where the text is surely code (`stray_directive`). Several `@export`s merge; compiled blocks export bare function names.
 3. **Dedent**: m = the fewest leading spaces and tabs over code lines with text that isn't only a comment (Plain knows no comments); their first m chars must match (`block indentation mixes tabs and spaces`). m chars come off every line that starts with them; the rest go in `UnitLoc.kept`. The body ends with `\n`.
 ### 4.5 Static checks
 Lexing and parsing stop at the first error. A parsed file gets every check of `syntax/check`, reported in source order, as `v2 check` does: labels, placement, imports, redeclarations, loops, unused values (a lone name that nothing declares gets the keyword it is near, or V2's way for `pass` and `raise`: `other_word`). A compiled block's rules are parse errors (args in `Parser`, the rest in `directives.rs` `compiled_directives`).
@@ -597,7 +597,7 @@ A use that can't wait first starts the languages of the `Waiting` blocks `sel` m
 2. `hits` = the candidates that provide `name`. 3. One `Loaded` hit: its entry.
 4. Several: `ImportError: Import of 'mean' from '@py' is ambiguous (exported by blocks 'stats' and 'calc') — use @py.stats or @py.calc`.
 5. One not `Loaded`, or no hit but a `*` candidate that isn't `Loaded` (it may take `name`): `ImportError: block 'stats' has not run yet — move this import below it`, `… is still loading — …` or `… failed to load: <message>`.
-6. Else `ImportError: 'x' is not exported by 'stats'`, with a did-you-mean. For a package without one or another hint, if `x` is the package's own last part or a JavaScript import of one name without braces: how its default export, or the module itself, is imported (`not_exported`).
+6. Else `ImportError: 'x' is not exported by 'stats'`, with a did-you-mean. If `x` is the package's own name (its path's last part, whatever its capitals and `-`), or stands without braces in a JavaScript import that got no other hint: how its default export, or the module itself, is imported (`not_exported`); in a block of the package's language, by that language (`own_import`).
 
 ### 13.4 Binding into the V2 scope
 
