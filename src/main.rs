@@ -42,7 +42,7 @@ macro_rules! stderrln {
 }
 
 mod adapters;
-#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)] // The allocator.
+#[allow(unsafe_code)] // The allocator.
 mod alloc;
 mod build;
 mod cli;
