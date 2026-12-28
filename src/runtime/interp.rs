@@ -2706,16 +2706,7 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         "datetime" | "date" | "Date" | "now" | "today" => {
             Some("V2's time() gives the seconds since 1970; dates come from Python: import py.datetime as dt, then dt.datetime.now()".to_string())
         }
-        // `ture`, `flase`, `retrun (x)`: the letters of a word of V2's in another order.
-        _ => {
-            let letters = |s: &str| {
-                let mut all = s.as_bytes().to_vec();
-                all.sort_unstable();
-                all
-            };
-            let same = |word: &&str| word.len() == name.len() && letters(word) == letters(name);
-            ["true", "false", "null", "return"].into_iter().find(same).map(|word| format!("did you mean '{word}'?"))
-        }
+        _ => super::error::reordered(name, ["true", "false", "null", "return"]).map(|word| format!("did you mean '{word}'?")),
     }
 }
 

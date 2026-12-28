@@ -1,16 +1,18 @@
 // exit: 1
-// stderr: words_alone.v2:17:5: SyntaxError: this expression's value is not used
+// stderr: words_alone.v2:19:5: SyntaxError: this expression's value is not used
 // stderr: hint: V2 has no pass: an empty body is { }
-// stderr: words_alone.v2:20:5: SyntaxError: this expression's value is not used
+// stderr: words_alone.v2:22:5: SyntaxError: this expression's value is not used
 // stderr: hint: did you mean 'break'?
-// stderr: words_alone.v2:25:5: SyntaxError: this expression's value is not used
+// stderr: words_alone.v2:27:5: SyntaxError: this expression's value is not used
 // stderr: hint: V2 throws an error again with throw and the catch's name: catch e { … throw e }
-// stderr: words_alone.v2:28:5: SyntaxError: this expression's value is not used
+// stderr: words_alone.v2:30:5: SyntaxError: this expression's value is not used
 // stderr: hint: did you mean 'return'?
-// stderr: words_alone.v2:31:1: SyntaxError: this expression's value is not used
-// stderr: hint: V2 has no --: write x -= 1
 // stderr: words_alone.v2:33:1: SyntaxError: this expression's value is not used
+// stderr: hint: V2 has no --: write x -= 1
+// stderr: words_alone.v2:35:1: SyntaxError: this expression's value is not used
 // stderr: hint: to call it, write contineu(); to show it, print(contineu)
+// stderr: words_alone.v2:36:16: SyntaxError: this expression's value is not used
+// stderr: hint: did you mean 'break'?
 // Python's pass and bare raise, a misspelled keyword and C's --i: each reads as a value nobody
 // uses, and its hint says what V2 writes. A name that the program declares is one (INTERNALS 4.5).
 func todo() {
@@ -31,3 +33,4 @@ let i = half(4)
 --i
 let contineu = 1
 contineu
+for x in [1] { brake }

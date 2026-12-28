@@ -329,8 +329,9 @@ fn misspelled(toks: &[Token], at: Span, sm: &SourceMap) -> Option<Diag> {
 /// The one of `kws` that `word` is with one or two mistakes, and the hint that names it. (Three, as
 /// other names of its length may have, would make a `return` of `require`: 5.9.)
 pub(super) fn near_keyword(word: &str, kws: impl IntoIterator<Item = Kw>) -> Option<(Kw, String)> {
-    use crate::runtime::error::{did_you_mean, osa};
-    let near = did_you_mean(word, kws.into_iter().map(Kw::as_str))?;
+    use crate::runtime::error::{did_you_mean, osa, reordered};
+    let kws: Vec<&str> = kws.into_iter().map(Kw::as_str).collect();
+    let near = did_you_mean(word, kws.iter().copied()).or_else(|| reordered(word, kws.iter().copied()))?;
     let lower = word.to_lowercase();
     let chars = |s: &str| s.chars().collect::<Vec<_>>();
     if osa(&chars(&lower), &chars(near), 2) > 2 {

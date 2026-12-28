@@ -209,6 +209,17 @@ pub fn osa(a: &[char], b: &[char], limit: usize) -> usize {
     prev[m].min(limit + 1)
 }
 
+/// The one of `words` that has the letters of `name` in another order: `true` for `ture`, `break` for `brake`.
+pub fn reordered(name: &str, words: impl IntoIterator<Item = &'static str>) -> Option<&'static str> {
+    let letters = |s: &str| {
+        let mut all: Vec<char> = s.chars().collect();
+        all.sort_unstable();
+        all
+    };
+    let own = letters(name);
+    words.into_iter().find(|w| w.len() == name.len() && letters(w) == own)
+}
+
 /// The closest candidate, compared lower-cased, if within 1 for a name of up to 5 chars, else
 /// `min(3, (len + 2) / 3)`; of
 /// candidates as close, the first that starts with the name, else the first. One that is the
