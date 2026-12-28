@@ -1,0 +1,11 @@
+// requires: py
+// A block's export whose name has the letters of one of V2's words, used without its import (INTERNALS 5.9).
+@py {
+    @export { retrun, leafs }
+    def retrun():
+        return 1
+    def leafs():
+        return 2
+}
+try { print(retrun()) } catch e { print(e.message) }
+try { print(leafs()) } catch e { print(e.message) }

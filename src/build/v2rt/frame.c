@@ -165,6 +165,17 @@ static int names_has(Names *ns, const char *s) {
     return 0;
 }
 
+/* The one of V2's words that `n` is with two neighbouring letters swapped (`ture`), or NULL. */
+static const char *swapped_word(const char *n) {
+    static const char *const WORDS[] = {"true", "false", "null", "return"};
+    for (int i = 0; i < 4; i++) {
+        const char *a = n, *w = WORDS[i];
+        while (*a && *a == *w) a++, w++;
+        if (*a && *w && a[0] == w[1] && a[1] == w[0] && !strcmp(a + 2, w + 2)) return WORDS[i];
+    }
+    return NULL;
+}
+
 /* The NameError's message for a name no frame has (5.6, 5.9), into v2_err (not placed). */
 int v2_not_declared(Frame *env, int name, int assigning) {
     const NameSite *ns = &v2_prog->names[name];
@@ -203,6 +214,8 @@ int v2_not_declared(Frame *env, int name, int assigning) {
     }
     int later_to = cands.n;
     for (int i = 0; i < builtins.n; i++) names_add(&cands, builtins.p[i]);
+    const char *word = assigning ? NULL : swapped_word(n);
+    if (word) names_add(&cands, word);
     const char *near = v2_did_you_mean(n, cands.p, cands.n);
     int r;
     const Top *later = NULL;

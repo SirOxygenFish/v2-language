@@ -2725,8 +2725,15 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         "datetime" | "date" | "Date" | "now" | "today" => {
             Some("V2's time() gives the seconds since 1970; dates come from Python: import py.datetime as dt, then dt.datetime.now()".to_string())
         }
-        _ => super::error::reordered(name, ["true", "false", "null", "return"]).map(|word| format!("did you mean '{word}'?")),
+        _ => None,
     }
+}
+
+/// The one of V2's words that `name` is with two neighbouring letters swapped: `true` for `ture`.
+fn swapped_word(name: &str) -> Option<&'static str> {
+    let word = super::error::reordered(name, ["true", "false", "null", "return"])?;
+    let chars = |s: &str| s.chars().collect::<Vec<_>>();
+    (super::error::osa(&chars(name), &chars(word), 1) == 1).then_some(word)
 }
 
 /// The message of the NameError for `name`, which no scope declares (5.9), after the cases that
@@ -2753,8 +2760,9 @@ pub(crate) fn undeclared_text(
     }
     // The file's own names declared further on come before the builtins: `totl` is the
     // `total` of line 9, not `bool`.
-    let candidates: Vec<&str> = own.iter().map(|n| &**n).chain(later.iter().map(|(n, ..)| &**n)).chain(builtins.iter().map(|n| &**n)).collect();
-    let near = super::error::did_you_mean(name, candidates.iter().copied());
+    let names = own.iter().map(|n| &**n).chain(later.iter().map(|(n, ..)| &**n)).chain(builtins.iter().map(|n| &**n));
+    // V2's own words come last: `retrun` is `return`, unless a name is as near (`treu`, with a `treue`).
+    let near = super::error::did_you_mean(name, names.chain(swapped_word(name).filter(|_| !assigning)));
     if let Some((n, line, how)) = near.and_then(|s| later.iter().find(|(n, ..)| &**n == s)) {
         return format!("{base} — did you mean '{n}'? (its {how} is on line {line}, further on)");
     }

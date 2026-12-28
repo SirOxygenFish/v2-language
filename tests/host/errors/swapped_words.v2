@@ -1,0 +1,32 @@
+// V2's own words with two neighbouring letters swapped (INTERNALS 5.9): `ture` is `true`, unless one of the
+// program's names is as near. An assignment never means one of them.
+func show(f) {
+    try {
+        f()
+    } catch e {
+        print(e.message)
+    }
+}
+for f in [() => ture, () => fasle, () => nlul, () => reutrn (1), () => ture[0]] {
+    show(f)
+}
+// All the letters of `true`, `false` and `return`, but another word.
+let turners = ["Ada", "Bo"]
+let flea = 3
+let treue = 5
+for f in [() => tuer, () => runter (1), () => turner, () => fleas + 1, () => treu] {
+    show(f)
+}
+// `retry` is two letters away, `return` one swap.
+let retry = 3
+show(() => retrun (retry))
+func sets_ture() { ture = 1 }
+func sets_retrun() { retrun = 1 }
+func sets_leafs() {
+    leafs = 3
+    return leafs
+}
+for f in [sets_ture, sets_retrun, sets_leafs] {
+    show(f)
+}
+let leaf = "oak"
