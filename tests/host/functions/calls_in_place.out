@@ -40,11 +40,11 @@ ValueError: str.split() separator must not be empty (277:78)
 TypeError: list.join() argument 'sep' must be a str, got int (277:105)
 TypeError: list.get() argument 'i' must be an int, got str (277:130)
 TypeError: list.pop() argument 'i' must be an int, got str (278:24)
-TypeError: 'int' is not callable (278:48)
+TypeError: list.map() argument 'f' must be a func, got int (278:48) | give the function itself, as in xs.map(f), not the result of a call
 TypeError: dict.get() argument 'k' must be a str, got int (278:71)
 KeyError: key 'text' not found (278:94)
 TypeError: list.insert() argument 'i' must be an int, got str (278:121)
-TypeError: 'int' is not callable (279:24)
+TypeError: list.sort() argument 'key' must be a func, got int (279:24) | the key is a function that gives what to sort by, as in xs.sort(key: p => p.age); xs.sort(reverse: true) sorts descending
 TypeError: sum() needs a list of numbers, got str at [0] (279:46)
 TypeError: len() needs a str, bytes, list or dict, got int (279:68)
 TypeError: abs() needs an int or float, got str (279:89)

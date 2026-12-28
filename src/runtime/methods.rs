@@ -10,7 +10,7 @@ use super::call::ParamSpec;
 use super::error::{fail, flow, type_error, value_error, whole, Exec, Flow};
 use super::interp::Interp;
 use super::ops::{eq, sort_key_cmp};
-use super::value::{copied, extend, Dict, List, Str, Value};
+use super::value::{copied, extend, Callable, Dict, List, Str, Value};
 use crate::syntax::span::Span;
 
 /// The receiver, then a value for each parameter, which the method may take.
@@ -148,7 +148,7 @@ pub static LIST_METHODS: &[MethodDef] = &[
         let items = copied(&the_list(r).borrow());
         let mut out = Vec::with_capacity(items.len());
         let mut items = items.into_iter();
-        it.call_each(&a[0], || items.next().map(|x| (x, ())), at, |(), v| out.push(v))?;
+        it.call_each(&a[0], || items.next().map(|x| (x, ())), at, |(), v| out.push(v)).map_err(|e| callback_error("map", &a[0], e))?;
         Ok(Value::list(out))
     })),
     runs(m("filter", &[ParamSpec::req("f")], |it, r, a, at| {
@@ -160,7 +160,8 @@ pub static LIST_METHODS: &[MethodDef] = &[
             if v.truthy() {
                 out.push(x);
             }
-        })?;
+        })
+        .map_err(|e| callback_error("filter", &a[0], e))?;
         Ok(Value::list(out))
     })),
     runs(m("join", &[ParamSpec::req("sep")], |it, r, a, at| {
@@ -648,6 +649,38 @@ fn cannot_sort(keys: &[Value]) -> Flow {
     r.unwrap_err()
 }
 
+/// The error of a method's call of `f` with an item. Where `f` can't be called so, the call's own names only `f` (5.7), and
+/// what is wrong is what the method was given: this names the method and what it calls `f` with.
+#[cold]
+fn callback_error(method: &str, f: &Value, e: Flow) -> Flow {
+    let sort = method == "sort";
+    let Value::Func(c) = f else {
+        if matches!(f, Value::Handle(_)) {
+            return e;
+        }
+        let (arg, hint) = if sort {
+            ("key", "the key is a function that gives what to sort by, as in xs.sort(key: p => p.age); xs.sort(reverse: true) sorts descending".into())
+        } else {
+            ("f", format!("give the function itself, as in xs.{method}(f), not the result of a call"))
+        };
+        return flow("TypeError", format!("list.{method}() argument '{arg}' must be a func, got {}", f.type_name())).hint(Some(hint));
+    };
+    let (needs, takes) = match &**c {
+        Callable::Closure { decl, .. } => (decl.params.iter().filter(|(_, d)| d.is_none()).count(), decl.params.len() + decl.rest.iter().count()),
+        Callable::Builtin(def) => (def.params.iter().filter(|p| p.default.is_none() && !p.rest).count(), def.params.len()),
+        _ => return e,
+    };
+    if needs < 2 && takes > 0 {
+        return e;
+    }
+    let (what, hint) = match sort {
+        true => ("key", "sort() takes no comparator: xs.sort() sorts numbers or text, xs.sort(key: p => p.age) by a field, and reverse: true sorts descending"),
+        false => ("function", "for the index too, write for i, x in xs { … }"),
+    };
+    let wants = if takes == 0 { "takes none".to_string() } else { format!("needs {needs}") };
+    flow("ArityError", format!("list.{method}() calls its {what} with one argument, the item, but {}() {wants}", c.name())).hint((takes > 0).then_some(hint))
+}
+
 /// `sort(key = null, reverse = false)`: stable, in place. `key` is called once per item, in
 /// order, on a snapshot; the keys (else the items) must be all numbers (exact order, NaN last)
 /// or all strings. `reverse` reverses the comparator, so equal items keep their order (5.11).
@@ -678,7 +711,7 @@ fn list_sort(it: &mut Interp, r: &Value, a: &mut [Value], at: Span) -> Exec<Valu
     let mut items = copied(&l.borrow());
     let mut keys = Vec::with_capacity(items.len());
     let mut each = items.iter();
-    it.call_each(&a[0], || each.next().map(|x| (x.clone(), ())), at, |(), k| keys.push(k))?;
+    it.call_each(&a[0], || each.next().map(|x| (x.clone(), ())), at, |(), k| keys.push(k)).map_err(|e| callback_error("sort", &a[0], e))?;
     // Sorting would drop what the key function added or removed, as Python says (5.11).
     if l.borrow().len() != items.len() {
         return value_error("list modified during sort()");

@@ -1,0 +1,18 @@
+// requires: py
+// Python's functions and objects as what map, filter and sort call (DOCS 3.6): called with the item, their errors are Python's.
+@py fns {
+    def double(x):
+        return x * 2
+    def two(a, b):
+        return a
+    @export { double, two }
+}
+import { double, two } from fns
+let thing = @py { object() }
+let xs = [3, 1, 2]
+print(xs.map(double), xs.filter(double))
+xs.sort(key: double)
+print(xs)
+for f in [() => xs.map(two), () => xs.sort(two), () => xs.filter(thing)] {
+    try { f() } catch e { print(e.type, e.lang, e.foreign_type) }
+}

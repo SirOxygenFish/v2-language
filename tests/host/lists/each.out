@@ -22,10 +22,10 @@ no 3
 [3.0, 6.0]
 ArityError
 ArityError
-'int' is not callable
+list.map() argument 'f' must be a func, got int
 ArityError
 ArityError
-'int' is not callable
+list.map() argument 'f' must be a func, got int
 [11, 12] [1, 1]
 maximum call depth (10000) exceeded
 maximum call depth (10000) exceeded

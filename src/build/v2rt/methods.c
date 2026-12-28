@@ -451,6 +451,36 @@ int v2m_list_reverse(V *self, V *a, int site, V *out) {
     return 0;
 }
 
+/* The error of a method's call of f with an item: one that names the method and what it calls f with, where f can't be
+ * called so (src/runtime/methods.rs `callback_error`). */
+static __attribute__((cold, noinline)) int callback_failed(const char *method, V f) {
+    int sort = !strcmp(method, "sort"), needs = 0, takes;
+    if (V2_FOREIGN(f)) return 1;
+    if (f.t != T_FUNC) {
+        char hint[160];
+        if (sort) strcpy(hint, "the key is a function that gives what to sort by, as in xs.sort(key: p => p.age); xs.sort(reverse: true) sorts descending");
+        else snprintf(hint, sizeof hint, "give the function itself, as in xs.%s(f), not the result of a call", method);
+        return v2_fail_hint("TypeError", hint, "list.%s() argument '%s' must be a func, got %s", method, sort ? "key" : "f", v2_type_name(f));
+    }
+    const V2Fn *fn = ((Func *)f.o)->fn;
+    const Builtin *bi = ((Func *)f.o)->bi;
+    if (fn) {
+        takes = fn->np + (fn->rest_name != NULL);
+        for (int i = 0; i < fn->np; i++) needs += !fn->hasdef[i];
+    } else {
+        takes = bi->np;
+        for (int i = 0; i < bi->np; i++) needs += !bi->p[i].has_def && !bi->p[i].rest;
+    }
+    if (needs < 2 && takes) return 1;
+    const char *hint = !takes ? NULL
+                     : sort   ? "sort() takes no comparator: xs.sort() sorts numbers or text, xs.sort(key: p => p.age) by a field, and reverse: true sorts descending"
+                              : "for the index too, write for i, x in xs { … }";
+    char wants[32] = "takes none";
+    if (takes) snprintf(wants, sizeof wants, "needs %d", needs);
+    return v2_fail_hint("ArityError", hint, "list.%s() calls its %s with one argument, the item, but %s() %s", method, sort ? "key" : "function",
+                        fn ? fn->name->p : bi->name->p, wants);
+}
+
 static inline __attribute__((always_inline)) int map(V *self, V *a, int site, V *out, int form) {
     List *l = (List *)self->o, *items = v2_list_part(l, 0, l->len);
     List *r = form ? v2_nums_new(form, items->len) : v2_list_new(items->len);
@@ -459,7 +489,7 @@ static inline __attribute__((always_inline)) int map(V *self, V *a, int site, V 
         if (v2_call_one(a[0], &x, site, &y)) {
             v2_decref_obj(&items->h);
             v2_decref_obj(&r->h);
-            return 1;
+            return callback_failed("map", a[0]);
         }
         if (form) v2_put_it(r, r->len++, y);
         else v2_put(&r->items[r->len++], y);
@@ -481,7 +511,7 @@ int v2m_list_filter(V *self, V *a, int site, V *out) {
         if (v2_call_one(a[0], &x, site, &y)) {
             v2_decref_obj(&items->h);
             v2_decref_obj(&r->h);
-            return 1;
+            return callback_failed("filter", a[0]);
         }
         if (!v2_truth(&y)) continue;
         if (l->h.form) v2_list_more(r, x);
@@ -751,7 +781,7 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
             if (v2_call_one(a[0], &x, site, &y)) {
                 v2_decref_obj(&items->h);
                 v2_decref_obj(&keys->h);
-                return 1;
+                return callback_failed("sort", a[0]);
             }
             keys->items[keys->len++] = y;
         }

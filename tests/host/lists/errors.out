@@ -17,7 +17,7 @@ IndexError: list index -3 out of range (length 2)
 TypeError: list.get() argument 'i' must be an int, got str
 TypeError: cannot sort a list mixing int and str
 TypeError: cannot sort a list containing list (only numbers or strings)
-ArityError: func@errors.v2:29() missing required argument 'b'
+ArityError: list.map() calls its function with one argument, the item, but func@errors.v2:29() needs 2
 TypeError: list.join() argument 'sep' must be a str, got int
 TypeError: cannot read 'x' of null (use ?.)
 TypeError: cannot read 'x' of null (use ?.)
@@ -29,3 +29,32 @@ TypeError: cannot slice int
 IndexError: list index 2 out of range (length 2) [1, 2]
 TypeError: int has no field 'field'
 TypeError: cannot set 'field' of null
+61:14 ArityError: list.sort() calls its key with one argument, the item, but func@errors.v2:61() needs 2
+  hint: sort() takes no comparator: xs.sort() sorts numbers or text, xs.sort(key: p => p.age) by a field, and reverse: true sorts descending
+62:14 ArityError: list.sort() calls its key with one argument, the item, but func@errors.v2:62() takes none
+  hint: null
+63:14 TypeError: list.sort() argument 'key' must be a func, got bool
+  hint: the key is a function that gives what to sort by, as in xs.sort(key: p => p.age); xs.sort(reverse: true) sorts descending
+64:14 TypeError: list.sort() argument 'key' must be a func, got str
+  hint: the key is a function that gives what to sort by, as in xs.sort(key: p => p.age); xs.sort(reverse: true) sorts descending
+65:14 ArityError: list.map() calls its function with one argument, the item, but func@errors.v2:65() needs 2
+  hint: for the index too, write for i, x in xs { … }
+66:14 ArityError: list.map() calls its function with one argument, the item, but func@errors.v2:66() needs 3
+  hint: for the index too, write for i, x in xs { … }
+67:14 ArityError: list.map() calls its function with one argument, the item, but two() needs 2
+  hint: for the index too, write for i, x in xs { … }
+68:14 ArityError: list.map() calls its function with one argument, the item, but div() needs 2
+  hint: for the index too, write for i, x in xs { … }
+69:14 ArityError: list.map() calls its function with one argument, the item, but args() takes none
+  hint: null
+70:14 TypeError: list.map() argument 'f' must be a func, got str
+  hint: give the function itself, as in xs.map(f), not the result of a call
+71:14 ArityError: list.filter() calls its function with one argument, the item, but func@errors.v2:71() needs 2
+  hint: for the index too, write for i, x in xs { … }
+72:14 TypeError: list.filter() argument 'f' must be a func, got null
+  hint: give the function itself, as in xs.filter(f), not the result of a call
+73:23 ArityError: two() missing required argument 'b'
+  hint: null
+74:27 ArityError: list.map() calls its function with one argument, the item, but two() needs 2
+  hint: for the index too, write for i, x in xs { … }
+[1, 2] [11, 12] [1, 1] [1, 2] ["1", "2"] [] []

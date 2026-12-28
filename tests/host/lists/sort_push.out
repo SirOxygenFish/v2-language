@@ -12,7 +12,7 @@ TypeError: int has no field 'nope'
 [2, 1]
 TypeError: cannot sort a list containing list (only numbers or strings)
 TypeError: cannot sort a list mixing str and int
-TypeError: 'int' is not callable
+TypeError: list.sort() argument 'key' must be a func, got int
 TypeError: list.sort() argument 'reverse' must be a bool, got str
 ArityError: list.sort() takes 2 positional arguments but 3 were given
 null

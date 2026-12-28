@@ -225,6 +225,8 @@ v2 main.v2      # V2 finds the v2.toml in the script's folder or a parent folder
 | `xs.append(x)`, `xs.push(x)`              | `xs.push(x)`                                    |
 | `len(xs)`, `xs.length`                    | `len(xs)`                                       |
 | `", ".join(xs)`, `xs.join(", ")`          | `xs.join(", ")`                                 |
+| `xs.sort(key=f)`, `xs.sort((a, b) => a.n - b.n)` | `xs.sort(key: x => x.n)`; `xs.sort()` for numbers or strings |
+| `enumerate(xs)`, `xs.map((x, i) => ...)`  | `for i, x in xs { ... }`                        |
 | `s.strip()`, `s.trim()`                   | `s.trim()`                                      |
 | `a // b`, `Math.floor(a / b)`             | `div(a, b)` (`//` starts a comment)             |
 | `f(x, key=1)`                             | `f(x, key: 1)` (a V2 word works as the name too: `df.agg(func: "sum")`) |
@@ -507,7 +509,7 @@ such as `from:` or `if:`) is a string key, and after a dot it is a name (`d.from
 | `insert(i, x)`           | insert at index                               |
 | `sort(key = null, reverse = false)` | sort in place, stable; the items (or `key(item)` results) must be all numbers or all strings; `reverse: true` sorts descending |
 | `reverse()`              | in place                                      |
-| `map(f)` / `filter(f)`   | new list                                      |
+| `map(f)` / `filter(f)`   | new list; `f` gets the item only              |
 | `join(sep)`              | string made of the items                      |
 | `index_of(x)`            | index or `-1`                                 |
 | `get(i, default = null)` | item at index, or `default` if out of range   |

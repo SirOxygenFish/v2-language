@@ -53,3 +53,31 @@ try {
 } catch e {
     print(e.type + ": " + e.message)
 }
+
+// A function that map, filter or sort can't call with an item: the error names the method and what it calls the function
+// with. An error in the function is its own.
+func two(a, b) { return a }
+for f in [
+    () => xs.sort((a, b) => a - b),
+    () => xs.sort(() => 1),
+    () => xs.sort(true),
+    () => xs.sort(key: "name"),
+    () => xs.map((x, i) => i),
+    () => xs.map((a, b, c, ...rest) => a),
+    () => xs.map(two),
+    () => xs.map(div),
+    () => xs.map(args),
+    () => xs.map("up"),
+    () => xs.filter((x, i) => i > 0),
+    () => xs.filter(null),
+    () => xs.map(x => two(x)),
+    () => xs.map(x => [x].map(two)),
+] {
+    try {
+        print(f())
+    } catch e {
+        print("${e.line}:${e.col} ${e.type}: ${e.message}")
+        print("  hint:", e.hint)
+    }
+}
+print(xs, xs.map((a, b = 10) => a + b), xs.map((...rest) => len(rest)), xs.map((a, ...rest) => a), xs.map(str), [].map(5), [].filter(two))
