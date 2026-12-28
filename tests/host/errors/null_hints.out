@@ -1,5 +1,5 @@
 TypeError | unsupported operand types for +: 'null' and 'int'
-  hint: doppelt(…) gave null: a function without return gives null, so end it with return …
+  hint: doppelt(…) gave null: check for null first, or, if doppelt is a V2 function without return, end it with return …
 TypeError | cannot index null
   hint: 'sortiert' is null: it was set from xs.sort(), and sort() changes the list itself and gives null: use the list
 TypeError | unsupported operand types for +: 'str' and 'null'
@@ -21,3 +21,30 @@ ValueError | range too large: a list of 1000000000 items (100000000 at most)
 1 7
 2 4
 3 1
+TypeError | cannot iterate over null
+  hint: where the value can be null, loop over it with ?? [], as in for x in d.items ?? [] { … }
+TypeError | cannot iterate over null
+  hint: where the value can be null, loop over it with ?? [], as in for x in d.items ?? [] { … }
+TypeError | cannot index null
+  hint: where the value can be null, check for null first, or read a key of it with ?., as in d.user?.name
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: one side is null: a function without return gives null, and so does input() when the input has ended
+null 0
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: get() gave null: the key or index isn't there, or its value is null: (d.get(k) ?? 0) gives 0 for both
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: find(…) gave null: check for null first, or, if find is a V2 function without return, end it with return …
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: the function called gave null: check for null first, or, if it is a V2 function without return, end it with return …
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: from_json(…) gave null: check for null first
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: 'slept' is null: it was set from sleep(…), which gives null: it does its work and has no value to use
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: 'twice' is null: it was set from doppelt(…), which can give null: check for null first, or, if doppelt is a V2 function without return, end it with return …
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: 'first' is null: it was set from find(…), which can give null: check for null first, or, if find is a V2 function without return, end it with return …
+TypeError | unsupported operand types for +: 'null' and 'int'
+  hint: 'kept' is null: it was set from find(…), which can give null: check for null first, or, if find is a V2 function without return, end it with return …
+TypeError | unsupported operand types for +: 'str' and 'null'
+  hint: 'who' is null here: a function without return gives null, and so does input() when the input has ended

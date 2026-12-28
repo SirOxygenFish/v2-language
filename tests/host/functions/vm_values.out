@@ -7,7 +7,7 @@ TypeError the :.2f format needs a number, got list 32 null
 TypeError list has no method 'nope' 35 null
 TypeError cannot read 'x' of null (use ?.) 38 null
 TypeError slice bounds must be int, got str 41 null
-IndexError list index 3 out of range (length 0) 44 the script was given fewer arguments: use args().get(0, "default") for one that may be missing, or check len(args()) first
+IndexError list index 3 out of range (length 0) 44 the script was given fewer arguments: use args().get(3, "default") for one that may be missing, or check len(args()) first
 TypeError spread argument must be a list, got int 47 null
 TypeError spread argument must be a list, got dict 50 V2 has no ** for named arguments: write them by name, or call it in a block, as in @py(f, opts) { f(**opts) }
 ArityError list.join() takes 1 positional argument but 3 were given 52 null

@@ -88,7 +88,7 @@ impl<'a> Gen<'a> {
             let r = self.alloc();
             self.expr_into(e, r);
             if !same {
-                let (it, site, hint) = (self.new_iter(), self.site(e.span), self.null_hint(e));
+                let (it, site, hint) = (self.new_iter(), self.site(e.span), self.hint(loop_null_hint(self.sm, e)));
                 self.check(format!("v2_iter_init(&t[{r}], &it[{it}], {site}, {hint}, NULL, NULL)"));
             }
             (format!("&t[{r}]"), Vec::new())

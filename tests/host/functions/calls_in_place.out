@@ -107,11 +107,11 @@ true
 false
 TypeError: dict keys must be str, got list (346:119)
 TypeError: cannot read 'n' of null (use ?.) (346:146)
-TypeError: cannot index null (346:169) | find(…) gave null: a function without return gives null, so end it with return …
+TypeError: cannot index null (346:169) | find(…) gave null: check for null first, or, if find is a V2 function without return, end it with return …
 --
 TypeError: cannot read 'n' of null (use ?.) (344:23)
-TypeError: cannot index null (344:40) | 't' is null: it was set with .get(), which gives null for a key or index that isn't there: pass a default, as in d.get(k, 0)
-TypeError: cannot index null (344:61) | 't' is null: it was set with .get(), which gives null for a key or index that isn't there: pass a default, as in d.get(k, 0)
+TypeError: cannot index null (344:40) | 't' is null: it was set with .get(), which gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both
+TypeError: cannot index null (344:61) | 't' is null: it was set with .get(), which gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both
 TypeError: cannot index null (344:81) | 'xs' is null here: a function without return gives null, and so does input() when the input has ended
 TypeError: cannot index null (344:101) | 'xs' is null here: a function without return gives null, and so does input() when the input has ended
 TypeError: cannot set 'n' of null (344:124)
@@ -128,9 +128,9 @@ true
 true
 true
 true
-TypeError: cannot index null (346:119) | 't' is null: it was set with .get(), which gives null for a key or index that isn't there: pass a default, as in d.get(k, 0)
+TypeError: cannot index null (346:119) | 't' is null: it was set with .get(), which gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both
 TypeError: cannot read 'n' of null (use ?.) (346:146)
-TypeError: cannot index null (346:169) | find(…) gave null: a function without return gives null, so end it with return …
+TypeError: cannot index null (346:169) | find(…) gave null: check for null first, or, if find is a V2 function without return, end it with return …
 --
 3 true false false false true false true
 let go

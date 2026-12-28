@@ -287,8 +287,12 @@ int v2_index_slow(V *o, V *k, int site, int nh, int flags, V *out) {
     if (do_index(*o, *k, &r)) {
         if (o->t == T_NULL && nh >= 0) v2_set_hint(v2_prog->hints[nh]);
         int index_err = !strcmp(v2_err->kind->p, "IndexError");
-        if ((flags & 2) && index_err)
-            v2_set_hint("the script was given fewer arguments: use args().get(0, \"default\") for one that may be missing, or check len(args()) first");
+        if ((flags & 2) && index_err) {
+            Buf h = {0};
+            v2_buf_fmt(&h, "the script was given fewer arguments: use args().get(%lld, \"default\") for one that may be missing, or check len(args()) first", (long long)k->i);
+            v2_set_hint(h.p);
+            free(h.p);
+        }
         if ((flags & 1) && o->t == T_LIST && index_err) v2_set_hint("xs.get(i, default) gives a default past the end; or check len(xs) first");
         v2_rel(k);
         v2_rel(o);

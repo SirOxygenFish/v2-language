@@ -216,30 +216,83 @@ fn reads_input(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "input"))
 }
 
+/// What is known of the last line of a block that gave null, whatever its language.
+const LAST_LINE: &str = "gave None, undefined, null or nil, or isn't an expression (such as an assignment)";
+
+/// What to do about a null that `f`, V2's or another language's function, gave.
+fn null_advice(f: &str) -> String {
+    format!("check for null first, or, if {f} is a V2 function without return, end it with return …")
+}
+
+/// `null_advice` for the function or builtin of the name `f`, and whether it always gives null.
+fn named_null_advice(f: &str) -> (bool, String) {
+    match f {
+        "print" | "write_file" | "make_dir" | "remove_file" | "sleep" | "assert" => (true, "it does its work and has no value to use".into()),
+        _ if super::builtins::BUILTINS.iter().any(|b| b.name == f) => (false, "check for null first".into()),
+        _ => (false, null_advice(f)),
+    }
+}
+
+/// The call that gives `value`, the text after `let NAME =`: what it calls and its arguments, as written. `None` for
+/// anything else, such as `f(x).name` or `f(x) ?? 0`, and for a call that goes on past the line.
+fn last_call(value: &str) -> Option<(&str, &str)> {
+    let (mut depth, mut open, mut quote) = (0u32, 0, None);
+    let mut chars = value.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            _ if quote.is_some() => {
+                if c == '\\' {
+                    chars.next();
+                } else if quote == Some(c) {
+                    quote = None;
+                }
+            }
+            '(' | '[' | '{' => {
+                if depth == 0 {
+                    open = i;
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                let rest = value[i + 1..].trim_start();
+                if depth == 0 && (rest.is_empty() || rest.starts_with(';') || rest.starts_with("//")) {
+                    return (c == ')' && open > 0).then(|| (&value[..open], &value[open + 1..i]));
+                }
+            }
+            '"' | '\'' if depth > 0 => quote = Some(c),
+            _ if depth > 0 || c == '.' || c == '_' || c.is_alphanumeric() => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// What the text after `let NAME =` says about where a null came from (5.3), or `None`.
 fn null_from(name: &str, value: &str) -> Option<String> {
     let value = value.trim();
-    if value.starts_with("input(") {
-        return Some(format!("'{name}' is null: it was set from input(), which gives null when the input has ended"));
-    }
-    if let Some(m) = ["sort", "reverse", "push", "insert"].iter().find(|m| value.contains(&format!(".{m}("))) {
-        return Some(format!("'{name}' is null: it was set from {value}, and {m}() changes the list itself and gives null: use the list"));
-    }
     if value.starts_with('@') {
-        return Some(format!("'{name}' is null: it was set from a block, whose value is its last line: that line isn't an expression"));
+        return Some(format!("'{name}' is null: it was set from a block, whose value is its last line: that {LAST_LINE}"));
     }
-    if value.contains(".get(") {
-        return Some(format!("'{name}' is null: it was set with .get(), which gives null for a key or index that isn't there: pass a default, as in d.get(k, 0)"));
-    }
-    let callee: String = value.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-    if callee == "env" {
-        // `env("HOME")` as written: the name between its quotes.
-        let var = value[callee.len()..].trim_start().strip_prefix('(').and_then(|r| r.trim_start().strip_prefix('"')).and_then(|r| r.split_once('"')).map(|(v, _)| v).filter(|v| !v.contains('\\'));
-        let call = var.map_or("env(…)".to_string(), |v| format!("env({})", quoted_text(v)));
-        return Some(format!("'{name}' is null: it was set from {call}, and {}", getenv_advice(var)));
-    }
-    (!callee.is_empty() && value[callee.len()..].starts_with('('))
-        .then(|| format!("'{name}' is null: it was set from {callee}(…), which gave null (a function without return does)"))
+    let (callee, args) = last_call(value)?;
+    Some(match callee.rsplit_once('.') {
+        None if callee == "input" => format!("'{name}' is null: it was set from input(), which gives null when the input has ended"),
+        None if callee == "env" => {
+            // `env("HOME")` as written: the name between its quotes.
+            let var = args.trim_start().strip_prefix('"').and_then(|r| r.split_once('"')).map(|(v, _)| v).filter(|v| !v.contains('\\'));
+            let call = var.map_or("env(…)".to_string(), |v| format!("env({})", quoted_text(v)));
+            format!("'{name}' is null: it was set from {call}, and {}", getenv_advice(var))
+        }
+        Some((_, m @ ("sort" | "reverse" | "push" | "insert"))) => {
+            format!("'{name}' is null: it was set from {callee}({args}), and {m}() changes the list itself and gives null: use the list")
+        }
+        Some((_, "get")) => format!("'{name}' is null: it was set with .get(), which gives null for a key or index that isn't there, or whose value is null: (d.get(k) ?? 0) gives 0 for both"),
+        None => {
+            let (always, what) = named_null_advice(callee);
+            format!("'{name}' is null: it was set from {callee}(…), which {} null: {what}", if always { "gives" } else { "can give" })
+        }
+        Some((_, m)) => format!("'{name}' is null: it was set from {m}(…), which can give null: {}", null_advice(m)),
+    })
 }
 
 /// What to do when `env(var)` gave null (5.3), for the variable the call names when it is a
@@ -263,9 +316,19 @@ pub(crate) fn target_null_hint(sm: &SourceMap, target: &Target) -> String {
     null_hint(sm, &Expr { kind, span })
 }
 
-/// `null_hint` for `-x`, where the code says something: `x` is the only operand, and the error already says that it is null.
-pub(crate) fn neg_null_hint(sm: &SourceMap, x: &Expr) -> Option<String> {
-    matches!(x.kind, ExprKind::Call { .. } | ExprKind::Block(_) | ExprKind::Name(..)).then(|| null_hint(sm, x))
+/// `null_source` for an operand.
+pub(crate) fn null_hint(sm: &SourceMap, e: &Expr) -> String {
+    null_source(sm, e).unwrap_or_else(|| format!("one side is null: {NO_VALUE}"))
+}
+
+/// `null_source` for what a loop goes over.
+pub(crate) fn loop_null_hint(sm: &SourceMap, e: &Expr) -> String {
+    null_source(sm, e).unwrap_or_else(|| "where the value can be null, loop over it with ?? [], as in for x in d.items ?? [] { … }".into())
+}
+
+/// `null_source` for what `[ ]` reads from.
+pub(crate) fn index_null_hint(sm: &SourceMap, e: &Expr) -> String {
+    null_source(sm, e).unwrap_or_else(|| "where the value can be null, check for null first, or read a key of it with ?., as in d.user?.name".into())
 }
 
 /// `x.items()`, `x.iteritems()`, `x.iterrows()`, `x.entries()`: a loop over pairs, which Python and
@@ -1281,7 +1344,7 @@ impl Interp {
     pub(super) fn cannot_iterate(&self, other: &Value, e: &Expr) -> Flow {
         let hint = match other {
             Value::Int(n) => Some(format!("to count, write for i in 0..{n} (0 up to {})", n.wrapping_sub(1))),
-            Value::Null => Some(self.null_hint(e)),
+            Value::Null => Some(loop_null_hint(&self.sm, e)),
             _ => None,
         };
         self.raise(flow("TypeError", format!("cannot iterate over {}", other.type_name())).hint(hint), e.span)
@@ -1476,7 +1539,8 @@ impl Interp {
     #[inline(never)]
     fn neg_failed(&self, f: Flow, e: &Expr, v: Value) -> Flow {
         let ExprKind::Unary(_, span, x) = &e.kind else { unreachable!("a unary minus") };
-        let hint = if matches!(v, Value::Null) { neg_null_hint(&self.sm, x) } else { None };
+        // (Nothing for an item or a member: `x` is the only operand, and the error says that it is null.)
+        let hint = if matches!(v, Value::Null) { null_source(&self.sm, x) } else { None };
         self.raise(f.hint(hint), *span)
     }
 
@@ -1630,12 +1694,12 @@ impl Interp {
     pub(super) fn index_step(&mut self, obj: &Expr, bracket: Span, o: Value, k: Value) -> Exec<Value> {
         let r = self.index(&o, &k, bracket);
         if let (Err(Flow::Error(e)), Value::Null) = (&r, &o) {
-            let _ = e.hint.set(self.null_hint(obj).into());
+            let _ = e.hint.set(index_null_hint(&self.sm, obj).into());
         }
         // `args()[0]` with no argument given: the script can say it needs one.
-        if let (Err(Flow::Error(e)), ExprKind::Call { callee, .. }) = (&r, &obj.kind) {
+        if let (Err(Flow::Error(e)), ExprKind::Call { callee, .. }, Value::Int(i)) = (&r, &obj.kind, &k) {
             if &*e.kind == "IndexError" && matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "args") {
-                let _ = e.hint.set("the script was given fewer arguments: use args().get(0, \"default\") for one that may be missing, or check len(args()) first".into());
+                let _ = e.hint.set(format!("the script was given fewer arguments: use args().get({i}, \"default\") for one that may be missing, or check len(args()) first").into());
             }
         }
         // `words[1]` when the player typed one word.
@@ -2546,14 +2610,17 @@ impl Interp {
     }
 }
 
-/// Where the null that `e` gave came from, as far as its code says (5.3): a call, input(),
-/// a list method, or the `let` of a name. `v2 build` writes it into the program (23.2).
-pub(crate) fn null_hint(sm: &SourceMap, e: &Expr) -> String {
-    let generic = "a function without return gives null, and so does input() when the input has ended";
+/// The usual ways to a null, where the code doesn't say which it was.
+const NO_VALUE: &str = "a function without return gives null, and so does input() when the input has ended";
+
+/// Where the null that `e` gave came from, as far as its code says (5.3): a call, input(), a list
+/// method, a block, or the `let` of a name; `None` for anything else, such as an item or a member.
+/// `v2 build` writes it into the program (23.2).
+pub(crate) fn null_source(sm: &SourceMap, e: &Expr) -> Option<String> {
     if reads_input(e) {
-        return "input() gives null when the input has ended: check it first, as in let line = input(); if line == null { break }".into();
+        return Some("input() gives null when the input has ended: check it first, as in let line = input(); if line == null { break }".into());
     }
-    match &e.kind {
+    Some(match &e.kind {
         ExprKind::Call { callee, args, .. } => match &callee.kind {
             ExprKind::Name(n, _) if &**n == "env" => {
                 let var = match args.first() {
@@ -2563,18 +2630,20 @@ pub(crate) fn null_hint(sm: &SourceMap, e: &Expr) -> String {
                 let call = var.map_or("env(…)".to_string(), |v| format!("env({})", quoted_text(v)));
                 format!("{call} gave null: {}", getenv_advice(var))
             }
-            // A builtin that gives null (print, write_file, sleep): its value isn't data.
-            ExprKind::Name(n, _) if super::builtins::BUILTINS.iter().any(|b| b.name == &**n) => format!("{n}() gives null: it does its work and has no value to use"),
-            ExprKind::Name(n, _) => format!("{n}(…) gave null: a function without return gives null, so end it with return …"),
+            ExprKind::Name(n, _) => match named_null_advice(n) {
+                (true, what) => format!("{n}() gives null: {what}"),
+                (false, what) => format!("{n}(…) gave null: {what}"),
+            },
             ExprKind::Member { name, .. } if matches!(&*name.text, "sort" | "reverse" | "push" | "insert") => {
                 format!("{}() changes the list itself and gives null: use the list", name.text)
             }
             ExprKind::Member { name, .. } if &*name.text == "get" => {
-                "get() gave null: the key or index isn't there: pass a default, as in d.get(k, 0)".into()
+                "get() gave null: the key or index isn't there, or its value is null: (d.get(k) ?? 0) gives 0 for both".into()
             }
-            _ => format!("the call gave null: {generic}"),
+            ExprKind::Member { name, .. } => format!("{}(…) gave null: {}", name.text, null_advice(&name.text)),
+            _ => format!("the function called gave null: {}", null_advice("it")),
         },
-        ExprKind::Block(_) => "the block gave null: a block's value is its last line, and that line isn't an expression".into(),
+        ExprKind::Block(_) => format!("the block gave null: a block's value is its last line, which {LAST_LINE}"),
         ExprKind::Name(n, _) => {
             // Its `let` on an earlier line of this file, as written.
             let found = (1..=e.span.line).rev().find_map(|line| {
@@ -2582,10 +2651,10 @@ pub(crate) fn null_hint(sm: &SourceMap, e: &Expr) -> String {
                 let rest = text.strip_prefix("let ")?.trim_start().strip_prefix(&**n)?.trim_start();
                 rest.strip_prefix('=').filter(|r| !r.starts_with('=')).map(str::to_string)
             });
-            found.and_then(|v| null_from(n, &v)).unwrap_or_else(|| format!("'{n}' is null here: {generic}"))
+            found.and_then(|v| null_from(n, &v)).unwrap_or_else(|| format!("'{n}' is null here: {NO_VALUE}"))
         }
-        _ => format!("one side is null: {generic}"),
-    }
+        _ => return None,
+    })
 }
 
 /// Python's and JavaScript's names for what V2 spells differently, as a NameError says them (5.9).

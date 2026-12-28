@@ -1,13 +1,21 @@
 unsupported operand types for +: 'null' and 'str'
   hint: env("NO_SUCH_V2_VAR_X") gave null: that environment variable isn't set: pass a default, as in env("NO_SUCH_V2_VAR_X", "…")
 unsupported operand types for +: 'null' and 'str'
-  hint: get() gave null: the key or index isn't there: pass a default, as in d.get(k, 0)
+  hint: get() gave null: the key or index isn't there, or its value is null: (d.get(k) ?? 0) gives 0 for both
 unsupported operand types for +: 'null' and 'str'
-  hint: get() gave null: the key or index isn't there: pass a default, as in d.get(k, 0)
+  hint: get() gave null: the key or index isn't there, or its value is null: (d.get(k) ?? 0) gives 0 for both
 unsupported operand types for +: 'null' and 'int'
-  hint: the block gave null: a block's value is its last line, and that line isn't an expression
+  hint: the block gave null: a block's value is its last line, which gave None, undefined, null or nil, or isn't an expression (such as an assignment)
 unsupported operand types for +: 'null' and 'int'
-  hint: 'r' is null: it was set from a block, whose value is its last line: that line isn't an expression
+  hint: 'r' is null: it was set from a block, whose value is its last line: that gave None, undefined, null or nil, or isn't an expression (such as an assignment)
+unsupported operand types for +: 'null' and 'int'
+  hint: the block gave null: a block's value is its last line, which gave None, undefined, null or nil, or isn't an expression (such as an assignment)
+unsupported operand types for +: 'null' and 'int'
+  hint: 'bob' is null: it was set from a block, whose value is its last line: that gave None, undefined, null or nil, or isn't an expression (such as an assignment)
+unsupported operand types for +: 'str' and 'null'
+  hint: search(…) gave null: check for null first, or, if search is a V2 function without return, end it with return …
+unsupported operand types for +: 'str' and 'null'
+  hint: 'found' is null: it was set from search(…), which can give null: check for null first, or, if search is a V2 function without return, end it with return …
 unsupported operand types for +: 'null' and 'str'
   hint: 'home' is null: it was set from env("NO_SUCH_V2_VAR_X"), and that environment variable isn't set: pass a default, as in env("NO_SUCH_V2_VAR_X", "…")
 a

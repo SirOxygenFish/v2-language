@@ -24,7 +24,7 @@ use super::packed::Ask;
 use super::typed::{infer, int_lit, sign, Held};
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
-use crate::runtime::interp::{lines_of, neg_null_hint, null_hint, pairs_texts, target_null_hint};
+use crate::runtime::interp::{index_null_hint, lines_of, loop_null_hint, null_hint, null_source, pairs_texts, target_null_hint};
 use crate::runtime::methods::{MethodDef, BYTES_METHODS, DICT_METHODS, LIST_METHODS, STR_METHODS};
 use crate::runtime::value::Value;
 use crate::syntax::ast::*;
@@ -2289,7 +2289,7 @@ impl<'a> Gen<'a> {
                         self.f.sp = c + 1;
                         self.put_label(&other);
                         self.call_args(c, callee, args, None, s);
-                        let hint = self.null_hint(e);
+                        let hint = self.hint(loop_null_hint(self.sm, e));
                         self.check(format!("v2_iter_init(&t[{s}], &it[{k}], {site}, {hint}, NULL, NULL)"));
                         self.put_label(&done);
                     }
@@ -2306,7 +2306,7 @@ impl<'a> Gen<'a> {
                         if ready.is_none() {
                             self.expr_into(e, s);
                         }
-                        let hint = self.null_hint(e);
+                        let hint = self.hint(loop_null_hint(self.sm, e));
                         let (pairs, pairs_hint) = match pairs_texts(self.sm, e, first, second) {
                             Some((message, hint)) => (c_string(message.as_bytes()), c_string(hint.as_bytes())),
                             None => ("NULL".into(), "NULL".into()),
@@ -3408,7 +3408,7 @@ impl<'a> Gen<'a> {
                 match op {
                     UnOp::Not => self.line(format!("{{ int b = !v2_truth(&t[{r}]); V2_SET(t[{r}], T_BOOL, i, b); }}")),
                     UnOp::Neg => {
-                        let site = self.null_site(*span, None, neg_null_hint(self.sm, x));
+                        let site = self.null_site(*span, None, null_source(self.sm, x));
                         self.check(format!("v2_neg(&t[{r}], {site}, &t[{r}])"));
                     }
                 }
@@ -3650,7 +3650,7 @@ impl<'a> Gen<'a> {
                 self.f.sp = r + 1;
                 let k = self.expr(index);
                 let site = self.site(*bracket);
-                let (nh, flags) = (self.null_hint(obj), index_flags(obj));
+                let (nh, flags) = (self.hint(index_null_hint(self.sm, obj)), index_flags(obj));
                 self.check(format!("v2_index(&t[{r}], &t[{k}], {site}, {nh}, {flags}, &t[{r}])"));
                 self.end_slow(&fast, slow);
             }

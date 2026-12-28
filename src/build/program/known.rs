@@ -363,7 +363,7 @@ impl<'a> Gen<'a> {
             _ => unreachable!("an item or a member"),
         };
         let (place, held) = self.place_in(obj, key, at, true);
-        let hint = if place.null && key.is_ok() { self.null_hint(obj) as i64 } else { -1 };
+        let hint = if place.null && key.is_ok() { self.hint(index_null_hint(self.sm, obj)) as i64 } else { -1 };
         let none = place.none(hint, index_flags(obj));
         let p = self.found(&place, none);
         if !place.numbers() {

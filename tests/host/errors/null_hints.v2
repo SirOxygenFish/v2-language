@@ -22,3 +22,28 @@ let s = 0
 for i in range(100000) { s += i }
 print(s)
 for i, x in range(10, 0, -3) { print(i, x) }
+// An item or a member that is null: a loop and [ ] have no sides, and the code that each hint shows works.
+let reply = from_json("{\"items\": null, \"user\": null}")
+try_it(() => { for item in reply["items"] { print(item) } })
+try_it(() => { for item in reply.items { print(item) } })
+try_it(() => reply["user"]["name"])
+try_it(() => reply.user + 1)
+for item in reply.items ?? [] { print(item) }
+print(reply.user?.name, (reply.get("user") ?? 0) + (reply.get("age") ?? 0))
+try_it(() => reply.get("user") + 1)
+// A call by anything but its function's name; a builtin that gives data, and one that gives none.
+let own = {find: (x = 0) => null}
+try_it(() => own.find() + 1)
+try_it(() => (() => null)() + 1)
+try_it(() => from_json("null") + 1)
+let slept = sleep(0)
+try_it(() => slept + 1)
+// A name set from a call, and one set from a part of what a call gave.
+let twice = doppelt(4) // null
+try_it(() => twice + 1)
+let first = own.find()
+try_it(() => first + 1)
+let kept = own.find(xs.sort())
+try_it(() => kept + 1)
+let who = from_json("{\"name\": null}")["name"]
+try_it(() => "Hallo " + who)
