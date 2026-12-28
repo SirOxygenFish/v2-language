@@ -877,6 +877,8 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     }
     let mut line = Vec::new();
     let read = std::io::stdin().lock().read_until(b'\n', &mut line);
+    // Ctrl+C on `producer | v2 x.v2` stops the producer too: its closed pipe isn't the input's end (6.5).
+    stop_if_interrupted();
     if let Some(quiet) = quiet {
         drop(quiet);
         // The terminal didn't show the Enter that ended the line.
@@ -1417,7 +1419,10 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     shell_shorthand("read", path)?;
     let binary = bool_arg(&args[1], "read_file", "binary")?;
     slash_after_a_file("read", path)?;
-    let mut bytes = match read_path(path) {
+    let read = read_path(path);
+    // As `input`: a pipe that Ctrl+C closed hasn't ended.
+    stop_if_interrupted();
+    let mut bytes = match read {
         Ok(Some(b)) => b,
         // More than a str or bytes holds: a huge file, or a device that never ends (/dev/zero).
         Ok(None) => {

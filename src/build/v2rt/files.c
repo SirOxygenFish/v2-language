@@ -831,6 +831,8 @@ int v2b_read_file(V *a, int site, V *out) {
     if (v2_arg_bool(a[1], "read_file", "binary", &binary) || slash_after_a_file("read", s->p, s->len)) return 1;
     Buf b = {0};
     int e = read_path(s->p, s->len, &b);
+    /* As input(): a pipe that Ctrl+C closed hasn't ended. */
+    V2_STOP_POINT();
     if (e == V2_PAST_CAP) {
         free(b.p);
         Buf msg = {0}, hint = {0};

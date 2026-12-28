@@ -230,6 +230,8 @@ int v2b_input(V *a, int site, V *out) {
         got = 1;
         if (c == '\n') break;
     }
+    /* Ctrl+C on `producer | program` stops the producer too: its closed pipe isn't the input's end (6.5). */
+    V2_STOP_POINT();
     if (quiet) {
         v2_echo_back();
         /* The terminal didn't show the Enter that ended the line. */

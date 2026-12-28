@@ -8925,6 +8925,35 @@ fn ctrl_c_stops_the_copies_of_parallel_and_what_they_started() {
     }
 }
 
+/// Ctrl+C on `producer | v2 x.v2` stops the producer too, whose end of the pipe closes: that isn't
+/// the input's end, so nothing after the read runs (6.5), in a built program either, with blocks
+/// (a runtime of its own reads there) or without.
+#[test]
+fn ctrl_c_during_a_read_of_a_pipe_isnt_the_end_of_the_input() {
+    needs!("py");
+    let block = "if false { @py { pass } }\n";
+    let line = "let n = 0\nprint(\"reading\", stderr: true)\nwhile input() != null { n += 1 }\nprint(\"all read:\", n)\n";
+    let whole = "print(\"reading\", stderr: true)\nlet text = read_file(\"/dev/stdin\")\nprint(\"all read:\", len(text))\n";
+    let home = home_with(&[("line.v2", line), ("whole.v2", whole), ("line_b.v2", &format!("{block}{line}")), ("whole_b.v2", &format!("{block}{whole}"))]);
+    for name in ["line", "whole", "line_b", "whole_b"] {
+        for (kind, mut cmd) in built_kinds(&home, name) {
+            for _ in 0..3 {
+                let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+                let mut stdin = child.stdin.take().unwrap();
+                stdin.write_all(b"one\n").unwrap();
+                let mut said = [0; 8];
+                child.stderr.as_mut().unwrap().read_exact(&mut said).unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+                interrupt(&child);
+                drop(stdin);
+                let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
+                assert_eq!(String::from_utf8_lossy(&o.stdout), "", "{name}, {kind}");
+                assert_interrupted(&o.status, libc::SIGINT, &format!("{name}, {kind}: {o:?}"));
+            }
+        }
+    }
+}
+
 /// What was printed before `parallel` goes out as before a child starts (5.15, 6.5): a stdout
 /// that can't take it (a full disk) raises nothing at the call, the program goes on, and the end
 /// of the run reports it, as a loop's run would; no copy prints it again.
