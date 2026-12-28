@@ -66,6 +66,10 @@ def cap():
 
 def run(binary, path, extra_env, timeout, build_home=None, root=ROOT):
     home = tempfile.mkdtemp(prefix="v2diff-")
+    # No place for a script's program (23.5): each run of 50 ms of a release V2 would compile it, and with
+    # a new home the C runtime too, after the run is over: hundreds of compilers at once.
+    os.makedirs(home + "/.v2/cache")
+    open(home + "/.v2/cache/run", "w").close()
     env = dict(os.environ, HOME=home, USERPROFILE=home)
     for k in [k for k in env if k.startswith(("V2_ENGINE_", "V2_LANG_"))]:
         del env[k]
