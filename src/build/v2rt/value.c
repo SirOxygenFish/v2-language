@@ -22,7 +22,13 @@ _Noreturn static void out_of_memory(size_t n) {
     abort();
 }
 
-/* malloc asks the kernel for each big block by itself (its data is 16 bytes into a page) and gives it the free end of its heap
+/* Whether malloc mapped p's block by itself: it begins 16 bytes into a page, with glibc's mark for that in the word before. (One of
+ * its heap may lie there too.) */
+static int mapped(const void *p) {
+    return (uintptr_t)p % 4096 == 16 && *(const volatile size_t *)((uintptr_t)p - sizeof(size_t)) & 2;
+}
+
+/* malloc asks the kernel for each big block by itself and gives it the free end of its heap
  * back: a loop's values then cost a page fault for every 4 KB, each round. Once a block that it mapped so is freed whole, those of
  * up to its size come from the heap, and twice as much stays there. */
 static size_t taught, most_gone = 1 << 16; /* the biggest block of its own that malloc was taught, the biggest that was let go of */
@@ -30,10 +36,10 @@ static size_t taught, most_gone = 1 << 16; /* the biggest block of its own that 
 /* Whether malloc mapped the empty block of n bytes: one from a hole in its heap teaches it nothing. */
 static int at_hand(size_t n) {
     void *volatile whole = malloc(n);
-    int mapped = (uintptr_t)whole % 4096 == 16;
+    int own = mapped(whole);
     free(whole);
     if (n > taught) taught = n;
-    return mapped;
+    return own;
 }
 
 /* p has n bytes. A big block may never be freed whole (a text is cut to its length), or the next one is longer, or there are two:
@@ -41,7 +47,7 @@ static int at_hand(size_t n) {
  * nothing), of up to 32 MB, where malloc stops learning. */
 static void big(const void *p, size_t n) {
     const size_t most = ((size_t)32 << 20) - 8192;
-    if (n >= 1 << 17 && n < most && (uintptr_t)p % 4096 == 16) at_hand(4 * n < most ? 4 * n : most);
+    if (n >= 1 << 17 && n < most && mapped(p)) at_hand(4 * n < most ? 4 * n : most);
 }
 
 void *v2_alloc(size_t n) {
@@ -54,7 +60,7 @@ void *v2_alloc(size_t n) {
 /* One that grows past twice the biggest that was let go of gets a block of its own, as if malloc had been taught nothing: there it
  * grows without a copy, and many side by side leave no holes. (One over malloc's limit is cut, before any of it is touched.) */
 void *v2_realloc(void *p, size_t n) {
-    if (n < taught && n > 2 * most_gone && p && (uintptr_t)p % 4096 != 16) {
+    if (n < taught && n > 2 * most_gone && p && !mapped(p)) {
         size_t old = malloc_usable_size(p);
         void *volatile q = old < n ? malloc(taught + 4096) : NULL;
         if (q) {
@@ -171,8 +177,10 @@ static __attribute__((noinline)) Obj *batch(size_t c) {
     size_t few = (uintptr_t)others[0] % CHUNK + 40;
     for (int i = 0; i < 3; i++) free(others[i]);
     if (!p) {
-        static int told; /* (twice as much is more than 128 KB: malloc would map each by itself) */
-        if (!told) told = at_hand(2 * CHUNK);
+        /* (Twice as much is more than 128 KB: malloc would map each by itself. A page more than it looks for: what is free in its heap
+         * may do for the lesson, which teaches it nothing then, but never for the lesson alone.) */
+        static int told;
+        if (!told) told = at_hand(2 * CHUNK + 4096);
         if (posix_memalign(&p, CHUNK, CHUNK - 16)) out_of_memory(CHUNK);
         /* An older glibc (Ubuntu 22.04's) sets the few bytes behind it apart, up to 1 KB by where the place it found began, and the
          * next chunk wouldn't lie there. Made longer than what it sets apart, they join what follows. */

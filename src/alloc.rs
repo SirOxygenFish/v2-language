@@ -148,8 +148,9 @@ impl Lists {
             unsafe { System.dealloc(other, any) };
         }
         if p.is_null() {
-            // (Twice as much is more than 128 KB: it would map each by itself.)
-            chunks.taught = chunks.taught || at_hand(2 * CHUNK);
+            // (Twice as much is more than 128 KB: it would map each by itself. A page more than it looks for: what is free in its heap
+            // may do for the lesson, which teaches it nothing then, but never for the lesson alone.)
+            chunks.taught = chunks.taught || at_hand(2 * CHUNK + 4096);
             p = unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK - 16, CHUNK)) };
             // An older glibc (Ubuntu 22.04's) sets the few bytes behind it apart, up to 1 KB by where the place it found began, and
             // the next chunk wouldn't lie there. Made longer than what it sets apart, they join what follows.
@@ -374,7 +375,14 @@ unsafe fn slow_free(class: usize, p: *mut u8) {
     }
 }
 
-/// malloc asks the kernel for each big block by itself (its data is 16 bytes into a page) and gives it the free end of its
+/// Whether malloc mapped the block at `p` by itself: it begins 16 bytes into a page, with glibc's mark for that in the word before.
+/// (One of its heap may lie there too.)
+fn mapped(p: *mut u8) -> bool {
+    // SAFETY: the word is in the same page as what it is before.
+    p as usize % 4096 == 16 && unsafe { std::hint::black_box(p).cast::<usize>().wrapping_sub(1).read_volatile() } & 2 != 0
+}
+
+/// malloc asks the kernel for each big block by itself and gives it the free end of its
 /// heap back: a loop's values then cost a page fault for every 4 KB, each round. Once a block that it mapped so is let go of
 /// whole, those of up to its size come from the heap, and twice as much stays there. But `p`'s `n` bytes may never be let go
 /// of whole (a text is cut to its length), or the next block is longer, or there are two: so where one came mapped, an empty
@@ -382,7 +390,7 @@ unsafe fn slow_free(class: usize, p: *mut u8) {
 /// 32 MB, where malloc stops learning.
 fn big(p: *mut u8, n: usize) -> *mut u8 {
     const MOST: usize = (32 << 20) - 8192;
-    if (1 << 17..MOST).contains(&n) && p as usize % 4096 == 16 {
+    if (1 << 17..MOST).contains(&n) && mapped(p) {
         at_hand((4 * n).min(MOST));
     }
     p
@@ -398,8 +406,9 @@ fn at_hand(n: usize) -> bool {
     // SAFETY: what malloc gives, a block or null.
     unsafe {
         let p = std::hint::black_box(libc::malloc(n));
+        let own = mapped(p.cast());
         libc::free(p);
-        p as usize % 4096 == 16
+        own
     }
 }
 
@@ -416,7 +425,7 @@ unsafe fn larger(p: *mut u8, l: Layout, size: usize) -> *mut u8 {
         let taught = TAUGHT.load(Ordering::Relaxed);
         if size < l.size() {
             big(p, l.size());
-        } else if size < taught && size > 2 * GONE.load(Ordering::Relaxed) && p as usize % 4096 != 16 && l.align() <= 16 {
+        } else if size < taught && size > 2 * GONE.load(Ordering::Relaxed) && !mapped(p) && l.align() <= 16 {
             let q = std::hint::black_box(libc::malloc(taught + 4096));
             if !q.is_null() {
                 let q = libc::realloc(q, size) as *mut u8;
@@ -592,6 +601,43 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// Blocks of malloc's heap lie 16 bytes into a page too, 1 in 256: they don't count as mapped by themselves.
+    #[test]
+    fn a_block_of_the_heap_is_not_a_mapped_one() {
+        unsafe {
+            // (malloc maps each block over 32 MB.)
+            let big = libc::malloc(64 << 20);
+            assert!(mapped(big.cast()));
+            libc::free(big);
+            // (With malloc's own word each takes 4,112 bytes, so it lies 16 further into its page than the one before.)
+            let blocks: Vec<_> = (0..2000).map(|_| libc::malloc(4104)).collect();
+            let there: Vec<_> = blocks.iter().filter(|&&p| p as usize % 4096 == 16).map(|&p| mapped(p.cast())).collect();
+            blocks.into_iter().for_each(|p| libc::free(p));
+            assert!(!there.is_empty() && !there.contains(&true), "{there:?}");
+        }
+    }
+
+    /// No chunk is mapped by itself, however much is free at the end of malloc's heap: 32 bytes less each time, 256 KB in all, so
+    /// malloc makes its heap longer meanwhile.
+    #[test]
+    fn a_chunk_comes_from_the_heap_whatever_is_free_there() {
+        let own = std::thread::spawn(|| unsafe {
+            let mut chunks = Chunks { first: null_mut(), len: 0, look_at: 128, taught: false };
+            let mut own = vec![];
+            for i in 0..8000 {
+                assert!(Lists::new(FULL).new_chunk(&mut chunks));
+                let p = std::mem::replace(&mut chunks.first, null_mut()).cast::<usize>();
+                if std::hint::black_box(p).wrapping_sub(1).read_volatile() & 2 != 0 {
+                    own.push(i);
+                }
+                System.dealloc(p.cast(), Layout::from_size_align_unchecked(CHUNK - 16, CHUNK));
+                std::hint::black_box(libc::malloc(8));
+            }
+            own
+        });
+        assert_eq!(own.join().unwrap(), Vec::<i32>::new());
     }
 
     /// 100 MB of blocks, each time of another size, take the pages of those before: malloc has them in two heaps, and gives the end

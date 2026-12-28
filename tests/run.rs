@@ -4437,6 +4437,39 @@ fn many_functions_and_much_data_take_little_memory() {
     }
 }
 
+/// v2rt's dealings with malloc, as alloc.rs's tests of its own: `mapped` tells a block that malloc mapped by itself from one of its
+/// heap at the same place of a page, 1 in 256; and no chunk is mapped by itself, however much is free at the heap's end: 32 bytes
+/// less each time, 256 KB in all, so malloc makes its heap longer meanwhile.
+#[test]
+fn a_built_program_takes_its_chunks_from_the_heap() {
+    needs!("c");
+    let src = format!("#include \"{}/src/build/v2rt/value.c\"\n", env!("CARGO_MANIFEST_DIR"))
+        + r#"int main(void) {
+    void *volatile kept;
+    int own = 0, there = 0, wrong = !mapped(malloc(64 << 20));
+    for (int i = 0; i < 8000; i++) {
+        fresh_left = nchunks = 0;
+        batch(1);
+        own += (((volatile size_t *)chunks)[-1] & 2) != 0;
+        free(chunks);
+        chunks = NULL;
+        kept = malloc(8);
+    }
+    for (int i = 0; i < 2000; i++) {
+        void *p = malloc(4104);
+        if ((uintptr_t)p % 4096 == 16) there++, wrong += mapped(p);
+    }
+    printf("%d %d %d\n", own, there > 0, wrong);
+}
+"#;
+    let home = home_with(&[("look.c", &src)]);
+    // (What the rest of the runtime has isn't linked: nothing that main reaches uses it.)
+    let args = ["-std=gnu11", "-w", "-O1", "-ffunction-sections", "-Wl,--gc-sections", "look.c", "-o", "look"];
+    let built = Command::new("cc").args(args).current_dir(&home.0).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    assert_eq!(finish(&mut Command::new(home.0.join("look"))), (Some(0), "0 1 0\n".into(), String::new()));
+}
+
 /// Memory that small blocks of one size had serves another size once it is free again (5.1): ten times 20 MB of texts, each
 /// time longer ones, and half of those before, fit into 150 MB, though what is freed is kept in lists by its size. The few
 /// texts that stay in use are left alone.
