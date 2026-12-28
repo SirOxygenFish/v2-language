@@ -152,9 +152,9 @@ try {
 ### Errors
 
 - `error(type, message, data = null)` makes an error value; `throw e` raises it; `throw "text"` is
-  `throw error("Error", "text")`. `catch e { }` catches every error (test `e.type`;
-  `catch ValueError { }` is a `SyntaxError`); `catch { }` without a name is fine; `finally` runs
-  after both.
+  `throw error("Error", "text")`. `catch e { }` catches every error (for one type:
+  `if e.type == "ValueError" { … } else { throw e }`; `catch ValueError { }` is a `SyntaxError`);
+  `catch { }` without a name is fine; `finally` runs after both.
 - Fields: `e.type`, `e.message`, `e.file`, `e.line`, `e.col`, `e.trace` (innermost first),
   `e.data`, `e.lang` (null, or the language tag), `e.foreign_type`, `e.cause`, `e.hint`.
 - Types: `Error TypeError ValueError KeyError IndexError NameError ArityError IOError
@@ -597,7 +597,7 @@ collection (`__del__` runs later), and packages written in C may be slower or mi
 | `{**a, **b}`, `{...a, ...b}` | `let c = a.copy()`, then `for k, v in b { c[k] = v }` |
 | `for k, v in d.items()` | `for k, v in d` |
 | `raise ValueError("x")`, `throw new Error("x")` | `throw error("ValueError", "x")` |
-| `except E as e`, `catch (e: Error)` | `catch e { … }`, then test `e.type` |
+| `except E as e`, `catch (e: Error)` | `catch e { … }`; for one type, test `e.type` and `throw e` for the others |
 | `xs.append(x)`, `xs.length` | `xs.push(x)`, `len(xs)` |
 | `", ".join(xs)` | `xs.join(", ")` |
 | `print(x, file=sys.stderr)` | `print(x, stderr: true)` |

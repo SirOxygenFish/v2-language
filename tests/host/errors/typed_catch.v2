@@ -1,6 +1,6 @@
 // exit: 1
 // stderr: typed_catch.v2:10:9: SyntaxError: expected a name for the error, found the error type `ValueError`
-// stderr: hint: V2 catches every error: catch e { … }, then test e.type == "ValueError"
+// stderr: hint: V2 catches every error: catch e { if e.type == "ValueError" { … } else { throw e } }
 // Python's except ValueError: would catch every error here, under the name ValueError, so the
 // KeyError of d.prot would pass for a number that isn't one (DOCS 3.9). Nothing runs.
 let d = {port: "80"}

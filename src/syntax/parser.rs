@@ -130,6 +130,17 @@ const ERROR_TYPES: [&str; 21] = [
     "UnknownLangError", "LangNotFoundError", "LangCrashError", "TimeoutError", "ExitError", "ConvertError", "BuildError", "ForeignError", "ProtocolError", "LibraryError",
 ];
 
+/// For a `catch` that names the error's type; `None` for several of them, or a condition (2.4). (An error of
+/// another language has its type there in `foreign_type`.)
+fn catch_hint(kind: Option<&str>) -> String {
+    match kind {
+        // Other languages' types of every error.
+        Some("Error" | "Exception" | "Throwable" | "BaseException" | "unknown" | "any") => "V2 catches every error: catch e { … }".into(),
+        Some(kind) if ERROR_TYPES.contains(&kind) => format!("V2 catches every error: catch e {{ if e.type == \"{kind}\" {{ … }} else {{ throw e }} }}"),
+        _ => "V2 catches every error: catch e { … }, then test e.type, or e.foreign_type for an error of another language".into(),
+    }
+}
+
 /// What V2 writes for Python or JavaScript written out of habit, from the tokens where a syntax
 /// error stopped (4.3): `def f(`, `var x`, `and`, `x is None`, `i++`, `i--`, `===`, `if x:`,
 /// `function(x) {`, `class P {`, `switch x {`.
@@ -1199,13 +1210,18 @@ impl<'a> Parser<'a> {
                         // Python's `except ValueError:`: that name would hold any error.
                         if ERROR_TYPES.contains(&&*n.text) {
                             let d = Diag::new(format!("expected a name for the error, found the error type `{}`", n.text), n.span);
-                            return Err(d.hint(format!("V2 catches every error: catch e {{ … }}, then test e.type == \"{}\"", n.text)));
+                            return Err(d.hint(catch_hint((!self.at_op(Op::Comma)).then_some(&*n.text))));
                         }
                         // TypeScript's `catch (e: Error)`, Java's `catch (Exception e)`, Python's
                         // `Exception as e` and `(A, B)`; `e if …`.
                         if matches!(self.peek(), Tok::Op(Op::Colon | Op::Comma) | Tok::Ident(_) | Tok::Kw(Kw::As | Kw::If)) {
                             let d = Diag::new(format!("expected {}, found {}", if paren { "`)`" } else { "`{`" }, self.peek()), self.span());
-                            return Err(d.hint("V2 catches every error: catch e { … }, then test e.type"));
+                            let kind = match (self.peek(), self.peek_at(1)) {
+                                (Tok::Op(Op::Colon), Tok::Ident(kind)) if self.toks[self.pos + 1].span.line == self.span().line => Some(&**kind),
+                                (Tok::Ident(_) | Tok::Kw(Kw::As), _) => Some(&*n.text),
+                                _ => None,
+                            };
+                            return Err(d.hint(catch_hint(kind)));
                         }
                         if paren {
                             self.expect_op(Op::RParen)?;
@@ -2699,7 +2715,7 @@ extern "m" as m { double cos(double x); }
         assert_eq!(hint("for i in 1..=3 {\n}"), "a..b leaves out b: for 1, 2 and 3 write 1..4");
         assert_eq!(hint("dumps(d, indent=2)"), "V2 writes a named argument as name: value, as in f(x, indent: 2)");
         // Round 21 (L2): a typed catch, Python's unpacking loops and *args.
-        let any = "V2 catches every error: catch e { … }, then test e.type";
+        let any = "V2 catches every error: catch e { … }";
         assert_eq!(diag("try {\n} catch (e: Error) {\n}").message, "expected `)`, found `:`");
         assert_eq!(hint("try {\n} catch (e: Error) {\n}"), any);
         assert_eq!(hint("try {\n} catch (Exception e) {\n}"), any);
@@ -3211,6 +3227,29 @@ if x and x {
     }
 
     #[test]
+    fn a_catch_with_a_type_gets_code_that_lets_the_others_go_on() {
+        // 2.4, DOCS 3.9: testing e.type alone would swallow a typo's KeyError.
+        let hint = |src: &str| diag(&format!("try {{\n}} catch {src} {{\n}}")).hint.unwrap();
+        let every = "V2 catches every error: catch e { … }";
+        for src in ["Error", "(Error)", "Error e", "(Error e)", "Error as e", "Exception as e", "(Throwable t)", "(e: Error)", "(e: unknown)", "e: any", "BaseException as e"] {
+            assert_eq!(hint(src), every, "{src}");
+        }
+        for (src, kind) in [("ValueError", "ValueError"), ("(ValueError e)", "ValueError"), ("(e: ValueError)", "ValueError"), ("IOError as e", "IOError")] {
+            let code = format!("catch e {{ if e.type == \"{kind}\" {{ … }} else {{ throw e }} }}");
+            assert_eq!(hint(src), format!("V2 catches every error: {code}"), "{src}");
+            assert!(parse_str(&format!("try {{ }} {}", code.replace('…', "print(1)"))).is_ok(), "{code}");
+        }
+        // Types that aren't V2's (an error of Python's is a ForeignError), several, a condition, and Python's colon,
+        // with the body's first word on the next line.
+        let several = "V2 catches every error: catch e { … }, then test e.type, or e.foreign_type for an error of another language";
+        for src in ["FileNotFoundError as e", "(IOException e)", "e: MyError", "(ValueError, KeyError)", "ValueError, KeyError", "(A, B)", "e if e.lang == null", "e when e.type == \"A\"", "err as e"] {
+            assert_eq!(hint(src), several, "{src}");
+        }
+        assert_eq!(diag("try {\n} catch e:\n    print(1)\n").hint.as_deref(), Some(several));
+        assert!(parse_str("try { } catch Exception { }").is_ok(), "not one of V2's own types");
+    }
+
+    #[test]
     fn a_try_has_one_catch_and_no_else() {
         // 4.1: a built-in error type isn't the error's name, which would catch every error.
         let docs = include_str!("../../DOCS.md");
@@ -3225,7 +3264,8 @@ if x and x {
             for src in [format!("try {{\n}} catch {t} {{\n}}"), format!("try {{\n}} catch ({t} e) {{\n}}")] {
                 let d = diag(&src);
                 assert_eq!(d.message, format!("expected a name for the error, found the error type `{t}`"), "{src}");
-                assert_eq!(d.hint, Some(format!("V2 catches every error: catch e {{ … }}, then test e.type == \"{t}\"")), "{src}");
+                let rest = if t == "Error" { "…".to_string() } else { format!("if e.type == \"{t}\" {{ … }} else {{ throw e }}") };
+                assert_eq!(d.hint, Some(format!("V2 catches every error: catch e {{ {rest} }}")), "{src}");
                 assert_eq!(&src[d.span.lo as usize..d.span.hi as usize], t, "{src}");
             }
         }
@@ -3233,12 +3273,13 @@ if x and x {
             assert!(parse_str(src).is_ok(), "{src}");
         }
         let one = "a try has one catch, for every error: catch e { … }, then test e.type";
+        let several = "V2 catches every error: catch e { … }, then test e.type, or e.foreign_type for an error of another language";
         let no_else = "V2's try has no else: put that code at the end of the try's body";
         for (src, message, hint) in [
             ("try {\n} catch a {\n} catch b {\n}", "expected end of line, found keyword `catch`", Some(one)),
             ("try {\n}\ncatch a {\n}\ncatch b {\n}", "expected an expression, found keyword `catch`", Some(one)),
-            ("try {\n} catch (a, b) {\n}", "expected `)`, found `,`", Some("V2 catches every error: catch e { … }, then test e.type")),
-            ("try {\n} catch e if e.lang == null {\n}", "expected `{`, found keyword `if`", Some("V2 catches every error: catch e { … }, then test e.type")),
+            ("try {\n} catch (a, b) {\n}", "expected `)`, found `,`", Some(several)),
+            ("try {\n} catch e if e.lang == null {\n}", "expected `{`, found keyword `if`", Some(several)),
             ("try {\n} finally {\n} catch e {\n}", "expected end of line, found keyword `catch`", Some("the catch goes before the finally: try { ... } catch e { ... } finally { ... }")),
             ("try {\n} catch e {\n    throw\n}", "expected an expression, found end of line", Some("throw needs an error: throw e passes a caught one on, throw error(\"ValueError\", \"text\") makes a new one")),
             ("if x {\n} catch e {\n}", "expected end of line, found keyword `catch`", None),
@@ -3522,7 +3563,7 @@ if x and x {
         let d = diag("for (let i = 0; i < 3; i++) {\n}");
         assert_eq!((d.message.as_str(), d.hint.as_deref()), ("expected a loop variable after `for`, found keyword `let`", Some("for x in xs { … }")));
         // A typed catch, with or without the parentheses.
-        let any = "V2 catches every error: catch e { … }, then test e.type";
+        let any = "V2 catches every error: catch e { … }";
         for (src, message) in [
             ("try {\n} catch e: Error {\n}", "expected `{`, found `:`"),
             ("try {\n} catch Exception e {\n}", "expected `{`, found name `e`"),
