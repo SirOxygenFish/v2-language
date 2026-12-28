@@ -198,6 +198,32 @@ fn closes_more(text: &str, open: char, close: char) -> bool {
     })
 }
 
+/// The first quote on the line of a `${…}`, whose code starts `text`, that comes right after a value (or
+/// a sentence's `.` or `!`): no string of the code starts there, so it is the text's around the `${…}`
+/// (`"${name"`, JSON's `"${name\"`). `None` too past a `'`, or a `${…}` in a string of the code.
+fn text_end(text: &str) -> Option<usize> {
+    let line = text.split('\n').next()?;
+    let escaped = |quote: usize| line[..quote].ends_with('\\');
+    let mut quotes = line.match_indices('"').map(|(i, _)| i);
+    let mut code = 0;
+    loop {
+        let quote = quotes.next()?;
+        let before = line[code..quote].trim_end_matches([' ', '\t', '\\']);
+        let word = &before[before.trim_end_matches(is_ident_continue).len()..];
+        if before.contains('\'') {
+            return None;
+        }
+        if before.ends_with(|c| is_ident_continue(c) || ")]}.!".contains(c)) && !matches!(word, "in" | "not" | "r" | "b" | "f") {
+            return Some(quote);
+        }
+        // It starts a string of the code.
+        code = quotes.find(|&end| escaped(end) == escaped(quote))? + 1;
+        if line[quote..code].contains("${") {
+            return None;
+        }
+    }
+}
+
 pub fn lex(sm: &SourceMap, file: FileId) -> Result<Vec<Token>, Diag> {
     let text = sm.file(file).text.clone();
     let mut lx = Lexer {
@@ -1318,13 +1344,20 @@ impl<'a> Lexer<'a> {
         if d.message.ends_with("is never closed") || text[stop..].starts_with("//") {
             return d;
         }
-        if let Some(&(inner, span)) = self.stack.last() {
-            if let Some(hint) = self.comment_hint(inner, span) {
-                return never_closed(inner, span).hint(hint);
-            }
+        let Some(&(inner, span)) = self.stack.last() else { return d };
+        if let Some(hint) = self.comment_hint(inner, span) {
+            return never_closed(inner, span).hint(hint);
         }
-        // The string's end: its closing `"""`, or the quote or the line on which lexing stopped.
-        let end = if self.interp_newlines {
+        // `${f({a: 1)}`: the bracket that is still open is another one.
+        if d.message.ends_with("is still open") && inner != Open::Interp {
+            return d;
+        }
+        // The string's end: a quote that can't be in the `${…}`, or its closing `"""`, or the quote or
+        // the line on which lexing stopped.
+        let quote = if inner == Open::Interp { text_end(text) } else { None };
+        let end = if quote.is_some() {
+            quote
+        } else if self.interp_newlines {
             text.find("\"\"\"").filter(|&quotes| self.ends_string(open.hi as usize + quotes))
         } else if text[stop..].starts_with('"') {
             Some(stop)
@@ -2418,6 +2451,47 @@ let n = names
         }
         let none = "func f(x) {\n    try {\n        print(1)\n    }\n    try {\n        print(2)\n    } catch e {\n    }\n}\n}";
         assert_eq!(shown(none), "2:5 try needs a catch or a finally; this `}` closes nothing 10:1");
+    }
+
+    #[test]
+    fn the_bracket_left_open_in_a_closed_interpolation_is_named() {
+        // 3.5: the `}` of the `${` is there; the dict's or the function's isn't.
+        for (src, want) in [
+            ("print(\"v ${to_json({a: 1, b: 2)}\")", "1:31 found `)` but `{` opened at 1:20 is still open; `{` opened here 1:20"),
+            ("let s = \"Hello ${xs.map(x => { return x + 1 )}\"", "1:45 found `)` but `{` opened at 1:30 is still open; `{` opened here 1:30"),
+            ("print(\"v ${[{a: 1, b: 2]}\")", "1:24 found `]` but `{` opened at 1:13 is still open; `{` opened here 1:13"),
+            ("print(\"total ${sum(xs\")", "1:14 `${` is never closed"),
+        ] {
+            assert_eq!(shown(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn an_open_interpolation_is_told_in_a_text_with_braces() {
+        // 3.5: a `}` after the string's end, or one of the text around, doesn't close the `${`.
+        for (src, place) in [
+            ("let s = \"\"\"\n    {\"name\": \"${name\", \"age\": ${age}}\n    \"\"\"", "2:15"),
+            ("let s = \"\"\"\n    {\n        \"name\": \"${name\",\n        \"age\": ${age}\n    }\n    \"\"\"", "3:18"),
+            ("let s = \"{\\\"name\\\": \\\"${name\\\"}\"", "1:23"),
+            ("func mine(a, b) { return \"mine ${a ${b}\" }", "1:32"),
+            ("try { f() } catch e { print(\"${e.type: ${e.message}\") }", "1:30"),
+            ("if x { print(\"${d[\"k\"]\") } else { print(\"none\") }", "1:15"),
+        ] {
+            assert_eq!(shown(src), format!("{place} `${{` is never closed"), "{src}");
+        }
+        // Another mistake in a closed one, also beside a string of its code.
+        for (src, message) in [
+            ("print(\"${x:>10}\")", ONLY_FIXED),
+            ("print(\"${x:,}\")", ONLY_FIXED),
+            ("print(\"${a + \"b\"} ${5x}\")", "a number can't be followed directly by a letter"),
+            ("print(\"${f(\"a\") + 5x} b\")", "a number can't be followed directly by a letter"),
+            ("print(\"${f(\"a\\\"c\") + 5x}\")", "a number can't be followed directly by a letter"),
+            ("print(\"${x in \"ab\" ? 5x : 1}\")", "a number can't be followed directly by a letter"),
+            ("print(\"${r\"\\d\" + 5x}\")", "a number can't be followed directly by a letter"),
+            ("print(\"${d['it\"s'] + 5x}\")", "a number can't be followed directly by a letter"),
+        ] {
+            assert_eq!(first_error(src).unwrap().message, message, "{src}");
+        }
     }
 
     #[test]
