@@ -9,8 +9,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | | |
 | --- | --- |
 | **Current phase** | None: Phases 0 to 16 are done |
-| **Next task** | Undecided: what 0.4.0 takes from "Open" and "Plans" |
-| **Released** | v0.3.1 (2026-12-28: Phase 15). v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
+| **Next task** | Undecided: what the next version takes from "Open" and "Plans" |
+| **Released** | v0.3.2 (2026-12-29: Phase 16). v0.3.1 (2026-12-28: Phase 15). v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-29 |
 
 ## What V2 is made of
@@ -368,7 +368,7 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
       4 and a second error (`cccb44e`), and a missing `{` inside a call was told at the call's end
       (`08fded7`).
 
-## Phase 16: what a reader of the repository pointed out (done 2026-12-29)
+## Phase 16: what a reader of the repository pointed out (0.3.2, done 2026-12-29)
 
 A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
 
@@ -391,6 +391,11 @@ A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
       which 151 held; what held is fixed with tests, but for a few that are kept and logged with their
       reasons. Some were older than the phase: a time limit in Python that ended a call to a V2
       function killed Python, and a signal's handler that only printed could hang the program.
+- [x] **16.9** v0.3.2 published 2026-12-29: the tag is on `0c9ab27`, its files were built from that
+      commit by release.yml. CI's older and slower computers found three more faults before it went
+      out: an older Node doesn't tell a block that its last listener for input has gone, a time limit
+      in Python hid the input's end, and a program could turn off the terminal's echo before V2 had
+      noted that it was on.
 
 ## Open
 
@@ -434,6 +439,8 @@ A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
   - a file of the build cache that kept its size but lost its second half to zeros isn't noticed, nor
     a cut-short header that `extern` keeps;
   - `umask 0777` leaves V2's temporary folder behind, and `~/.v2` with no rights;
+  - at a prompt of readline's, what is typed shows twice when JavaScript's worker started while V2 was in the
+    terminal's background (`v2 x.v2 &`, then `fg`), or when Ctrl+Z came just as that readline was made;
   - on PyPy a wrong name imported from a module that is built in gets a false hint, and a time limit whose handler raises can
     lose a piece of the input: PyPy runs handlers between any two steps.
 - **Undecided:** folding the walker into the VM; operators of V2's on another language's objects
