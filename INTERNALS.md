@@ -562,11 +562,11 @@ Definition blocks keep a state in `Interp.units` and load once, never retried; a
 
 ### 12.3 Python load
 
-Each unit is a fresh module (`__v2_<unit>`, no dot), parsed with `line − 1` blank lines prepended, so tracebacks show `.v2` lines, and under the `.v2` path, so warnings name the file. One with a syntax error is parsed again under a made-up name: with a file it can open, CPython counts the error's column on the file's line, not on the body's. A top-level `if __name__ == "__main__":` is a `SyntaxError`. `@export { * }` takes the unit's own classes and functions, not `_` names.
+Each unit is a fresh module (`__v2_<unit>`, no dot), parsed with `line − 1` blank lines prepended, so tracebacks show `.v2` lines, and under the `.v2` path, so warnings name the file. One with a syntax error is parsed again under a made-up name: with a file it can open, CPython counts the error's column on the file's line, not on the body's. A top-level `if __name__ == "__main__":` is a `SyntaxError`. `@export *` takes the unit's own classes and functions, not `_` names.
 
 ### 12.4 JavaScript load
 
-Each unit is its own `vm` context, `require` rooted at the `.v2` file. Node, packages and V2 make their values in the main realm: in a unit whose text has `instanceof`, the context's built-in classes (`CLASSES`) take the main realm's values too, by a `Symbol.hasInstance` that leaves a subclass exact. Exports are read by getters that see `let`/`const`/`class`, a name that is none of these, or that JavaScript has itself (`escape`), from `module.exports`, with that object as `this`; `@export { * }` takes new function properties without `_` names.
+Each unit is its own `vm` context, `require` rooted at the `.v2` file. Node, packages and V2 make their values in the main realm: in a unit whose text has `instanceof`, the context's built-in classes (`CLASSES`) take the main realm's values too, by a `Symbol.hasInstance` that leaves a subclass exact. Exports are read by getters that see `let`/`const`/`class`, a name that is none of these, or that JavaScript has itself (`escape`), from `module.exports`, with that object as `this`; `@export *` takes new function properties without `_` names.
 
 ### 12.5 TypeScript
 
@@ -787,7 +787,7 @@ Inherited environment minus every `V2_ARG_*`, plus `V2_ARG_<name>` per arg: a `s
 
 ### 17.5 Bridged engines
 
-One worker per tag per run, started lazily, VEP on stdin/stdout, cwd and environment inherited. The handshake: 8.4, 9.3. Blocks read standard input only through `init`'s `stdin`, as fd 0 is the protocol's. The adapter documents its block value and what `@export { * }` takes.
+One worker per tag per run, started lazily, VEP on stdin/stdout, cwd and environment inherited. The handshake: 8.4, 9.3. Blocks read standard input only through `init`'s `stdin`, as fd 0 is the protocol's. The adapter documents its block value and what `@export *` takes.
 
 | Cap | Without it, the host raises |
 |---|---|
@@ -984,7 +984,7 @@ IDs are in the tests' comments (not R13, R28, R68, R69).
 - R39 `bom_crlf`: BOM and CRLF files run.
 - R40 run.rs: SIGINT or SIGTERM in a `@py` block → V2 ends by the signal, cleaned up.
 - R42 `ts/strip`: typed `@ts` exports.
-- R43 `export_star`: what `@export { * }` takes.
+- R43 `export_star`: what `@export *` takes.
 - R44 `module_names`: an invalid module name is ImportError.
 - R45 `optchain`: `?.` short-circuits.
 - R46 `def_fail`: a failed definition block stays failed.

@@ -7,17 +7,17 @@
         with open(path, newline="") as f:
             return list(csv.DictReader(f))
 
-    @export { rows }
+    @export rows
 }
 
 @js money {
     const dollars = new Intl.NumberFormat("en-US", {style: "currency", currency: "USD"});
     function shown(amount) { return dollars.format(amount); }
-    @export { shown }
+    @export shown
 }
 
-import { rows } from files
-import { shown } from money
+import rows from files
+import shown from money
 
 let totals = {}
 for row in rows("${script_dir()}/data/sales.csv") {

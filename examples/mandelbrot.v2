@@ -12,9 +12,9 @@
         }
         return n;
     }
-    @export { steps }
+    @export steps
 }
-import { steps } from @c
+import steps from @c
 
 const LIMIT = 20_000
 for row in -10..11 {

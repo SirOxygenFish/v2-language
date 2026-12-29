@@ -46,13 +46,13 @@ does something well, V2 borrows it instead of reinventing it.
 
 ```v2
 // Pull a function straight out of Python's standard library.
-import { mean } from py.statistics
+import mean from py.statistics
 
 // A Python block that defines functions for the rest of the file.
 @py stats {
     def spread(xs):
         return max(xs) - min(xs)
-    @export { spread }
+    @export spread
 }
 
 // A JavaScript block for the hot path: its function is called like any other.
@@ -62,11 +62,11 @@ import { mean } from py.statistics
         for (let i = 1; i <= n; i++) s += i * i
         return s
     }
-    @export { sumSquares }
+    @export sumSquares
 }
 
-import { spread } from stats
-import { sumSquares } from fast
+import spread from stats
+import sumSquares from fast
 
 let data = [3, 8, 1, 9, 4]
 print("mean ${mean(data)}, spread ${spread(data)}")
@@ -877,7 +877,7 @@ after the header, closed by a line holding only the same backticks.
 @js report ```
     const opener = /\{+/;
     function render(x) { return String(x).replace(opener, "("); }
-    @export { render }
+    @export render
 ```
 ````
 
@@ -913,9 +913,9 @@ for i in 0..3 {
         global count
         count += 1
         return count
-    @export { bump }
+    @export bump
 }
-import { bump } from counter
+import bump from counter
 bump()
 print(bump())    // 2 — the definition block's state persists
 ```
@@ -1108,9 +1108,9 @@ in program order as usual.
 @py stats {
     def spread(xs):
         return max(xs) - min(xs)
-    @export { spread }
+    @export spread
 }
-import { spread } from stats
+import spread from stats
 
 print("hello")                   // still no Python
 print(spread([1, 2]))            // Python starts, the line runs, then the call
@@ -1246,7 +1246,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
 - A coroutine can't yield while a V2 function it called is still running: that `coroutine.yield`
   raises an error (`attempt to yield across a call into V2`), as Lua's own yields across a C
   call do. Yield before the call or after it returns.
-- `import { f } from lua.mod` is `require("mod")`, which looks in the `.v2` file's folder and the
+- `import f from lua.mod` is `require("mod")`, which looks in the `.v2` file's folder and the
   project root first, so a `mod.lua` next to the script is found. `import lua.mod as m` gives the
   whole module as a handle.
 - `os.exit()` raises a `ForeignError` (`e.data.exit_code`) instead of ending your program; V2's
@@ -1445,17 +1445,17 @@ You don't need a block to use a library. Import it directly:
 
 ```v2
 import { mean, median } from py.statistics
-import { chunk } from js.lodash
+import chunk from js.lodash
 
 print(mean([1, 2, 3, 4]))           // 2.5
 print(chunk([1, 2, 3, 4, 5], 2))    // [[1, 2], [3, 4], [5]]
 ```
 
-- `py.name` imports a Python module; dotted names work: `import { join } from py.os.path`. The name you
+- `py.name` imports a Python module; dotted names work: `import join from py.os.path`. The name you
   `pip install` isn't always the one you import: PyYAML is `py.yaml`, opencv-python `py.cv2`,
   beautifulsoup4 `py.bs4`, Pillow `py.PIL`.
 - `js.name` imports an npm package, or a Node built-in (`js.fs`, `js.path`). Names with other
-  characters are quoted: `import { format } from js."date-fns"`, `import { z } from js."@scope/pkg"`.
+  characters are quoted: `import format from js."date-fns"`, `import z from js."@scope/pkg"`.
 - A JavaScript default export has the name `default`: `import default as dayjs from js.dayjs`. (Without
   `default as`, V2 looks for an export named `dayjs`.)
 - `lua.name` is Lua's `require("name")`, dots included (`lua.socket.http`).
@@ -1474,7 +1474,7 @@ print(to_data(np.multiply(a, 2)))    // [2, 4, 6] — use functions, not operato
 
 **Files of your own.** A `helpers.py` next to the `.v2` file, or in the project root, is `py.helpers`,
 and a `stages/clean.py` there `py.stages.clean`. A `mod.lua` is `lua.mod`. A JavaScript file is a quoted
-relative path from the `.v2` file's folder: `import { render } from js."./helpers.js"`, a TypeScript one
+relative path from the `.v2` file's folder: `import render from js."./helpers.js"`, a TypeScript one
 `ts."./helpers.ts"`. Node runs a TypeScript file as it is written: its imports of other `.ts` files name
 them with `.ts`, a type is imported with `import type`, and a `.jsx` or `.tsx` file has to be compiled
 first. A `.js` file that uses `import` or `export` in a folder whose `package.json` says
@@ -1546,19 +1546,19 @@ itself.
 @py calc {
     def square(x):
         return x * x
-    @export { square }
+    @export square
 }
 
 @js report {
-    @import { square } from calc
-    @import { mean } from py.statistics
+    @import square from calc
+    @import mean from py.statistics
     function summary(xs) {
         return `squares: ${xs.map(x => square(x))}, mean: ${mean(xs)}`;
     }
-    @export { summary }
+    @export summary
 }
 
-import { summary } from report
+import summary from report
 print(summary([1, 2, 3]))
 ```
 
@@ -1578,7 +1578,7 @@ func log_line(msg) {
 }
 
 @py {
-    @import { log_line } from v2
+    @import log_line from v2
     log_line("hello from Python")
 }
 ```
@@ -1592,9 +1592,9 @@ languages — including ones you got back as values (callable handles, 9.2):
 @py sorter {
     def sort_by(items, key):
         return sorted(items, key=key)
-    @export { sort_by }
+    @export sort_by
 }
-import { sort_by } from sorter
+import sort_by from sorter
 
 let people = [{name: "Ada", age: 36}, {name: "Grace", age: 85}, {name: "Linus", age: 21}]
 let by_age = sort_by(people, p => p.age)
@@ -1622,14 +1622,14 @@ imported functions there take and return **JSON text** (see
 
 ```v2
 @rust stats {
-    @import { mean } from py.statistics
+    @import mean from py.statistics
     fn average(a: f64, b: f64) -> f64 {
         let json = mean(&format!("[[{}, {}]]", a, b)).expect("python failed");
         json.parse().unwrap()
     }
-    @export { average }
+    @export average
 }
-import { average } from stats
+import average from stats
 print(average(3.0, 4.0))   // 3.5 — Rust called a Python library
 ```
 
@@ -1788,9 +1788,9 @@ A foreign exception becomes a normal V2 error you can catch:
 @py risky {
     def ratio(a, b):
         return a / b
-    @export { ratio }
+    @export ratio
 }
-import { ratio } from risky
+import ratio from risky
 
 try {
     ratio(1, 0)
@@ -1860,7 +1860,7 @@ per-call overhead beyond converting arguments.
     double hypot3(double x, double y, double z) {
         return sqrt(x * x + y * y + z * z);
     }
-    @export { hypot3 }
+    @export hypot3
 }
 
 @cpp words {
@@ -1870,14 +1870,14 @@ per-call overhead beyond converting arguments.
         std::reverse(s.begin(), s.end());
         return s;
     }
-    @export { reversed }
+    @export reversed
 }
 
 @rust primes {
     fn count_primes(limit: u32) -> u32 {
         (2..limit).filter(|n| (2..*n).take_while(|d| d * d <= *n).all(|d| n % d != 0)).count() as u32
     }
-    @export { count_primes }
+    @export count_primes
 }
 
 @zig stats {
@@ -1886,7 +1886,7 @@ per-call overhead beyond converting arguments.
         for (xs) |x| sum += x;
         return sum / @as(f64, @floatFromInt(xs.len));
     }
-    @export { mean }
+    @export mean
 }
 
 @go loud {
@@ -1894,14 +1894,14 @@ per-call overhead beyond converting arguments.
     func shout(s string) string {
         return strings.ToUpper(s) + "!"
     }
-    @export { shout }
+    @export shout
 }
 
-import { hypot3 } from fastmath
-import { reversed } from words
-import { count_primes } from primes
-import { mean } from stats
-import { shout } from loud
+import hypot3 from fastmath
+import reversed from words
+import count_primes from primes
+import mean from stats
+import shout from loud
 
 print(hypot3(1, 2, 2))          // 3.0
 print(reversed("stressed"))     // desserts
@@ -2171,9 +2171,9 @@ unless Go has them already).
     fn roll() -> u32 {
         fastrand::u32(1..=6)
     }
-    @export { roll }
+    @export roll
 }
-import { roll } from dice
+import roll from dice
 print(roll() <= 6)    // true
 ```
 
@@ -2190,7 +2190,7 @@ print(roll() <= 6)    // true
 An `@import` inside a compiled block generates, for each name, a function that takes the
 arguments as a **JSON array** and returns the result as **JSON text**:
 
-| Language | Generated function for `@import { mean } from py.statistics`          |
+| Language | Generated function for `@import mean from py.statistics`          |
 | -------- | ---------------------------------------------------------------------- |
 | C / C++  | `const char* mean(const char* args_json)` — returns `NULL` on error; `v2_last_error()` gives the message; the result stays valid until the next V2 call |
 | Rust     | `fn mean(args_json: &str) -> Result<String, String>`                   |
@@ -2199,7 +2199,7 @@ arguments as a **JSON array** and returns the result as **JSON text**:
 
 See the example in [8.3](#83-compiled-code-calling-other-languages).
 
-Inside compiled blocks `@import { names } from SELECTOR` works only in blocks that `@export`
+Inside compiled blocks `@import names from SELECTOR` works only in blocks that `@export`
 something — a program-style block runs as a separate process and can't call
 back into V2. Each imported name (its alias, if it has one) must be a valid identifier of the
 block's language; rename it with `as` otherwise. Breaking these rules is a `SyntaxError`.
@@ -2244,9 +2244,9 @@ crash is an error that a `try` around `parallel` catches:
         int *p = n > 0 ? &n : 0;
         return *p;
     }
-    @export { first }
+    @export first
 }
-import { first } from risky
+import first from risky
 
 for n in [7, 0] {
     try {
@@ -2940,8 +2940,8 @@ def bonus(x):
 `main.v2`:
 
 ```v2
-import { bonus } from py.math_ops            // a local Python file
-import { mean } from py.statistics           // Python's standard library
+import bonus from py.math_ops                // a local Python file
+import mean from py.statistics               // Python's standard library
 
 print(bonus(5))                              // 22
 print(mean([10, 20, 30]))                    // 20
@@ -2950,38 +2950,38 @@ print(mean([10, 20, 30]))                    // 20
     from math_ops import bonus
     def py_bonus(x):
         return bonus(x)
-    @export { py_bonus }
+    @export py_bonus
 }
 
 @py calculations {
     def py_square(x):
         return x * x
-    @export { py_square }
+    @export py_square
 }
 
-import { py_bonus } from @py                 // all @py blocks
-import { py_square } from calculations       // by label
-import { py_square as square } from @py.calculations    // exact
+import py_bonus from @py                     // all @py blocks
+import py_square from calculations           // by label
+import py_square as square from @py.calculations        // exact
 
 @js {
-    @import { py_bonus } from @py
+    @import py_bonus from @py
     function js_bonus_twice(x) {
         return py_bonus(x) * 2;
     }
-    @export { js_bonus_twice }
+    @export js_bonus_twice
 }
 
 @js reports {
-    @import { py_bonus } from @py
-    @import { py_square } from @py.calculations
+    @import py_bonus from @py
+    @import py_square from @py.calculations
     function js_combo(x) {
         return py_bonus(x) + py_square(x);
     }
-    @export { js_combo }
+    @export js_combo
 }
 
-import { js_bonus_twice } from @js
-import { js_combo } from reports
+import js_bonus_twice from @js
+import js_combo from reports
 
 print(js_bonus_twice(5))     // 44
 print(js_combo(5))           // 47
@@ -3015,9 +3015,9 @@ for region, total in to_data(by_region) {    // to_dict() -> V2 dict
         }
         4.0 * inside as f64 / samples as f64
     }
-    @export { monte_carlo_pi }
+    @export monte_carlo_pi
 }
-import { monte_carlo_pi } from sim
+import monte_carlo_pi from sim
 print(monte_carlo_pi(10_000_000))
 ```
 
@@ -3027,7 +3027,7 @@ print(monte_carlo_pi(10_000_000))
 import js.slugify as slugify                 // after `npm install slugify`; the package is a function
 print(slugify("Hello World from V2"))        // Hello-World-from-V2
 
-import { kebabCase } from js.lodash          // after `npm install lodash`
+import kebabCase from js.lodash          // after `npm install lodash`
 print(kebabCase("Hello World"))              // hello-world
 ```
 
@@ -3039,14 +3039,14 @@ func progress(done, total) {
 }
 
 @py worker {
-    @import { progress } from v2
+    @import progress from v2
     def process(items):
         for i, item in enumerate(items, 1):
             progress(i, len(items))
         return len(items)
-    @export { process }
+    @export process
 }
-import { process } from worker
+import process from worker
 process(["a", "b", "c"])
 ```
 
@@ -3063,7 +3063,7 @@ func greet(name) {
 }
 
 @js web {
-    @import { greet } from v2
+    @import greet from v2
     const http = require("http")
     function serve(port) {
         return new Promise((resolve) => {
@@ -3079,9 +3079,9 @@ func greet(name) {
             server.listen(port, "127.0.0.1", () => console.log(`listening on http://127.0.0.1:${port}`))
         })
     }
-    @export { serve }
+    @export serve
 }
-import { serve } from web
+import serve from web
 print(serve(8181))                           // after /stop: stopped
 ```
 

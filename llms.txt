@@ -262,7 +262,7 @@ print(avg, up)
     @export { spread, sort_by }
 }
 import { spread, sort_by } from stats
-import { mean } from py.statistics
+import mean from py.statistics
 
 let people = [{name: "Ada", age: 36}, {name: "Grace", age: 84}, {name: "Linus", age: 21}]
 let ages = people.map(p => p.age)
@@ -298,18 +298,18 @@ func log_line(msg) {
 @py calc {
     def square(x):
         return x * x
-    @export { square }
+    @export square
 }
 @js report {
-    @import { square } from calc
-    @import { log_line } from v2
+    @import square from calc
+    @import log_line from v2
     function summary(xs) {
         log_line(`summarizing ${xs.length}`)
         return xs.map(x => square(x))
     }
-    @export { summary }
+    @export summary
 }
-import { summary } from report
+import summary from report
 print(summary([1, 2, 3]))
 ```
 
@@ -349,9 +349,9 @@ print(len(s), 2 in to_data(s))
 @py risky {
     def ratio(a, b):
         return a / b
-    @export { ratio }
+    @export ratio
 }
-import { ratio } from risky
+import ratio from risky
 try {
     ratio(1, 0)
 } catch e {
@@ -372,9 +372,9 @@ with `.v2` line numbers. A V2 error thrown in a callback reaches the foreign cod
     Point.__index = Point
     function Point.new(x, y) return setmetatable({x = x, y = y}, Point) end
     function Point:dist() return math.sqrt(self.x ^ 2 + self.y ^ 2) end
-    @export { Point }
+    @export Point
 }
-import { Point } from shapes
+import Point from shapes
 let p = Point.new(3, 4)               // a handle to the Lua object
 print(p.x, p.dist(), to_data(p))      // 3 5.0 {"x": 3, "y": 4}
 print(@lua(xs: [1, 2, 3]) { #xs })    // 3
@@ -392,7 +392,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
   with `:` (first parameter `self`) or `h` is userdata, else `h.m(a)`. `for x in h`: a list's items,
   a table's keys (`for k, v`: pairs), an iterator function's values (`string.gmatch`), a coroutine's
   yields.
-- `import { f } from lua.mod` is `require("mod")` (the `.v2` file's folder and the project root
+- `import f from lua.mod` is `require("mod")` (the `.v2` file's folder and the project root
   first); `import lua.mod as m` gives the module as a handle. No named arguments into Lua; a call
   gives the first result only (return a table for more).
 - `error("x")` is a `ForeignError` with `foreign_type` `"error"`; `error({type = "Bad", message =
@@ -427,16 +427,16 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
     double hypot3(double x, double y, double z) {
         return sqrt(x * x + y * y + z * z);
     }
-    @export { hypot3 }
+    @export hypot3
 }
 @rust primes {
     fn count_primes(limit: u32) -> u32 {
         (2..limit).filter(|n| (2..*n).take_while(|d| d * d <= *n).all(|d| n % d != 0)).count() as u32
     }
-    @export { count_primes }
+    @export count_primes
 }
-import { hypot3 } from fastmath
-import { count_primes } from primes
+import hypot3 from fastmath
+import count_primes from primes
 print(hypot3(1, 2, 2), count_primes(100))   // 3.0 25
 let answer = @c { printf("%d", 6 * 7); }
 print(answer)                                // 42
@@ -482,7 +482,7 @@ print(answer)                                // 42
   `ForeignError` (`"panic"`). Every Go block with `@export` of a program builds into one library
   (Go's runtime loads once per process), a package per block. `// require: module version` lines
   name Go modules.
-- `@import { mean } from py.statistics` inside a compiled block (one with `@export`) makes a
+- `@import mean from py.statistics` inside a compiled block (one with `@export`) makes a
   function taking the arguments as a JSON array and returning JSON text: in C `const char*
   mean(const char* args_json)` (C and C++; NULL on error; `v2_last_error()` says why; the result is valid
   until the next call into V2), in Rust `fn mean(args_json: &str) -> Result<String, String>`, in

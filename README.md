@@ -7,13 +7,13 @@ Python, npm and the rest.
 
 ```v2
 // `mean` comes from Python's standard library, `shout` from the JavaScript block.
-import { mean } from py.statistics
+import mean from py.statistics
 
 @js text {
     function shout(s) { return s.toUpperCase() + "!" }
-    @export { shout }
+    @export shout
 }
-import { shout } from text
+import shout from text
 
 let marks = {ada: 95, grace: 82, linus: 60}
 print(shout("the mean is ${mean(marks.values())}"))
@@ -90,9 +90,9 @@ import { mean, median } from py.statistics
 @py tools {
     def spread(xs):
         return max(xs) - min(xs)
-    @export { spread }
+    @export spread
 }
-import { spread } from tools
+import spread from tools
 
 let data = [3, 8, 1, 9, 4]
 print("mean ${mean(data)}, median ${median(data)}, spread ${spread(data)}")
@@ -169,7 +169,7 @@ V2 doesn't install packages: it uses those of the Python and Node.js that `v2 do
 project folder:
 
 ```bash
-npm install lodash                # then, in V2: import { chunk } from js.lodash
+npm install lodash                # then, in V2: import chunk from js.lodash
 python3 -m venv .venv             # on Ubuntu and Debian, first: sudo apt install python3-venv
 .venv/bin/pip install numpy       # then, in V2: import py.numpy as np
 ```

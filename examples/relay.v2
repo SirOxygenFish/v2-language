@@ -4,13 +4,13 @@
 @py {
     def title(text):
         return text.title()
-    @export { title }
+    @export title
 }
 
 @js {
-    @import { title } from @py                 // a block can call another language's function
+    @import title from @py                     // a block can call another language's function
     function dashes(text) { return title(text).replaceAll(" ", "-"); }
-    @export { dashes }
+    @export dashes
 }
 
 @lua {
@@ -19,7 +19,7 @@
         for _, letter in utf8.codes(text) do out = utf8.char(letter) .. out end
         return out
     end
-    @export { reversed }
+    @export reversed
 }
 
 @c {
@@ -34,18 +34,18 @@
         }
         return out;
     }
-    @export { rot13 }
+    @export rot13
 }
 
 @rust {
     fn framed(text: &str) -> String { format!("[ {} ]", text) }
-    @export { framed }
+    @export framed
 }
 
-import { dashes } from @js
-import { reversed } from @lua
-import { rot13 } from @c
-import { framed } from @rust
+import dashes from @js
+import reversed from @lua
+import rot13 from @c
+import framed from @rust
 
 let text = "hello from five languages"
 for step in [dashes, reversed, rot13, framed] {
