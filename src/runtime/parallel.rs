@@ -709,7 +709,7 @@ mod copies {
             let _ = sys::redirect(sys::STDIN, null);
         }
         // What the run had read ahead of input() isn't the copy's.
-        crate::runtime::stdin::take(usize::MAX);
+        crate::runtime::stdin::forget();
         // (No second file for one stream.)
         let (Ok(out), Ok(err)) = (sys::memory_file(c"v2-out"), (!same).then(|| sys::memory_file(c"v2-err")).transpose()) else { sys::hard_exit(1) };
         let _ = sys::redirect(sys::STDOUT, &out);

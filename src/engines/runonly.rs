@@ -156,12 +156,12 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
     let tee = tee.map_err(no_thread)?;
     let out = child.take_stdout().map(|pipe| process::drain(Some(pipe), child.kill_handle())).transpose().map_err(no_thread)?;
     let timer = limit.map(|l| process::push_timer(Some(l), child.kill_handle()));
-    child.wait_exit();
+    let exit = child.wait_exit();
     // Background processes the block started stop with it (DOCS 13.1).
     child.kill_tree();
     let timed_out = timer.as_ref().is_some_and(process::TimerGuard::fired);
     drop(timer);
-    terminal_back();
+    terminal_back(exit.is_some_and(|e| e.signal.is_some()));
     if let Some(relay) = relay {
         relay.end();
     }

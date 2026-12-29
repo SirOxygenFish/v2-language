@@ -35,5 +35,7 @@ let js_first = @js(next) {
     new Promise((r) => rl.once("line", (l) => { const then = next(); rl.close(); r([l, then]) }))
 }
 print(js_first)
+// A copy has no standard input, and a file's position, which it shares, stays where the block before it got it.
+print([@lua { 1 }, parallel([1, 2], x => input()), input()])
 print([@py { import sys; sys.stdin.read() }])
 print([input(), @py { import sys; sys.stdin.read() }, @js { require("fs").readFileSync(0, "utf8") }, @lua { io.read() }, @sh { read a || echo ended }])

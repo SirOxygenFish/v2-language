@@ -4,7 +4,7 @@ Name: hello Ada
 line one
 line two
 v2 three
-['crlf one', 'crlf two\n']
+['crlf one\r', 'crlf two\r\n']
 ["crlf three"]
 b'crlf four\r\n' b'bytes \xff\xfe\n'
 'not \udce9 UTF-8\n'

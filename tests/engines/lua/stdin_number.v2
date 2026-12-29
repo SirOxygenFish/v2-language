@@ -1,0 +1,3 @@
+// requires: lua
+// The last number of the input, with no line end after it (INTERNALS 9.9).
+print(input(), @lua { {io.read("n", "n", "n")} }, input())

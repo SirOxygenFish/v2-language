@@ -8,5 +8,6 @@ ts seven
 ["ż", "ó", "ł", "ć!"]
 ["eight\n", "nine", "ten\n", "eleven"]
 ["twelve", "thirteen"]
+[1, [null, null], "fourteen"]
 ["the\nrest\n"]
 [null, "", "", null, "ended"]

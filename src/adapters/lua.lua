@@ -1183,11 +1183,15 @@ local HELD, AT = "", 1   -- what V2 gave, and where in it what no code has read 
 -- More of it, behind what is held: false at the end.
 local function more()
   if not STDIN then return false end
-  local rest = HELD:sub(AT)
+  local held, at = HELD, AT
   HELD, AT = "", 1   -- not to be given back by this call
   local came = host_call(STDIN, "io.read", true, "some").data
-  HELD = rest .. came
-  return came ~= ""
+  if came == "" then
+    HELD, AT = held, at
+    return false
+  end
+  HELD = held:sub(at) .. came
+  return true
 end
 
 give_back = function()

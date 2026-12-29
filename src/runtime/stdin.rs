@@ -10,7 +10,7 @@ use std::process::ChildStdin;
 use std::sync::OnceLock;
 use std::thread::JoinHandle;
 
-use super::builtins::{lend_terminal, terminal_back, BuiltinDef};
+use super::builtins::{lend_terminal, terminal_back, wait_for_foreground, BuiltinDef};
 use super::call::ParamSpec;
 use super::error::fail;
 use super::value::Value;
@@ -21,20 +21,21 @@ use crate::sys;
 /// The most that a block is given at once, and the room that a read has: with less, the rest of a packet would be lost (5.10).
 const CHUNK: usize = 1 << 16;
 
-/// The same for a block, and for a read of a file, after some went back: turns of a line each don't move a whole chunk each
-/// time.
+/// The same after some went back: turns of a line each don't move a whole chunk each time.
 const LITTLE: usize = 1 << 12;
 
 /// `buf[at..]` was read and not given out yet.
 struct Held {
     buf: Vec<u8>,
     at: usize,
-    /// How much a block gets, and a file is read, next: from `LITTLE` twice as much each time.
+    /// How much a block gets next: from `LITTLE` twice as much each time.
     next: usize,
+    /// The position of the file behind `buf`, when `settle` has put it back to `at`.
+    end: Option<u64>,
 }
 
 thread_local! {
-    static HELD: RefCell<Held> = const { RefCell::new(Held { buf: Vec::new(), at: 0, next: CHUNK }) };
+    static HELD: RefCell<Held> = const { RefCell::new(Held { buf: Vec::new(), at: 0, next: CHUNK, end: None }) };
     /// Whether the worker that asked last was told that there is nothing yet, and waits for it itself.
     static WAITS: Cell<Option<bool>> = const { Cell::new(None) };
 }
@@ -44,6 +45,17 @@ impl Held {
         let next = self.next;
         self.next = CHUNK.min(next * 2);
         next
+    }
+
+    /// After `settle`: the file's position goes behind `buf` again. If somebody has read the descriptor itself, what is there
+    /// comes next, not `buf`.
+    fn resume(&mut self) {
+        let Some((end, mut file)) = self.end.take().zip(file()) else { return };
+        let held = (self.buf.len() - self.at) as i64;
+        if file.seek(SeekFrom::Current(held)).ok() != Some(end) {
+            let _ = file.seek(SeekFrom::Current(-held));
+            self.at = self.buf.len();
+        }
     }
 }
 
@@ -57,10 +69,10 @@ impl Read for Held {
 
 impl BufRead for Held {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.resume();
         if self.at == self.buf.len() {
             self.at = 0;
-            let room = if file().is_some() { self.next() } else { CHUNK };
-            self.buf.resize(room, 0);
+            self.buf.resize(CHUNK, 0);
             let read = read(&mut self.buf);
             self.buf.truncate(*read.as_ref().unwrap_or(&0));
             read?;
@@ -102,6 +114,7 @@ pub fn rest(cap: usize, out: &mut Vec<u8>) -> io::Result<bool> {
 pub fn take(most: usize) -> Vec<u8> {
     carried::stdin_take(most).unwrap_or_else(|| {
         HELD.with_borrow_mut(|h| {
+            h.resume();
             let from = h.at;
             h.at = h.buf.len().min(from.saturating_add(most));
             h.buf[from..h.at].to_vec()
@@ -109,10 +122,16 @@ pub fn take(most: usize) -> Vec<u8> {
     })
 }
 
+/// In a copy that `parallel` made: what is held isn't its own. Both share the file's position, so nothing seeks here.
+pub fn forget() {
+    HELD.with_borrow_mut(|h| h.at = h.buf.len());
+}
+
 /// `bytes` come next, before what is held.
 pub fn give(bytes: &[u8]) {
     let theirs = carried::stdin_give(bytes);
     HELD.with_borrow_mut(|h| {
+        h.resume();
         h.next = LITTLE;
         match h.at.checked_sub(bytes.len()) {
             _ if theirs => {}
@@ -134,7 +153,7 @@ fn some(wait: bool) -> io::Result<Option<Vec<u8>>> {
         if !wait && sys::poll(sys::STDIN, libc::POLLIN, 0)? == 0 {
             return Ok(None);
         }
-        got.resize(if file().is_some() { most } else { CHUNK }, 0);
+        got.resize(CHUNK, 0);
         let n = read(&mut got)?;
         got.truncate(n);
         if n > most {
@@ -152,25 +171,31 @@ pub fn file() -> Option<&'static File> {
 }
 
 /// Before a worker or a program may read the descriptor itself (9.9): a file's position goes back to where V2 has given it
-/// out to. What is held of a pipe or a terminal stays held.
-pub fn settle() {
-    let Some(mut file) = file() else { return };
-    let held = take(usize::MAX);
-    if !held.is_empty() {
-        let sought = file.seek(SeekFrom::Current(-(held.len() as i64)));
-        give(if sought.is_ok() { &[] } else { &held });
-    }
+/// out to. What is held stays, for when nobody does. Whether the descriptor gives what comes next.
+pub fn settle() -> bool {
+    carried::stdin_settle().unwrap_or_else(|| {
+        HELD.with_borrow_mut(|h| {
+            let held = h.buf.len() - h.at;
+            if held > 0 && h.end.is_none() {
+                let back = file().and_then(|mut f| f.seek(SeekFrom::Current(-(held as i64))).ok());
+                h.end = back.map(|at| at + held as u64);
+            }
+            held == 0 || h.end.is_some()
+        })
+    })
 }
 
 /// What a program that a block starts gets as its stdin (17.3): V2's own; a pipe for a `Relay` when V2 holds some of it,
 /// which this takes; and none in the terminal's background, as a worker (9.9).
 pub fn for_program() -> (Pipe, Vec<u8>) {
-    settle();
+    let settled = settle();
     if sys::in_foreground(sys::STDIN) == Some(false) {
-        return (Pipe::Null, Vec::new());
+        (Pipe::Null, Vec::new())
+    } else if settled {
+        (Pipe::Inherit, Vec::new())
+    } else {
+        (Pipe::Piped, take(usize::MAX))
     }
-    let held = take(usize::MAX);
-    (if held.is_empty() { Pipe::Inherit } else { Pipe::Piped }, held)
 }
 
 /// A thread that moves what V2 held, then what comes on stdin after it, to a program's pipe, until the program has ended.
@@ -235,7 +260,7 @@ pub fn waits() -> Option<bool> {
 /// It has some, needs none any more, or is gone.
 pub fn wait_over() {
     process::stop_if_interrupted();
-    terminal_back();
+    terminal_back(false);
 }
 
 /// What an adapter gets in `init` as `stdin` (9.3): `"some"` gives what comes next, as bytes, empty at the end; `"ready"`
@@ -255,6 +280,7 @@ pub static FOR_BLOCKS: BuiltinDef = BuiltinDef {
             Value::Str(s) if &**s == "ready" => false,
             _ => return fail("ValueError", "stdin() takes \"some\", \"ready\" or the bytes to give back".to_string()),
         };
+        wait_for_foreground(); // (the worker, in a session of its own, wouldn't be stopped for reading)
         lend_terminal(true);
         // A prompt that the block printed shows first.
         it.out.flush_or_stop();
@@ -263,7 +289,7 @@ pub static FOR_BLOCKS: BuiltinDef = BuiltinDef {
         if matches!(read, Ok(None)) {
             WAITS.set(Some(true));
         } else {
-            terminal_back();
+            terminal_back(false);
         }
         match read {
             Ok(got) => Ok(got.map_or(Value::Null, |b| Value::Bytes(b.into()))),

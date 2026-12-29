@@ -523,6 +523,9 @@ impl Interp {
         // Its output can end a moment before it does, and only its own exit status says why.
         self.sessions[s].let_end(GRACE);
         process::stop_if_interrupted();
+        if pending.waits {
+            crate::runtime::builtins::terminal_back(true);
+        }
         let tag = self.tag(s);
         let fired = pending.timer.as_ref().is_some_and(TimerGuard::fired);
         let limit = if pending.startup { self.sessions[s].timeouts.startup } else { self.sessions[s].timeouts.call };

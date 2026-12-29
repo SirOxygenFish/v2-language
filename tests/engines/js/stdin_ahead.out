@@ -1,0 +1,20 @@
+asked 1
+v2 2
+asked 3 loop ["4", "5"] v2 6
+one 7
+v2 8
+callback 9
+later 10
+v2 11
+readable ["12\n"]
+read null
+readSync ["r1\n"]
+promisify [3, "r2\n"]
+readvSync [3, "rv\n"]
+both ["read r3\n", "data r4\n"]
+v2 r5
+["r6", "v2 after", "a", "v2 b"]
+["c", "d", "x"] ["y\rz"]
+rest ["last", "end"]
+the result is a Promise that can never settle: standard input has ended, and nothing is left for it to wait on
+the block's value is a Promise that can never settle: standard input has ended, and nothing is left for it to wait on

@@ -245,8 +245,10 @@ print(avg, up)
   All blocks share standard input with V2's `input()`: each takes what comes next, in its language's own
   ways (`sys.stdin`, `fs.readFileSync(0)`, `io.read`). A `@js` block that reads on after its last line
   (`rl.question(q, f)`, `process.stdin.on("data", f)`) ends at `rl.close()` or the end of the input. A
-  program started in a block (`subprocess.run`) misses what V2 or the block has read ahead, and what it
-  prints goes to standard error: capture it, or use V2's `exec`. In JS use `require(...)`, not `import`
+  program started in a block (`subprocess.run`) gets what comes next too, but misses what V2 or the block
+  has read ahead, as `open(0)` does; give one that needs no input none (`stdin=subprocess.DEVNULL`), or it
+  can take the lines of an `input()` loop. What it prints goes to standard error: capture it, or use V2's
+  `exec`. In JS use `require(...)`, not `import`
   statements; `process.exit()` and Python's `sys.exit()` raise instead of exiting.
 
 ## Sharing functions: `@export` and `import`

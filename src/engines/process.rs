@@ -754,6 +754,14 @@ impl KillHandle {
         kill_session(self.0);
     }
 
+    /// After a wait that a signal ended: at once when it was an interrupt. Ctrl+C stops the writer of `producer | v2 x.v2` as
+    /// well, and before the watchdog's next tick the child would take the closed pipe for the end of its input (6.5).
+    fn kill_if_interrupted(&self) {
+        if interrupted() {
+            self.signal_group(libc::SIGKILL);
+        }
+    }
+
     /// Whether the child itself has exited (not reaped; 8.3).
     fn has_exited(&self) -> bool {
         self.exit_info(false).is_some()
@@ -764,7 +772,10 @@ impl KillHandle {
         let flags = libc::WEXITED | if block { 0 } else { libc::WNOHANG };
         loop {
             return match sys::child_state(self.0, flags) {
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {
+                    self.kill_if_interrupted();
+                    continue;
+                }
                 Err(_) | Ok(None) => None,
                 Ok(Some((libc::CLD_EXITED, code))) => Some(ExitInfo { code: Some(code), signal: None }),
                 // CLD_KILLED or CLD_DUMPED.
@@ -1036,7 +1047,7 @@ impl Read for UntilExit {
             self.late = self.late.wrapping_add(1);
             match sys::poll(self.pipe.as_fd(), libc::POLLIN, EXIT_CHECK.as_millis() as i32) {
                 Ok(0) => {}
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::Interrupted => self.kill.kill_if_interrupted(),
                 _ => return self.pipe.read(buf),
             }
         }

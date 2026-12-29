@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 void v2_stop_signals(int how, sigset_t *old); /* builtins.c */
-size_t v2_stdin_take(size_t most, const uint8_t **p);
+void v2_stdin_forget(void);
 int v2_same_stream(void);
 
 /* Set in a copy (v2_exit ends it through v2_copy_exit). */
@@ -291,8 +291,7 @@ _Noreturn static void copy_main(List *items, V f, int site, int k, int pipe_w, u
         dup2(null, 0);
         close(null);
     }
-    const uint8_t *skipped;
-    v2_stdin_take(SIZE_MAX, &skipped);
+    v2_stdin_forget();
     int fds[2] = {-1, -1};
     for (int i = 0; i < (same ? 1 : 2); i++) {
         fds[i] = memfd_create(i ? "v2-err" : "v2-out", MFD_CLOEXEC);

@@ -964,9 +964,12 @@ pub(crate) fn lend_terminal(waits: bool) {
     crate::engines::process::TERMINAL_CHANGED.store(changed, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// It has done with it.
-pub(crate) fn terminal_back() {
-    *ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+/// It has done with it. One that was `killed` couldn't put back what it had changed.
+pub(crate) fn terminal_back(killed: bool) {
+    let lent = ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((before, _)) = lent.filter(|_| killed && !background()) {
+        let _ = sys::set_terminal(sys::STDIN, &before);
+    }
     crate::engines::process::TERMINAL_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -978,6 +981,13 @@ fn differ(a: &libc::termios, b: &libc::termios) -> bool {
 /// that isn't v2's controlling one has no jobs, so v2 isn't in its background).
 fn background() -> bool {
     sys::in_foreground(sys::STDIN) == Some(false)
+}
+
+/// Stops v2 with SIGTTOU while it is in the background, as SIGTTIN stops who reads there.
+pub(crate) fn wait_for_foreground() {
+    if background() {
+        sys::drain_terminal(sys::STDIN);
+    }
 }
 
 /// Ctrl+Z (`process::suspend`, 6.5): `stop` stops v2 until it goes on. While `input(echo:
@@ -998,9 +1008,7 @@ pub fn echo_around_stop(stop: impl FnOnce()) {
         let _ = sys::set_terminal(sys::STDIN, &before);
     }
     stop();
-    if background() {
-        sys::drain_terminal(sys::STDIN);
-    }
+    wait_for_foreground();
     if !background() {
         let _ = sys::set_terminal(sys::STDIN, &now);
     }
@@ -1019,11 +1027,9 @@ impl EchoOff {
         // is the foreground job, so the settings read below are the ones the shell gives it, not
         // its line editor's. Still in the background (SIGTTOU ignored, an orphaned job): read as
         // plain input, leaving the terminal alone.
+        wait_for_foreground();
         if background() {
-            sys::drain_terminal(sys::STDIN);
-            if background() {
-                return None;
-            }
+            return None;
         }
         let saved = sys::terminal_settings(sys::STDIN)?;
         let mut quiet = saved;

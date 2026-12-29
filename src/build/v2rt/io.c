@@ -13,15 +13,39 @@
 
 static unsigned char in_first[65536], *in_buf = in_first;
 static size_t in_cap = sizeof in_first, in_pos, in_len;
-static size_t in_next = sizeof in_first; /* how much to read next (stdin.rs) */
+static off_t in_end = -1; /* where a file's position is behind in_buf, when v2_stdin_settle has put it back */
 
 ssize_t v2_read_some(int fd, char *to, size_t room);
 
+/* Before a block or its program may read the descriptor itself: a file's position goes back to what is given out. What is
+ * held stays, for when nobody does (stdin.rs). Whether the descriptor gives what comes next. */
+int v2_stdin_settle(void) {
+    off_t held = (off_t)(in_len - in_pos);
+    if (held && in_end < 0 && (in_end = lseek(0, -held, SEEK_CUR)) >= 0) in_end += held;
+    return !held || in_end >= 0;
+}
+
+static void in_resume(void) {
+    if (in_end < 0) return;
+    off_t held = (off_t)(in_len - in_pos);
+    if (lseek(0, held, SEEK_CUR) != in_end) {
+        /* Somebody has read it: what is there comes next. */
+        lseek(0, -held, SEEK_CUR);
+        in_pos = in_len;
+    }
+    in_end = -1;
+}
+
+/* In a copy that parallel() made: what is held isn't its own. Both share the file's position, so nothing seeks here. */
+void v2_stdin_forget(void) {
+    in_pos = in_len;
+}
+
 /* Whether there is some to give out, reading if all was: not at the end; *err set on a read error. */
 static int in_some(int *err) {
+    in_resume();
     if (in_pos < in_len) return 1;
-    ssize_t n = v2_read_some(0, (char *)in_buf, in_next);
-    in_next = in_next < sizeof in_first ? in_next * 2 : sizeof in_first;
+    ssize_t n = v2_read_some(0, (char *)in_buf, sizeof in_first);
     if (n < 0 && errno != EBADF) *err = errno;
     if (n <= 0) return 0; /* (Not open for reading: nothing comes, as in a run.) */
     in_pos = 0;
@@ -32,6 +56,7 @@ static int in_some(int *err) {
 /* What input() holds and has not given out: at most `most` bytes of it, taken, their place in *p. read_file("/dev/stdin")
  * and blocks (V2Prog) take it first. */
 size_t v2_stdin_take(size_t most, const uint8_t **p) {
+    in_resume();
     size_t n = in_len - in_pos;
     if (n > most) n = most;
     *p = in_buf + in_pos;
@@ -39,11 +64,10 @@ size_t v2_stdin_take(size_t most, const uint8_t **p) {
     return n;
 }
 
-/* n bytes that a block didn't use: they come next. (None: a file's position went back to here, and a line each now and
- * then shouldn't read a whole chunk each time.) */
+/* n bytes that a block didn't use: they come next. */
 void v2_stdin_give(const uint8_t *p, size_t n) {
+    in_resume();
     size_t left = in_len - in_pos;
-    if (!n) in_next = 4096;
     if (n > in_pos) {
         unsigned char *to = n + left > in_cap ? v2_alloc(in_cap = n + left) : in_buf;
         memmove(to + n, in_buf + in_pos, left);

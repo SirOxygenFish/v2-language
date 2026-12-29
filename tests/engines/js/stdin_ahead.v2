@@ -1,0 +1,76 @@
+// requires: js
+// What a block has not used of standard input is there for whoever reads next (INTERNALS 9.9, 14.4), also when it leaves
+// something open, or waits for something else while more is there.
+@js names {
+    const rl = require("readline").createInterface({ input: process.stdin })
+    const wait = () => new Promise((r) => setTimeout(r, 10))
+    const ask = () => new Promise((r) => rl.question("", r))
+    async function two(until) {
+        const got = []
+        for await (const line of rl) {
+            got.push(line)
+            await wait()
+            if (line === until) return got
+        }
+        return got
+    }
+    @export { ask, wait, two }
+}
+import { ask, wait, two } from names
+
+// An open readline takes a line only while it asks: a question, a 'line' listener, a loop.
+print("asked", ask())
+wait()
+print("v2", input())
+print("asked", ask(), "loop", two("5"), "v2", input())
+print("one", @js {
+    const rl = require("readline/promises").createInterface({ input: process.stdin })
+    const one = async () => { const a = await rl.question(""); await new Promise((r) => setTimeout(r, 10)); return a }
+    one()
+})
+wait()
+print("v2", input())
+@js {
+    // Nobody waits any more, and it is open: the block is done.
+    const rl = require("readline").createInterface({ input: process.stdin })
+    rl.question("", (a) => { console.log("callback", a); setTimeout(() => rl.question("", (b) => console.log("later", b)), 10) })
+}
+print("v2", input())
+
+// Reads of a part of what is there.
+print("readable", [@js { new Promise((r) => process.stdin.once("readable", () => r(String(process.stdin.read(3))))) }])
+print("read", @js { process.stdin.read() })
+print("readSync", [@js {
+    const b = Buffer.alloc(3)
+    new Promise((r) => setTimeout(() => r(b.toString("utf8", 0, require("fs").readSync(0, b))), 10))
+}])
+print("promisify", @js { require("util").promisify(require("fs").read)(0, Buffer.alloc(3), 0, 3, null).then((o) => [o.bytesRead, String(o.buffer)]) })
+print("readvSync", @js { const two = [Buffer.alloc(1), Buffer.alloc(2)]; [require("fs").readvSync(0, two), String(Buffer.concat(two))] })
+print("both", @js {
+    const got = []
+    new Promise((r) => {
+        process.stdin.once("data", (b) => { process.stdin.pause().unshift(b.subarray(3)); got.push("data " + b.subarray(0, 3)); r(got) })
+        require("fs").read(0, Buffer.alloc(3), 0, 3, null, (e, n, b) => got.push("read " + b))
+    })
+})
+print("v2", input())
+
+// A V2 function reads while JavaScript waits.
+let next = () => input()
+print(@js(next) {
+    const got = []
+    const rl = require("readline").createInterface({ input: process.stdin })
+    new Promise((r) => {
+        rl.on("line", (l) => { got.push(l, "v2 " + next()); if (got.length === 4) { rl.close(); r(got) } })
+    })
+})
+
+// A \r alone ends a line for readline, and not for V2.
+print([ask(), ask(), ask()], [input()])
+print("rest", [ask(), input()])
+try { ask() } catch e { print(e.message) }
+try {
+    @js { new Promise((r) => require("readline").createInterface({ input: process.stdin }).question("", r)) }
+} catch e {
+    print(e.message)
+}

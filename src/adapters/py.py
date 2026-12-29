@@ -521,6 +521,8 @@ if __name__ == "__main__":
 
     _byte_streams = []
 
+    _signals = signal.valid_signals()
+
     class Input(io.RawIOBase):
         """What sys.stdin reads: V2's standard input, of which V2's input() and every block take what
         comes next (9.9). Python's own streams are over it."""
@@ -543,64 +545,90 @@ if __name__ == "__main__":
         def readinto(self, b):
             if not self.held and not self.dry:
                 self.used = True
-                # A forked child reads fd 0 itself, as what a block starts does.
-                self.held = os.read(0, len(b)) if forked[0] or self.target is None else self.next()
+                if forked[0] or self.target is None:
+                    self.held = os.read(0, len(b))  # a forked child reads fd 0 itself, as what a block starts does
+                elif not (_input_ready and self.ask("ready")):
+                    what = b""
+                    try:
+                        if _input_ready:
+                            # Waits here, not in V2: a signal's handler may end the wait (signal.alarm).
+                            _input_ready.poll()
+                        what = "some"
+                    finally:
+                        self.ask(what)  # (nothing given back ends the wait for V2 too)
             n = min(len(b), len(self.held))
             b[:n], self.held = self.held[:n], self.held[n:]
             return n
 
-        def next(self):
-            came = self.ask("ready") if _input_ready else None
-            if came is None:
-                what = b""
-                try:
-                    if _input_ready:
-                        # Waits here, not in V2: a signal's handler may end the wait (signal.alarm).
-                        _input_ready.poll()
-                    what = "some"
-                finally:
-                    came = self.ask(what)  # (nothing given back ends the wait for V2 too)
-            return came
-
         def ask(self, what):
+            """What V2 gives goes to `held`: whether it said anything."""
             if threading.get_ident() != DISPATCH:
                 raise OSError("a block reads standard input only in the thread that V2 called it on: read it there, "
                               "and give the other threads what they need")
-            return host_call(self.target, (what,), {}, "sys.stdin")
+            # A handler that raises, as for a time limit, runs after it: what came would be lost with it.
+            was = signal.pthread_sigmask(signal.SIG_BLOCK, _signals)
+            try:
+                came = host_call(self.target, (what,), {}, "sys.stdin")
+                self.held = came or b""
+                return came is not None
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, was)
 
     class Reader(io.BufferedReader):
         """sys.stdin.buffer."""
 
-        last = b""  # what sys.stdin took of it last, after what its decoder can have kept of the one before
+        lines = False  # it is read a line at a time
 
         def read1(self, size=-1):
-            b = io.BufferedReader.read1(self, size)
-            self.last = self.last[-4:] + b
-            return b
+            if self.lines and size:
+                came = self.peek(1)
+                end = came.find(b"\n") + 1 or len(came)
+                size = min(size, end) if size > 0 else end
+            return io.BufferedReader.read1(self, size)
 
         def close(self):
             """It stays open for the blocks to come, also when a stream that a block put over it is gone."""
 
+    class Text(io.TextIOWrapper):
+        """sys.stdin. What it reads ahead can go back as the bytes that came, as long as it reads as it was made to. When a
+        block reads below it, or changes how it reads, nothing is read ahead any more."""
+
+        def _by_line(self):
+            if _input.used and not _reader.lines:
+                _input.held = unread()
+            _reader.lines = True
+
+        @property
+        def buffer(self):
+            self._by_line()
+            return super().buffer
+
+        def detach(self):
+            self._by_line()
+            return super().detach()
+
+        def reconfigure(self, **how):
+            super().reconfigure(**how)
+            self._by_line()
+
+    def unread():
+        """What sys.stdin's streams hold and no code has read, taken from them."""
+        _input.dry = True
+        below = _reader.read()
+        try:
+            text = _stdin.read()
+            return (text and text.encode(_stdin.encoding, _stdin.errors).removeprefix(codecs.BOM_UTF8) or b"") + below
+        except ValueError:  # a block has detached it
+            return below
+        finally:
+            _input.dry = False
+
     def give_back():
-        """What sys.stdin's streams hold and no code has read goes back to V2, before V2 goes on: it comes next for
-        whoever reads then (9.9)."""
+        """What no code has read goes back to V2, before V2 goes on: it comes next for whoever reads then (9.9)."""
         if not _input.used:
             return
-        _input.used, _input.dry = False, True
-        below, last = _reader.read(), _reader.last
-        try:
-            rest = _stdin.read().encode(_stdin.encoding, _stdin.errors)
-        except ValueError:  # a block has detached it
-            rest = b""
-        if rest and b"\r" in last:
-            # The end of `last` that reads so: its \r\n and \r came as \n.
-            was, at = None, len(last) - len(rest)
-            while at != was:
-                was, at = at, len(last) - len(rest) - last.count(b"\r\n", max(at, 0))
-            came = last[at - (last[at - 1:at + 1] == b"\r\n"):]
-            if came.replace(b"\r\n", b"\n").replace(b"\r", b"\n") == rest:
-                rest = came
-        rest, _input.held, _input.dry = rest + below + _input.held, b"", False
+        _input.used = False
+        rest, _input.held = unread(), b""
         if rest:
             # The frame being made keeps what it counted and pinned.
             counted, pinned = _counted[:], _pinned[:]
@@ -643,7 +671,7 @@ if __name__ == "__main__":
     _input = Input()
     _reader = Reader(_input)
     # As Python makes it, but any bytes can be read, and given back as they were.
-    sys.stdin = _stdin = io.TextIOWrapper(_reader, "utf-8", "surrogateescape")
+    sys.stdin = _stdin = Text(_reader, "utf-8", "surrogateescape", "\n")
     _stdin.mode = "r"
     sys.__stdout__, sys.__stderr__, sys.__stdin__ = sys.stdout, sys.stderr, sys.stdin
 

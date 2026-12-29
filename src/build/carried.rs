@@ -260,9 +260,10 @@ pub struct V2Prog {
     /// its value in `*out`.
     top: Option<unsafe extern "C" fn(u32, *const c_char, usize, *mut V2Buf) -> c_int>,
     /// What `input()` has read of stdin and not given out (5.10): at most so many bytes of it, taken, and their place;
-    /// and bytes that come next, before what is left.
+    /// bytes that come next, before what is left; and a file's position put back to it (`stdin::settle`).
     stdin_take: Option<unsafe extern "C" fn(usize, *mut *const u8) -> usize>,
     stdin_give: Option<unsafe extern "C" fn(*const u8, usize)>,
+    stdin_settle: Option<unsafe extern "C" fn() -> c_int>,
 }
 
 /// `v2_carried(host, prog, argc, argv, stack, early)`: the program run on this thread, whose
@@ -1288,6 +1289,12 @@ pub fn stdin_give(back: &[u8]) -> bool {
     // SAFETY: the compiled code's function, which copies them.
     unsafe { give(back.as_ptr(), back.len()) };
     true
+}
+
+/// `stdin::settle` for what the compiled code holds; `None`: not a built program.
+pub fn stdin_settle() -> Option<bool> {
+    // SAFETY: the compiled code's function, which takes nothing.
+    prog().stdin_settle.map(|settle| unsafe { settle() } != 0)
 }
 
 /// `f` run with one more of this runtime's records (`Interp::run_for`), pushed when the compiled

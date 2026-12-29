@@ -423,15 +423,17 @@ let dry = false; // the reader that `feed` calls is told of the end
 const readers = []; // callbacks that wait for input while the event loop goes on
 let hungry = false; // process.stdin waits for some
 let stdinStream = null;
-let listeners = null; // who takes what it reads; null: to be looked up
+const prompts = new Set(); // readline's interfaces over it
+let others = null; // how many else take what it reads; null: to be counted
 let stopWaiting = () => {};
 let ticking = false; // a `feed` is on its way that stopWaiting doesn't call off
 let turns = 0;
 let told = false; // V2 knows that this waits, and doesn't time it (8.5)
+let ended = false; // the request that runs has come to the end of the input
 let readsOn = null; // a block that isn't done: how many read before it, and what ends its wait
 
-// How many read standard input: calls of fs, and listeners of process.stdin.
-const reads = () => readers.length + (stdinStream && !stdinStream.destroyed && !stdinStream.readableEnded ? takers(stdinStream).count : 0);
+// How many read standard input: calls of fs, and process.stdin's readlines and listeners.
+const reads = () => readers.length + (stdinStream && !stdinStream.destroyed && !stdinStream.readableEnded ? prompts.size + takers(stdinStream) + enders(stdinStream) : 0);
 
 function readOn(before) {
   // Node ends a script when what it started has ended too. So an action block is done when it has read what it wants, as
@@ -454,8 +456,18 @@ function ask(what) {
   return stdinFn ? hostCall(stdinFn, [what], 'stdin') : NONE;
 }
 
-// Whether there is some to use, waiting for it: not at the end of the input.
-const more = () => held.length > 0 || (!dry && (held = ask('some')).length > 0);
+function more() {
+  // Whether there is some to use, waiting for it: not at the end of the input.
+  if (!held.length && !dry) {
+    rawMode(true);
+    held = ask('some');
+    readAgain();
+  }
+  return held.length > 0;
+}
+
+// Who waits while V2, or a readSync, has read gets what is left of that first.
+const readAgain = () => (hungry || readers.length) && soon();
 
 function soon() {
   // In a turn of its own: what the last bytes led to (a reply, rl.close()) comes before the next ones are taken. That is a
@@ -469,14 +481,15 @@ function soon() {
 }
 const feedAfterPromises = () => process.nextTick(feed);
 
-function feed(ended) {
+function feed(atEnd) {
   // The next bytes, or the end, for whoever waits. Between two requests V2 answers nothing: the next one calls soon().
   ticking = false;
   stopWaiting();
   const reader = readers.length ? readers[0] : hungry && fed(stdinStream) ? give : null;
   if (!stack.length) return;
+  rawMode(true); // before V2 shows the prompt; and off once readline asks no more
   let failed = null;
-  if (!reader || held.length || ended) {
+  if (!reader || held.length || atEnd) {
     if (told) ask(NONE); // the wait is over
     if (!reader) return;
   } else {
@@ -484,6 +497,7 @@ function feed(ended) {
       const b = ask('ready');
       if (b === null) {
         told = true;
+        rawMode(true); // (not done above in the terminal's background, where V2 has stopped: it is in front now)
         return void wait();
       }
       held = b;
@@ -494,11 +508,12 @@ function feed(ended) {
   if (reader === give) hungry = false;
   else readers.shift();
   dry = !held.length;
+  ended ||= dry;
   try {
     reader(failed);
   } finally {
     dry = false;
-    if (readers.length) soon();
+    readAgain();
     readLess();
   }
 }
@@ -512,7 +527,7 @@ function wait() {
     fd = fs.openSync('/proc/self/fd/0', O_RDONLY | O_NONBLOCK | O_NOCTTY);
     const s = rawIsatty(fd) ? new tty.ReadStream(fd) : new (require('net').Socket)({ fd, readable: true, writable: false });
     const came = (b) => {
-      held = b;
+      held = b; // (nothing was: what gets some meanwhile ends this wait)
       feed();
     };
     // (Ctrl+D is an end that is read once.)
@@ -526,34 +541,103 @@ function wait() {
   }
 }
 
-function takers(r) {
-  // How many take what process.stdin reads, and whether one is readline. (A closed one leaves its decoder of keys there.)
-  if (listeners) return listeners;
-  const keys = r.listenerCount('keypress') > 0;
-  const data = r.listeners('data').filter((f) => keys || !/'keypress'/.test(f));
-  const count = r.listenerCount('readable') + r.listenerCount('end') + data.length - r.ownListeners;
-  return (listeners = { count, byLine: !r.isTTY && (keys || data.some((f) => /kNormalWrite/.test(f))) });
+// How many take what process.stdin reads, and how many wait for its end, besides readline, which does each once. (Its decoder of
+// keys stays when it has gone.)
+const takers = (r) => (others ??= r.listeners('data').filter((f) => !/'keypress'/.test(f)).length + r.listenerCount('keypress') + r.listenerCount('readable') - prompts.size);
+const enders = (r) => r.listenerCount('end') - r.ownEnds - prompts.size;
+
+// Left flowing without any (`once('data')`), it would drop what it gets, as readline does while it asks for nothing.
+const fed = (r) =>
+  !r.destroyed && (r.readableFlowing === null || r.listenerCount('readable') > 0 || (r.readableFlowing && (takers(r) > 0 || asked() || (!prompts.size && enders(r) > 0))));
+let question = null; // who waits for the answer to rl.question
+const loops = new WeakMap(); // whether the `for await` over an interface's lines waits for one
+function asked() {
+  for (const rl of prompts) {
+    const loop = loops.get(rl);
+    const listeners = rl.listenerCount('line') - (loop ? 2 : 0); // the loop's, and the one that forPrompts adds
+    if (listeners > 0 || (listeners === 0 && loop?.waits) || !question || question.call(rl)) return true;
+  }
+  return false;
 }
 
-// Left flowing without any (`once('data')`), it would drop what it gets.
-const fed = (r) => !r.destroyed && (r.readableFlowing === null || r.listenerCount('readable') > 0 || (r.readableFlowing && takers(r).count > 0));
+function forPrompts() {
+  // Readline tells which interfaces are over process.stdin, and when one asks.
+  const { prototype } = require('readline').Interface;
+  question = Object.getOwnPropertyDescriptor(prototype, '_questionCallback')?.get;
+  const both = Object.getPrototypeOf(prototype); // readline/promises has it too
+  Object.defineProperty(both, 'input', {
+    configurable: true,
+    set(value) {
+      Object.defineProperty(this, 'input', { value, configurable: true, enumerable: true, writable: true });
+      if (!value || value !== stdinStream) return;
+      prompts.add(this);
+      this.on('newListener', look).once('close', () => {
+        prompts.delete(this);
+        for (const other of prompts) if (!other.paused) value.resume(); // it has paused process.stdin for all
+      });
+    },
+  });
+  const { prompt, [Symbol.asyncIterator]: lines } = both;
+  both.prompt = function () {
+    prompt.apply(this, arguments);
+    if (prompts.has(this)) look();
+  };
+  both[Symbol.asyncIterator] = function () {
+    // Node's own takes lines ahead while the loop's body waits, which a `break` would lose.
+    const loop = lines.call(this);
+    if (prompts.has(this) && !loops.has(this)) {
+      const { next } = loop;
+      const its = { waits: false };
+      loop.next = () => {
+        its.waits = true;
+        readAgain();
+        return next.call(loop);
+      };
+      loops.set(this, its);
+      this.on('line', () => (its.waits = false));
+    }
+    return loop;
+  };
+}
+
+function look() {
+  // Who reads process.stdin may have changed.
+  others = null;
+  readLess();
+  if (hungry) {
+    soon();
+    if (told && stack.length) ask(NONE); // V2 times what comes after an rl.close()
+  }
+  others = null; // (a new listener isn't there yet)
+}
 
 function give(failed) {
   // To process.stdin: the next chunk, and to readline the next line, as it would drop those after the last one asked for.
   const r = stdinStream;
   if (failed) return void r.destroy(failed);
   if (dry) return void r.push(null);
-  const chunk = held.subarray(0, (takers(r).byLine && held.indexOf(10) + 1) || held.length);
+  let chunk = held;
+  if (prompts.size) {
+    let end = 0;
+    while (end < held.length && held[end] !== 10 && held[end] !== 13) end++;
+    if (held[end] === 13 && end === held.length - 1 && !r.isTTY) {
+      const b = ask('ready') ?? ask(NONE); // its \n, if that is there
+      if (b?.length) held = Buffer.concat([held, b]);
+    }
+    if (held[end] === 13 && held[end + 1] === 10) end++;
+    chunk = held.subarray(0, end + 1);
+  }
   held = held.subarray(chunk.length);
-  const asked = r.isTTY && chunk.includes(3) && r.listeners('keypress').some((f) => /kTtyWrite/.test(f)) && takers(r).count;
+  const stopped = r.isTTY && chunk.includes(3) && [...prompts].filter((rl) => !rl.listenerCount('SIGINT'));
   try {
     r.push(chunk);
   } catch (e) {
     r.read(0); // a listener's error ends Node, but not this worker: the stream asks for more, as after any chunk
     throw e;
   }
+  if (!r.readableFlowing && !r.readableLength) r.read(0); // a part of a character is no 'readable'
   // Ctrl+C is a key at readline's prompt, which it closes, and a script of Node's ends then: V2 stops, as by any other.
-  if (takers(r).count < asked) rawKill.call(process, process.ppid, 'SIGINT');
+  if (stopped && stopped.some((rl) => !prompts.has(rl))) rawKill.call(process, process.ppid, 'SIGINT');
 }
 
 function inputStream() {
@@ -577,17 +661,12 @@ function inputStream() {
     r.ref = r.unref = () => r;
   }
   r.fd = 0;
-  Object.defineProperty(r, 'ownListeners', { value: r.listenerCount('data') + r.listenerCount('end') });
-  const look = () => {
-    listeners = null;
-    readLess();
-    if (!hungry) return;
-    soon();
-    if (told && stack.length) ask(NONE); // V2 times what comes after an rl.close()
-  };
+  Object.defineProperty(r, 'ownEnds', { value: r.listenerCount('end') });
   for (const event of ['newListener', 'removeListener', 'resume', 'pause', 'close']) r.on(event, look);
+  if (question === null) forPrompts();
+  prompts.clear();
   hungry = false;
-  listeners = null;
+  others = null;
   return (stdinStream = r);
 }
 
@@ -605,9 +684,9 @@ function inBackground() {
   }
 }
 
-// In raw mode, which readline sets while it is open, Enter ends no line and Ctrl+C stops nothing: it is JavaScript's only while
-// that runs.
-const rawMode = (on) => stdinStream?.isRaw && stdinStream._handle?.setRawMode(on);
+// In raw mode, which readline sets while it is open, Enter ends no line and Ctrl+C stops nothing: it is on only while JavaScript
+// reads, and for readline only while that asks.
+const rawMode = (on) => stdinStream?.isRaw && stdinStream._handle?.setRawMode(on && (!prompts.size || fed(stdinStream)));
 
 function giveBack() {
   rawMode(false);
@@ -626,8 +705,10 @@ function giveBack() {
   if (held.length) rest.push(held);
   if (!rest.length) return;
   held = NONE;
+  const back = Buffer.concat(rest);
+  if (r?.isTTY) for (let i = 0; (i = back.indexOf(13, i)) >= 0; ) back[i] = 10; // Enter in raw mode
   const frame = [pinned, counted]; // of the reply that is made already
-  ask(Buffer.concat(rest));
+  ask(back);
   [pinned, counted] = frame;
 }
 
@@ -730,6 +811,7 @@ for (const name of ['read', 'readv']) {
     });
     soon();
   };
+  for (const key of Object.getOwnPropertySymbols(raw)) fs[name][key] = raw[key]; // what util.promisify looks for
 }
 const rawReadFile = fs.readFile;
 fs.readFile = function (file, options, cb = options) {
@@ -744,11 +826,6 @@ fs.readFile = function (file, options, cb = options) {
   };
   readers.push(next);
   soon();
-};
-const rawReadFileLater = fs.promises.readFile;
-fs.promises.readFile = function (file, options) {
-  if (file !== '/dev/stdin') return rawReadFileLater.apply(fs.promises, arguments);
-  return new Promise((resolve, reject) => fs.readFile(file, options, (e, data) => (e ? reject(e) : resolve(data))));
 };
 for (const name of ['writeFileSync', 'appendFileSync']) {
   const raw = fs[name];
@@ -868,7 +945,8 @@ process.exit = function (code) {
 };
 
 // 4. The host owns Ctrl+C; errors with no call to attach to are printed and the worker goes on.
-process.on('SIGINT', () => {});
+// Raised by the block's own code: a library that keeps the terminal in raw mode does it for the key Ctrl+C.
+process.on('SIGINT', () => rawKill.call(process, process.ppid, 'SIGINT'));
 // Ctrl+Z at readline's prompt is a key there (raw mode), and it stops its own process: that is V2, which stops its workers
 // and goes on with them.
 const rawKill = process.kill;
@@ -1506,7 +1584,7 @@ function hostCall(target, args, name) {
     return serveSync(frame.id);
   } finally {
     stack.pop();
-    if (target !== stdinFn) rawMode(true);
+    if (target !== stdinFn) readAgain();
   }
 }
 
@@ -2696,17 +2774,20 @@ async function handle(m) {
   // A request; at depth 1 its Promise may be awaited, deeper it can't (9.8).
   const entry = { kind: 'request', id: m.id };
   stack.push(entry);
-  rawMode(true);
-  // An earlier block's rl.close() left it paused: it is as new, for a 'data' listener to start it.
-  if (stdinStream?.readableFlowing === false && !takers(stdinStream).count) stdinStream.readableFlowing = null;
-  if (hungry || readers.length) soon(); // a listener or a read that an earlier block left
+  if (stdinStream && !prompts.size && !takers(stdinStream)) {
+    // Whatever an earlier block did with it, as an rl.close() or a read(), it is as new.
+    stdinStream.readableFlowing = null;
+    stdinStream._readableState.reading = hungry = false;
+  }
+  readAgain(); // for a listener or a read that an earlier block left
+  ended = false;
   let onDry = null;
   try {
     let result = HANDLERS[m.t](m);
     if (isThenable(result)) {
       const dry = new Promise((_, reject) => {
         const what = m.t === 'load' ? "the block's value" : 'the result';
-        const never = () => reject(new Fail('Error', `${what} is a Promise that can never settle: nothing is left for it to wait on`));
+        const never = () => reject(new Fail('Error', `${what} is a Promise that can never settle: ${ended ? 'standard input has ended, and ' : ''}nothing is left for it to wait on`));
         onDry = () => (readsOn ? readsOn.done() : never());
         process.once('beforeExit', onDry);
       });
@@ -2725,7 +2806,6 @@ async function handle(m) {
 function handleSync(m) {
   const entry = { kind: 'request', id: m.id };
   stack.push(entry);
-  rawMode(true);
   try {
     const result = HANDLERS[m.t](m);
     reply(m, result);

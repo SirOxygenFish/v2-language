@@ -1028,9 +1028,16 @@ of the input.
 A compiled block that runs as a program ([11.4](#114-compiled-action-blocks-run-a-program)) and a
 `run` language ([13.1](#131-run-execute-a-file)) get what comes next as their standard input. So does
 a program that a block starts (`subprocess`, `child_process`), but it misses what the block has read
-ahead, and from a pipe what V2 has: read that in the block and pass it on. What a program reads ahead
-itself, as C's `fgets` does from a pipe, is gone for what comes after it. The prompts of git, ssh and
-sudo fail at once in a block, as they ask the terminal itself, which a block's programs don't have.
+ahead, and from a pipe what V2 has: read that in the block and pass it on. So does code that opens the
+input itself, as `open(0)`, `os.read(0, n)`, `createReadStream("/dev/stdin")` and `fs.promises` do; by
+its path a file starts at its first line again. What a program reads ahead itself, as C's `fgets` does
+from a pipe, is gone for what comes after it, and so is what a language has read when it crashes or
+`call_timeout` stops it. The prompts of git, ssh and sudo fail at once in a block, as they ask the
+terminal itself, which a block's programs don't have.
+
+A program that needs no input can still take it: ffmpeg or ssh, started for each line of an `input()`
+loop, gets the lines after it. Give such a program none: `stdin=subprocess.DEVNULL` in Python,
+`stdio: ["ignore", "inherit", "inherit"]` in JavaScript, `< /dev/null` in a shell.
 
 ### 4.7 Labels
 
@@ -2652,11 +2659,12 @@ that each hold the rest of a list (`f(xs[1:])`) or an error they caught (it hold
 (4 GB) first, which the error then says; how deep that is differs between a script's first run and a
 built program, which a script without blocks is from its second run on.
 
-A call that runs past `call_timeout` raises `TimeoutError`. Only time spent in that language
-counts: its clock stops while it waits on a V2 function or another language it called, and, in a
-language with a worker, for standard input. For a language with a worker that stops the worker for the
-rest of the run, so later uses of the language raise `LangCrashError`; stopping the worker also stops
-the processes it started (a multiprocessing pool). For a request that may hang, use the language's own
+A call that runs past `call_timeout` raises `TimeoutError`. Only time spent in that language counts:
+its clock stops while it waits on a V2 function or another language it called, and, in a language
+with a worker, for standard input read in the language's own ways ([4.6](#46-output-and-input)), not
+in a program that it started. For a language with a worker that stops the worker for the rest of the
+run, so later uses of the language raise `LangCrashError`; stopping the worker also stops the
+processes it started (a multiprocessing pool). For a request that may hang, use the language's own
 timeout, which you can retry: `urlopen(url, timeout=5)`,
 `fetch(url, { signal: AbortSignal.timeout(5000) })`.
 
