@@ -2774,6 +2774,15 @@ fn stopped(pid: u32) -> bool {
     state(pid).is_some_and(|s| s.0 == 'T')
 }
 
+/// Whether `v2` and its children do nothing but wait: every thread of theirs sleeps, ten looks in a row.
+fn idle(v2: u32) -> bool {
+    (0..10).all(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        let threads = std::iter::once(v2).chain(children(v2)).flat_map(|p| names_in(Path::new(&format!("/proc/{p}/task"))));
+        threads.filter_map(|t| state(t.parse().unwrap())).all(|s| s.0 == 'S')
+    })
+}
+
 fn children(pid: u32) -> Vec<u32> {
     names_in(Path::new("/proc")).iter().filter_map(|n| n.parse().ok()).filter(|&p| state(p).is_some_and(|s| s.1 == pid)).collect()
 }
@@ -3539,13 +3548,15 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
             panic!("{case}: {why}");
         };
         if case.ends_with("stdout to a file") {
-            // The prompt is in the file and echo is off: v2 reads.
+            // The prompt is in the file and echo is off: v2 reads. (With getpass once Python has asked for a line, which is a
+            // moment later: only then does V2 know that a block has changed the terminal.)
             while pty.flags()[3] & libc::ECHO != 0 || std::fs::read_to_string(&out).unwrap_or_default() != "Password: " {
                 if Instant::now() > deadline {
                     stop(&mut pty, &mut child, "no prompt with echo off", &mut seen);
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
+            assert!(wait_until(20, || idle(child.id())), "{case}: v2 doesn't wait");
             pty.master.write_all(b"\x03").unwrap();
         }
         let Some(status) = pty.wait(&mut child, &mut seen, deadline) else {
@@ -3733,8 +3744,9 @@ fn ctrl_c_at_readlines_prompt_stops_v2() {
             if name == "own" {
                 typed(&mut pty, "not yet", b"Ada\n");
             }
-            let status = pty.wait(&mut child, &mut seen, deadline).unwrap_or_else(|| panic!("{name}, built: {built}: v2 didn't end"));
+            let status = pty.wait(&mut child, &mut seen, deadline);
             let shown = String::from_utf8_lossy(&seen);
+            let status = status.unwrap_or_else(|| panic!("{name}, built: {built}: v2 didn't end: {}", shown.escape_debug()));
             if ["own", "cancel", "key", "menu", "key_menu"].contains(&name) {
                 let a_key = shown.contains("key 3") == ["key", "menu", "key_menu"].contains(&name);
                 assert!(status.success() && shown.contains("goes on") && a_key, "{name}, built: {built}: {status:?}: {}", shown.escape_debug());
@@ -4131,13 +4143,16 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
         let deadline = Instant::now() + Duration::from_secs(30);
         let stop = |pty: &mut Pty, child: &mut Child, why: &str, seen: &mut Vec<u8>| {
             pty.reap(child, seen);
-            panic!("{case}: {why}: {}", String::from_utf8_lossy(seen).escape_debug());
+            panic!("{program:?}, {case}: {why}: {}", String::from_utf8_lossy(seen).escape_debug());
         };
         if case != "background" {
             if !pty.read_until(&mut seen, deadline, |s| find(s, b"Password: ").is_some()) {
                 stop(&mut pty, &mut child, "no prompt", &mut seen);
             }
-            // Ctrl+Z, typed.
+            // Ctrl+Z, typed once V2 and what it runs only wait. (The prompt can show a moment before V2 knows that a block has
+            // changed the terminal, or that its program has started.)
+            let v2 = children(child.id())[0];
+            assert!(wait_until(20, || idle(v2)), "{program:?}, {case}: v2 doesn't wait");
             pty.master.write_all(b"\x1a").unwrap();
         }
         if !pty.read_until(&mut seen, deadline, |s| find(s, b"fg\r\n").is_some()) {
@@ -4200,7 +4215,7 @@ print("v2", input("Again: "))
     std::fs::write(home.0.join("dies.v2"), dies).unwrap();
     let ends = "lang sh { run: \"sh {file}\" }\nprint(\"go\", input())\n@sh { stty -echo; printf 'Name: ' >&2; sleep 10 }\n";
     std::fs::write(home.0.join("ends.v2"), ends).unwrap();
-    let ctrl_z = [("Name: ", "\x1a"), ("stopped by SIGTSTP, echo=True icanon=True\r\nfg\r\n", "ada\r"), ("got ada\r\nv2 ended 0, echo=True icanon=True\r\n", "")];
+    let ctrl_z = [("Name: ", "\x1a"), ("stopped by SIGTSTP, echo=True icanon=True\r\nfg\r\n\x1b[1G\x1b[0JName: ", "ada\r"), ("got ada\r\nv2 ended 0, echo=True icanon=True\r\n", "")];
     let background = [("stopped by SIGTTIN, echo=False icanon=False\r\nfg\r\n", "1\r"), ("Name: ", "ada\r"), ("LangCrashError\r\nAgain: ", "bob\r"), ("bob\r\nv2 bob\r\nv2 ended 0, echo=True icanon=True\r\n", "")];
     let ctrl_c = [background[0], ("Name: ", "\x03"), ("v2 ended -2, echo=True icanon=True\r\n", "")];
     for (case, program, steps) in [("ctrl_z", "readline.v2", &ctrl_z[..]), ("background", "dies.v2", &background), ("background", "ends.v2", &ctrl_c)] {
@@ -10916,7 +10931,8 @@ fn ctrl_c_ends_a_containers_first_process() {
     for (kind, program) in built_kinds(&home, "ask") {
         let first = |args: &mut dyn Iterator<Item = &std::ffi::OsStr>| {
             let mut cmd = program_command(Path::new("unshare"), &home.0);
-            cmd.args(["-Urpf", "--kill-child"]).args(args).current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped());
+            // (An older unshare, as Ubuntu 22.04's, starts its program with SIGINT ignored, which V2 would keep.)
+            cmd.args(["-Urpf", "--kill-child", "env", "--default-signal=INT"]).args(args).current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped());
             cmd.spawn().unwrap()
         };
         if !first(&mut ["true".as_ref()].into_iter()).wait().unwrap().success() {
