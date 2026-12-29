@@ -5105,12 +5105,12 @@ fn a_loop_past_a_lists_end_in_a_copy_ends() {
     #include <string.h>
     void count(int *xs, int n) { for (int i = 0; i < n; i++) xs[i] = i; }
     // The block's own place in V2's memory (file 0, its first line, how many it has) names a file that V2 doesn't have then,
-    // and the heap's next block has no size, which free() finds with the heap's lock held.
+    // and the heap's next block, behind the 200 bytes or at times 16 more, has no size, which free() finds with the heap's lock held.
     void spoils(unsigned char *xs, int n) {
         char line[512]; unsigned long lo = 0, hi = 0; int found = 0; void *q[40];
         FILE *maps = fopen(\"/proc/self/maps\", \"r\");
         while (fgets(line, sizeof line, maps)) if (strstr(line, \"[heap]\")) sscanf(line, \"%lx-%lx\", &lo, &hi);
-        fclose(maps);
+        fclose(maps); size_t malloc_usable_size(void *); n = malloc_usable_size(xs);
         for (uint32_t *p = (uint32_t *)lo; p + 3 < (uint32_t *)hi; p++) if (!p[0] && p[1] == 2 && p[2] == 19) { p[0] = 49928; found = 1; }
         printf(\"found %d\\n\", found); fflush(stdout);
         for (int i = 0; i < 40; i++) q[i] = malloc(n);
