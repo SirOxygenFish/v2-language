@@ -4150,7 +4150,7 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
                 stop(&mut pty, &mut child, "no prompt", &mut seen);
             }
             // Ctrl+Z, typed once V2 and what it runs only wait. (The prompt can show a moment before V2 knows that a block has
-            // changed the terminal, or that its program has started.)
+            // changed the terminal.)
             let v2 = children(child.id())[0];
             assert!(wait_until(20, || idle(v2)), "{program:?}, {case}: v2 doesn't wait");
             pty.master.write_all(b"\x1a").unwrap();

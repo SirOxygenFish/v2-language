@@ -117,12 +117,15 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
     let no_thread = |e| process::spawn_error(&argv[0], &e);
     // It reads on where V2 and the blocks before it stopped.
     let (stdin, held) = stdin::for_program();
-    let spawned = ChildProc::spawn(&Spawn { argv, env, stdin, stdout, stderr: Pipe::Piped, remove: &remove, keep: &[], cwd: None });
-    let mut child = spawned.inspect_err(|_| stdin::give(&held))?;
-    let relay = child.take_stdin().map(|to| Relay::start(to, held)).transpose().map_err(no_thread)?;
     if stdin == Pipe::Inherit {
-        lend_terminal(false);
+        lend_terminal(false); // (Before it starts: it may change the terminal's settings at once.)
     }
+    let spawned = ChildProc::spawn(&Spawn { argv, env, stdin, stdout, stderr: Pipe::Piped, remove: &remove, keep: &[], cwd: None });
+    let mut child = spawned.inspect_err(|_| {
+        stdin::give(&held);
+        terminal_back(false);
+    })?;
+    let relay = child.take_stdin().map(|to| Relay::start(to, held)).transpose().map_err(no_thread)?;
     // stderr: copied to V2's stderr as it comes, its last bytes kept.
     let err = child.take_stderr();
     let tee = process::spawn_helper(std::thread::Builder::new(), move || {
