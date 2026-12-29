@@ -58,13 +58,14 @@ Errors (err frames, INTERNALS 9.6):
   looks at the innermost 200 levels only. An error too large to send is a ConvertError.
 
 Stdio (INTERNALS 9.9): V2 starts Lua with the protocol on two pipes of its own, named in
-V2_VEP_FDS, fd 0 on the null device and fd 1 on V2's stderr; the adapter opens the pipes as
+V2_VEP_FDS, fd 0 on V2's stdin and fd 1 on V2's stderr; the adapter opens the pipes as
 /dev/fd/N. Lua has no dup2, so the language level is wrapped too: print, io.write, io.stdout and
-io.stderr send out frames; io.read, io.lines(), io.stdin and debug.debug raise; os.exit raises
-(e.data.exit_code); os.execute and io.popen children get stdin from the null device, stdout on
+io.stderr send out frames; io.read, io.lines() and io.stdin ask V2 for what comes next; os.exit raises
+(e.data.exit_code); os.execute and io.popen children get stdout on
 stderr and descriptors 3 to 9 closed (the protocol's, at 3 and 4, and this file's copies of them).
-Without V2_VEP_FDS (the conformance kit) the protocol is on stdin and stdout, and C modules writing
-fd 1 corrupt it. A coroutine can't yield while a call into V2 it made is still running.
+Without V2_VEP_FDS (the conformance kit) the protocol is on stdin and stdout, children get stdin from
+the null device, and C modules writing fd 1 corrupt it. A coroutine can't yield while a call into V2
+it made is still running.
 Releases: V2 function stubs are collected by Lua's GC; their release goes out before the next
 frame, and the adapter runs a full collection after a request once 64 stubs were made. A handle's
 object is the adapter's to keep until V2 releases it. At bye, Lua closes its state, so finalizers
@@ -81,7 +82,7 @@ local LIMIT = 64 * 1024 * 1024
 local MAXSAFE = 9007199254740991
 
 -- The protocol (9.9): on the two pipes V2_VEP_FDS names, else on stdin and stdout.
-local PROTO_IN, PROTO_OUT, FD_CLOSE = io.stdin, io.stdout, ""
+local PROTO_IN, PROTO_OUT, FD_CLOSE, CHILD_IN = io.stdin, io.stdout, "", " 0</dev/null"
 do
   local a, b = (os.getenv("V2_VEP_FDS") or ""):match("^(%d+),(%d+)$")
   if a and tonumber(a) > 2 and tonumber(b) > 2 then
@@ -91,7 +92,7 @@ do
       io.stderr:write("lua adapter: cannot open V2's protocol pipes: " .. tostring(ierr or oerr) .. "\n")
       os.exit(2, false)
     end
-    PROTO_IN, PROTO_OUT = i, o
+    PROTO_IN, PROTO_OUT, CHILD_IN = i, o, ""
     -- Children of os.execute and io.popen get none of them, nor the variable naming them. V2 puts
     -- the pipes at 3 and 4, and the copies io.open just made (5 and 6, unless LUA_INIT opened
     -- files first) stay open in children too, as Lua can't open a file that closes at exec: so
@@ -105,7 +106,6 @@ local HINT_BIG = "write it to a file and pass the file's path, or send it in par
 local function too_big(n, about)
   return string.format("value too large to send to V2 (%s%d MiB, limit 64 MiB)", about and "about " or "", (n + 1048575) // 1048576)
 end
-local STDIN_MSG = "blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg"
 
 local STACK = {}        -- "request" / "waiting" entries (INTERNALS 14.2)
 local OPEN = setmetatable({}, {__mode = "k"})   -- coroutine -> its calls into V2 still running
@@ -1074,6 +1074,7 @@ end
 -- Reverse calls (11.8, 13.6, 14.2)
 
 local serve  -- forward
+local give_back  -- forward
 
 local function error_from_err(r)
   local m = getmetatable(r) == RAWOBJ and r.map or {}
@@ -1092,6 +1093,7 @@ host_call = function(target, name, is_route, ...)
       .. " on Lua (a finalizer, or a function kept after its call returned); call V2 from the code V2 called,"
       .. " and return to V2 when done"), 0)
   end
+  give_back()
   local a = table.pack(...)
   local parts = {}
   local mark = #COUNTED
@@ -1168,6 +1170,104 @@ unit_target = function(unit, name)
     if v ~= nil then return v end
   end
   return make_same_stub(unit, name, nil)
+end
+
+------------------------------------------------------------------------------------------------
+-- Standard input (9.9): V2's input() and every block take what comes next of it. The bytes come from V2,
+-- through the function that `init` names, and what no code has read goes back before each reply and each
+-- call into V2.
+
+local STDIN = nil        -- that function, as a call's target
+local HELD, AT = "", 1   -- what V2 gave, and where in it what no code has read starts
+
+-- More of it, behind what is held: false at the end.
+local function more()
+  if not STDIN then return false end
+  local rest = HELD:sub(AT)
+  HELD, AT = "", 1   -- not to be given back by this call
+  local came = host_call(STDIN, "io.read", true, "some").data
+  HELD = rest .. came
+  return came ~= ""
+end
+
+give_back = function()
+  if AT > #HELD then return end
+  local rest = HELD:sub(AT)
+  HELD, AT = "", 1
+  host_call(STDIN, "io.read", true, setmetatable({data = rest}, BYTES_MT))
+end
+
+local function read_line(keep)
+  local from = AT
+  while true do
+    local at = HELD:find("\n", from, true)
+    if at then
+      local line = HELD:sub(AT, keep and at or at - 1)
+      AT = at + 1
+      return line
+    end
+    from = #HELD - AT + 2
+    if not more() then
+      local line = HELD:sub(AT)
+      AT = #HELD + 1
+      return line ~= "" and line or nil
+    end
+  end
+end
+
+-- `n` bytes, or up to the end.
+local function read_bytes(n)
+  local parts = {}
+  repeat
+    local part = HELD:sub(AT, AT + n - 1)
+    parts[#parts + 1], AT, n = part, AT + #part, n - #part
+  until n == 0 or not more()
+  return table.concat(parts)
+end
+
+-- A numeral, read as far as it can be one, as Lua itself does.
+local function read_number()
+  while true do
+    local from = HELD:find("%S", AT)
+    local to = #HELD
+    if from then
+      local digits = "^[+-]?0[xX]%x*%.?%x*"
+      local exponent = "^[pP][+-]?%d*"
+      if not HELD:find(digits, from) then digits, exponent = "^[+-]?%d*%.?%d*", "^[eE][+-]?%d*" end
+      to = select(2, HELD:find(digits, from))
+      if HELD:sub(from, to):gsub("0[xX]", ""):find("%x") then to = select(2, HELD:find(exponent, to + 1)) or to end
+    end
+    if to < #HELD or not more() then
+      AT = to + 1
+      return from and tonumber(HELD:sub(from, to))
+    end
+  end
+end
+
+-- file:read(...) of io.stdin: a value for each format, up to the first that finds none.
+local function read_formats(...)
+  local n = select("#", ...)
+  if n == 0 then return read_line(false) end
+  local got = {}
+  for i = 1, n do
+    local format = select(i, ...)
+    local count = math.tointeger(format)
+    if type(format) == "string" then count, format = nil, format:match("^%*?(.?)") end
+    if count then
+      got[i] = read_bytes(count)
+      if got[i] == "" and (count > 0 or AT > #HELD and not more()) then got[i] = nil end
+    elseif format == "l" or format == "L" then
+      got[i] = read_line(format == "L")
+    elseif format == "a" then
+      got[i] = read_bytes(math.maxinteger // 2)
+    elseif format == "n" then
+      got[i] = read_number()
+    else
+      error("bad argument #" .. i .. " to 'read' (invalid format)", 2)
+    end
+    if got[i] == nil then return table.unpack(got, 1, i) end
+  end
+  return table.unpack(got, 1, n)
 end
 
 ------------------------------------------------------------------------------------------------
@@ -1332,9 +1432,16 @@ end
 
 local HANDLERS = {}
 
+local function id_json(id)
+  if math.type(id) == "integer" then return string.format("%d", id) end
+  if id == nil then return "null" end
+  return raw_json(id)
+end
+
 HANDLERS.init = function(m)
   local root = m.map.project_root
   if type(root) == "string" then PROJECT_ROOT = root end
+  if getmetatable(m.map.stdin) == RAWOBJ then STDIN = '{"fn":' .. id_json(m.map.stdin.map.id) .. '}' end
   local argv = m.map.argv
   if getmetatable(argv) == RAWARR then   -- as in a script that Lua runs: arg[0] is its path
     G.arg = table.move(argv, 1, argv.n, 0, {})
@@ -1695,12 +1802,6 @@ end
 
 for _, f in pairs(HANDLERS) do HANDLER_FUNCS[f] = true end
 
-local function id_json(id)
-  if math.type(id) == "integer" then return string.format("%d", id) end
-  if id == nil then return "null" end
-  return raw_json(id)
-end
-
 local function dispatch(t, m)
   local idj = id_json(m.map.id)
   STACK[#STACK + 1] = "request"
@@ -1722,6 +1823,7 @@ local function dispatch(t, m)
     frame = '{"t":"err","id":' .. idj .. ',"error":' .. simple_err("MarshalError", too_big(#frame)) .. '}'
     after = nil
   end
+  give_back()
   send(frame)
   CALL_NAMES[#STACK] = nil
   STACK[#STACK] = nil
@@ -1794,13 +1896,14 @@ function FAKE_METHODS.write(self, ...)
   end
   return self
 end
-function FAKE_METHODS.read(self)
+function FAKE_METHODS.read(self, ...)
   if self.stream then return nil, "Bad file descriptor", 9 end
-  error(STDIN_MSG, 2)
+  return read_formats(...)
 end
-function FAKE_METHODS.lines(self)
+function FAKE_METHODS.lines(self, ...)
   if self.stream then error("file is not readable", 2) end
-  error(STDIN_MSG, 2)
+  local formats = table.pack(...)
+  return function() return read_formats(table.unpack(formats, 1, formats.n)) end
 end
 function FAKE_METHODS.flush(self)
   if BYE or STACK[#STACK] == "request" then out_flush(false) end
@@ -1849,13 +1952,13 @@ end
 io.popen = function(cmd, mode)
   mode = mode or "r"
   if type(cmd) == "string" then
-    cmd = (mode:sub(1, 1) == "w" and "exec 1>&2" or "exec 0</dev/null") .. FD_CLOSE .. "\n" .. cmd
+    cmd = "exec" .. (mode:sub(1, 1) == "w" and " 1>&2" or CHILD_IN) .. FD_CLOSE .. "\n" .. cmd
   end
   return REAL.popen(cmd, mode)
 end
 os.execute = function(cmd)
   if type(cmd) ~= "string" then return REAL.execute(cmd) end
-  return REAL.execute("exec 0</dev/null 1>&2" .. FD_CLOSE .. "\n" .. cmd)
+  return REAL.execute("exec 1>&2" .. CHILD_IN .. FD_CLOSE .. "\n" .. cmd)
 end
 os.exit = function(...)
   local code = ...
@@ -1865,7 +1968,6 @@ os.exit = function(...)
   error({message = "os.exit(" .. shown .. ") can't end V2's Lua worker; raise an error instead, or end the program"
     .. " with V2's exit(" .. n .. ")", exit_code = n}, 2)
 end
-debug.debug = function() error(STDIN_MSG, 2) end
 local real_yield = coroutine.yield
 coroutine.yield = function(...)
   if (OPEN[coroutine.running()] or 0) > 0 then

@@ -318,7 +318,7 @@ fn session(kit: &mut Kit, argv: &[String], snippets: &Map<String, Value>) -> Res
     println!("      caps: {caps:?}");
 
     // init (9.3)
-    let r = a.request(json!({"t": "init", "project_root": "/kit", "argv": ["/kit/kit.v2"], "caps": [], "terminals": {"stdout": null, "stderr": null}}), &mut no_calls)?;
+    let r = a.request(json!({"t": "init", "project_root": "/kit", "argv": ["/kit/kit.v2"], "caps": [], "terminals": {"stdout": null, "stderr": null}, "stdin": null}), &mut no_calls)?;
     kit.check("init answered with ret null", r.ret().and_then(|v| need(v.is_null(), || format!("value {v}"))));
 
     // An unknown t with an id (9.1).

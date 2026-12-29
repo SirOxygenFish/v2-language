@@ -1,14 +1,16 @@
 //! The V2 test harness (INTERNALS 22.2), run with `cargo test --test run`.
 //!
 //! Every `tests/**/*.v2` file outside a `fixtures/` folder is a test. It runs as `v2 <file>` from
-//! its own folder with a fresh temporary home, stdin from `<name>.in` (or an empty closed pipe),
-//! and stdout/stderr captured. Leading `//` header comments set expectations:
+//! its own folder with a fresh temporary home and stdout/stderr captured. Its stdin is `<name>.in`,
+//! once through a pipe and once the file itself, or an empty closed pipe without one. Leading `//`
+//! header comments set expectations:
 //!
 //! ```text
 //! // exit: 1                  expected exit code (default 0)
 //! // stderr: <text>           must appear in stderr; repeatable, matched in order
 //! // args: a b                arguments passed after the file name
 //! // timeout: 60              seconds before the test is killed (default 30)
+//! // stdin: file              `<name>.in` only as the file
 //! ```
 //!
 //! A `#!` first line comes before the header.
@@ -50,6 +52,9 @@ struct Header {
     stderr: Vec<String>,
     args: Vec<String>,
     timeout: u64,
+    /// Only as the file: a program that a block starts gets what V2 has read ahead of a file, not of a
+    /// pipe (9.9).
+    stdin_file: bool,
     requires: Vec<String>,
     /// Why the test's output differs when it is built (23.4): `V2_TEST_BUILD` skips it.
     built: Option<String>,
@@ -61,6 +66,7 @@ fn parse_header(src: &str) -> Result<Header, String> {
         stderr: Vec::new(),
         args: Vec::new(),
         timeout: DEFAULT_TIMEOUT_SECS,
+        stdin_file: false,
         requires: Vec::new(),
         built: None,
     };
@@ -82,6 +88,7 @@ fn parse_header(src: &str) -> Result<Header, String> {
             "timeout" => {
                 h.timeout = value.parse().map_err(|_| format!("bad `timeout:` header `{value}`"))?
             }
+            "stdin" if value == "file" => h.stdin_file = true,
             "requires" => h.requires = value.split_whitespace().map(String::from).collect(),
             "built" => h.built = Some(value.to_string()),
             _ => {} // an ordinary comment that happens to contain a colon
@@ -446,7 +453,8 @@ fn run_test(path: &Path, engines: &Engines, runtime: Option<&TempHome>) -> Outco
     if expected_out.is_none() && header.stderr.is_empty() {
         return Outcome::Fail("has neither a .out file nor a `stderr:` header".into());
     }
-    let stdin_data = std::fs::read(path.with_extension("in")).unwrap_or_default();
+    let input = path.with_extension("in");
+    let stdin_data = std::fs::read(&input).unwrap_or_default();
 
     let home = TempHome::new();
     if let Some(runtime) = runtime {
@@ -505,22 +513,26 @@ fn run_test(path: &Path, engines: &Engines, runtime: Option<&TempHome>) -> Outco
             cmd
         }
     };
-    cmd.args(&header.args)
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let spawned = cmd.spawn();
-    let output = spawned.map_err(|e| format!("cannot start v2: {e}")).and_then(|child| wait_with_timeout(child, stdin_data, Duration::from_secs(header.timeout)));
+    cmd.args(&header.args).current_dir(dir).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut outcome = Outcome::Pass;
+    let ways: &[bool] = if header.stdin_file { &[true] } else if input.is_file() { &[false, true] } else { &[false] };
+    for &as_file in ways {
+        cmd.stdin(if as_file { std::fs::File::open(&input).expect("the .in file opens").into() } else { Stdio::piped() });
+        let spawned = cmd.spawn();
+        let output = spawned.map_err(|e| format!("cannot start v2: {e}")).and_then(|child| wait_with_timeout(child, stdin_data.clone(), Duration::from_secs(header.timeout)));
+        outcome = output.map_or_else(Outcome::Fail, |o| judge(&header, expected_out.clone(), o));
+        if let Outcome::Fail(why) = &mut outcome {
+            if as_file {
+                why.push_str("\n(its stdin the file itself)");
+            }
+            break;
+        }
+    }
     // The built program goes however its run ended, one that couldn't start too.
     if let Some(out) = &built {
         let _ = std::fs::remove_file(out);
     }
-    let output = match output {
-        Ok(o) => o,
-        Err(e) => return Outcome::Fail(e),
-    };
-    judge(&header, expected_out, output)
+    outcome
 }
 
 /// A test's output against its expectations: without a `.out` file it prints nothing.
@@ -2494,7 +2506,7 @@ fn a_loss_that_a_blocks_error_hid_is_reported_at_the_end() {
 #[test]
 fn js_blocks_cannot_reach_the_protocol_through_dev_stdout() {
     // INTERNALS 9.9: the js worker's protocol is on pipes of its own, so /dev/stdout is
-    // the host's stderr and /dev/stdin the null device, as for Python.
+    // the host's stderr and /dev/stdin its stdin, as for Python.
     needs!("js");
     let src = "\
 print(\"start\")
@@ -3181,6 +3193,8 @@ fn an_interrupt_gives_the_terminal_back() {
     if needs("py") {
         let src = "@py {\n    import termios, time\n    a = termios.tcgetattr(2)\n    a[3] &= ~(termios.ECHO | termios.ICANON)\n    termios.tcsetattr(2, termios.TCSANOW, a)\n    print(\"\\x1b[?25l\", end=\"\")\n    print(\"ready\", flush=True)\n    time.sleep(30)\n}\n";
         cases.push(("py", src));
+        // At a prompt of a block (9.9), which gave the terminal back itself if the program ended otherwise.
+        cases.push(("py's getpass", "@py { import getpass; getpass.getpass(\"\\x1b[?25lready\") }\n"));
     }
     for (what, src) in cases {
         let home = home_with(&[("tty.v2", src)]);
@@ -3193,7 +3207,7 @@ fn an_interrupt_gives_the_terminal_back() {
         let mut seen = Vec::new();
         let ready = pty.read_until(&mut seen, Instant::now() + Duration::from_secs(30), |s| find(s, b"ready").is_some());
         let changed = pty.flags();
-        if !ready || (what == "py" && changed[3] & libc::ECHO != 0) {
+        if !ready || (what != "v2" && changed[3] & libc::ECHO != 0) {
             pty.reap(&mut child, &mut seen);
             panic!("{what}: the program never got ready with echo off: {}", String::from_utf8_lossy(&seen).escape_debug());
         }
@@ -3462,31 +3476,27 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
     // terminal (`TERMINAL_CHANGED`); with stdout a closed pipe the prompt can't be written: exit 141,
     // the settings put back first. The same for built programs, without blocks and with them (23.6,
     // 12.1.4's review: the closed pipe ended them with echo off; with blocks, input() turns echo
-    // off through the runtime the program carries).
-    let home = home_with(&[("stop.v2", "input(\"Password: \", echo: false)\nprint(\"not reached\")\n"), ("carried.v2", "if false {\n    @py {\n        pass\n    }\n}\ninput(\"Password: \", echo: false)\nprint(\"not reached\")\n")]);
-    for name in ["stop.v2", "carried.v2"] {
-        let (code, _, err) = build_in(&home.0, &home.0, &[name]);
-        assert_eq!(code, Some(0), "{name}: {err}");
+    // off through the runtime the program carries). The same for a block that waits for input with
+    // settings of its own (9.9): Python's getpass, and a JavaScript one that prints meanwhile.
+    needs!("py", "js");
+    let stop = "input(\"Password: \", echo: false)\nprint(\"not reached\")\n";
+    let getpass = "@py {\n    import getpass\n    print(\"Password: \", end=\"\")\n    getpass.getpass(\"\")\n}\nprint(\"not reached\")\n";
+    let keys = "@js {\n    process.stdin.setRawMode(true).on(\"data\", () => {})\n    setTimeout(() => console.log(\"late\"), 300)\n    new Promise(() => {})\n}\nprint(\"not reached\")\n";
+    let home = home_with(&[("stop.v2", stop), ("carried.v2", &format!("if false {{\n    @py {{\n        pass\n    }}\n}}\n{stop}")), ("getpass.v2", getpass), ("keys.v2", keys)]);
+    for name in ["stop.v2", "carried.v2", "getpass.v2", "keys.v2"] {
+        ok(build_in(&home.0, &home.0, &[name]));
     }
     let out = home.0.join("out.txt");
-    // The run, then the built programs: without blocks, and with them.
-    let programs = [None, Some("stop"), Some("carried")];
-    for (built, case) in programs.into_iter().flat_map(|b| ["stdout to a file", "stdout a closed pipe"].map(move |c| (b, c))) {
-        let case = match built {
-            Some(p) => format!("built {p}, {case}"),
-            None => case.to_string(),
-        };
+    let (to_file, closed) = ("stdout to a file", "stdout a closed pipe");
+    let asks = ["stop", "carried", "getpass"].map(|p| (p, to_file));
+    let ends = ["stop", "carried", "keys"].map(|p| (p, closed));
+    for ((program, case), built) in asks.into_iter().chain(ends).flat_map(|r| [(r, false), (r, true)]) {
+        let case = format!("{program}{}, {case}", if built { " built" } else { "" });
         let case = case.as_str();
         let mut pty = Pty::open(80, 24);
         let before = pty.flags();
-        let mut cmd = match built {
-            Some(p) => program_command(&home.0.join(p), &home.0),
-            None => v2_command(&home.0),
-        };
-        if built.is_none() {
-            cmd.arg("stop.v2");
-        }
-        cmd.current_dir(&home.0);
+        let mut cmd = if built { program_command(&home.0.join(program), &home.0) } else { v2_command(&home.0) };
+        cmd.args((!built).then(|| format!("{program}.v2"))).current_dir(&home.0);
         pty.attach(&mut cmd);
         if case.ends_with("stdout to a file") {
             cmd.stdout(std::fs::File::create(&out).unwrap());
@@ -3526,6 +3536,109 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
 }
 
 #[test]
+fn blocks_ask_on_a_terminal() {
+    // DOCS 4.6, INTERNALS 9.9: each language's own way to ask, Python's password prompt among them, and Ctrl+D, which ends the
+    // input of the one that asks and of nobody after it; and lines typed before they are asked for. A wait leaves nothing
+    // open in Node, which opens a terminal once more for each stream over it.
+    needs!("py", "js", "lua");
+    let src = r#"
+lang sh { run: "sh {file}" }
+print("v2", input("V2? "))
+print("py", @py { input("Python? ") })
+print("js", @js {
+    const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout })
+    const open = () => require("fs").readdirSync("/proc/self/fd").length
+    const before = open()
+    new Promise((r) => rl.question("JavaScript? ", (l) => { rl.close(); r([l, open() - before]) }))
+})
+print("lua", @lua { io.write("Lua? "); return io.read() })
+print("sh", @sh { printf "sh? " >&2; read a; echo "$a" })
+print("secret", @py { import getpass; getpass.getpass("Password? ") })
+print(@py {
+    lines = []
+    try:
+        while True:
+            lines.append(input("More? "))
+    except EOFError:
+        print()
+    lines
+})
+print("v2", input("V2 again? "))
+print(@py { input("Two? ") }, input())
+"#;
+    let typed = [
+        ("V2? ", "a\n"), ("Python? ", "b\n"), ("JavaScript? ", "c\n"), ("Lua? ", "d\n"), ("sh? ", "e\n"), ("Password? ", "s3cret\n"),
+        ("More? ", "one\n"), ("More? ", "\x04"), ("V2 again? ", "z\n"), ("Two? ", "x\ny\n"),
+    ];
+    let want = "V2? a\nv2 a\nPython? b\npy b\nJavaScript? c\njs [\"c\", 0]\nLua? d\nlua d\nsh? e\nsh e\nPassword? \nsecret s3cret\n\
+                More? one\nMore? \n[\"one\"]\nV2 again? z\nv2 z\nTwo? x\ny\nx y\n";
+    let home = home_with(&[("ask.v2", src)]);
+    ok(build_in(&home.0, &home.0, &["ask.v2"]));
+    for built in [false, true] {
+        let mut pty = Pty::open(80, 24);
+        let before = pty.flags();
+        let mut cmd = if built { program_command(&home.0.join("ask"), &home.0) } else { v2_command(&home.0) };
+        cmd.args((!built).then_some("ask.v2")).current_dir(&home.0);
+        pty.attach(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        let (mut seen, mut from) = (Vec::new(), 0);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        for (prompt, line) in typed {
+            if !pty.read_until(&mut seen, deadline, |s| find(&s[from..], prompt.as_bytes()).is_some()) {
+                pty.reap(&mut child, &mut seen);
+                panic!("built: {built}: no prompt {prompt:?}: {}", String::from_utf8_lossy(&seen).escape_debug());
+            }
+            from += find(&seen[from..], prompt.as_bytes()).unwrap() + prompt.len();
+            pty.master.write_all(line.as_bytes()).unwrap();
+        }
+        let status = pty.wait(&mut child, &mut seen, deadline);
+        // Node's readline draws its line with escape sequences (`ESC [ … letter`).
+        let shown: String = String::from_utf8_lossy(&seen).split("\x1b[").enumerate().map(|(i, part)| if i == 0 { part } else { part.trim_start_matches(|c: char| !c.is_ascii_alphabetic()).get(1..).unwrap_or("") }).collect();
+        assert_eq!(shown.replace('\r', ""), want, "built: {built}");
+        assert!(status.is_some_and(|s| s.success()) && pty.flags() == before, "built: {built}: {status:?}");
+    }
+}
+
+#[test]
+fn what_a_background_job_starts_leaves_the_terminal_to_the_shell() {
+    // INTERNALS 9.9, 17.3: in the background (`v2 x.v2 &`) a program, and what a block starts, would take what is typed for the
+    // shell without being stopped, as each is in a session of its own: they read nothing.
+    needs!("py");
+    let src = r#"
+lang sh { run: "sh {file}" }
+print([@sh { cat }])
+print(@py { import subprocess; subprocess.run(["cat"], stdout=subprocess.PIPE).stdout })
+"#;
+    let shell = r#"import os, signal, sys
+pid = os.fork()
+if pid == 0:
+    os.setpgid(0, 0)
+    os.execv(sys.argv[1], sys.argv[1:])
+_, status = os.waitpid(pid, 0)
+os.write(1, b"ended %d\n" % os.waitstatus_to_exitcode(status))
+os.write(1, b"the shell got " + os.read(0, 100))
+"#;
+    let home = home_with(&[("back.v2", src), ("shell.py", shell)]);
+    ok(build_in(&home.0, &home.0, &["back.v2"]));
+    let built = home.0.join("back").to_string_lossy().into_owned();
+    for program in [&[BIN, "back.v2"][..], &[&built]] {
+        let mut pty = Pty::open(80, 24);
+        let mut cmd = Command::new("python3");
+        cmd.arg("shell.py").args(program).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
+        pty.attach(&mut cmd);
+        pty.master.write_all(b"typed\n").unwrap();
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        let mut seen = Vec::new();
+        let status = pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(60));
+        pty.drain(&mut seen);
+        let shown = String::from_utf8_lossy(&seen).replace("\r\n", "\n");
+        assert_eq!(shown, "typed\n[\"\"]\nb\"\"\nended 0\nthe shell got typed\n", "{program:?}: {status:?}");
+    }
+}
+
+#[test]
 fn input_without_echo_and_job_control() {
     // DOCS 3.11, INTERNALS 5.10 and 6.5 (round 22, the review of L3): a Python stand-in for a shell
     // with job control runs v2 as a job. Ctrl+Z at the password prompt: echo is on while v2 is
@@ -3534,7 +3647,8 @@ fn input_without_echo_and_job_control() {
     // background: v2 waits, stopped by SIGTTOU, before it reads the terminal's settings (it would
     // take the line editor's raw mode, and put it back at the end), and asks once in the foreground.
     // The same for a built program with blocks (23.6, 12.1.4's review: its input() turns echo off
-    // through the runtime it carries, whose Ctrl+Z path knows about it).
+    // through the runtime it carries, whose Ctrl+Z path knows about it). And for a block that asks
+    // (9.9: getpass turns echo off itself, in a session of its own, where Ctrl+Z doesn't reach it).
     needs!("py");
     let ask = "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n";
     let home = home_with(&[("ask.v2", ask)]);
@@ -3542,6 +3656,15 @@ fn input_without_echo_and_job_control() {
     std::fs::write(home.0.join("carried.v2"), format!("if false {{\n    @py {{\n        pass\n    }}\n}}\n{ask}")).unwrap();
     ok(build_in(&home.0, &home.0, &["carried.v2"]));
     programs.push(vec![home.0.join("carried").to_string_lossy().into_owned()]);
+    let ask = ask.replace("input(\"Password: \", echo: false)", "@py { import getpass; getpass.getpass(\"Password: \") }");
+    std::fs::write(home.0.join("getpass.v2"), &ask).unwrap();
+    ok(build_in(&home.0, &home.0, &["getpass.v2"]));
+    programs.push(vec![BIN.to_string(), "getpass.v2".to_string()]);
+    programs.push(vec![home.0.join("getpass").to_string_lossy().into_owned()]);
+    // A program that turns echo off (17.3).
+    let ask = ask.replace("@py { import getpass; getpass.getpass(\"Password: \") }", "@sh { stty -echo; printf 'Password: ' >&2; read a; stty echo; echo >&2; echo $a }");
+    std::fs::write(home.0.join("sh-getpass.v2"), format!("lang sh {{ run: \"sh {{file}}\" }}\n{ask}")).unwrap();
+    programs.push(vec![BIN.to_string(), "sh-getpass.v2".to_string()]);
     let shell = r#"import os, signal, sys, termios
 case, argv = sys.argv[1], sys.argv[2:]
 shell = termios.tcgetattr(0)
@@ -3603,6 +3726,9 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
     ];
     for (program, (case, want)) in programs.iter().flat_map(|p| cases.iter().map(move |c| (p, c))) {
         let (case, want) = (*case, want.as_str());
+        if case == "background" && program.iter().any(|p| p.contains("getpass")) {
+            continue; // What a block starts there has no terminal: Python's getpass says so, and reads a line.
+        }
         let mut pty = Pty::open(80, 24);
         let before = pty.flags();
         let mut cmd = Command::new("python3");
@@ -3655,6 +3781,33 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
         assert_eq!(shown, want.escape_debug().to_string(), "{case}");
         assert_eq!(pty.flags(), before, "{case}: the terminal's settings weren't put back: {shown}");
     }
+    // At readline's prompt Ctrl+Z is a key, for which Node stops its own process: that is V2, with its workers.
+    needs!("js");
+    let ask = r#"
+print("got", @js {
+    const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout })
+    rl.on("SIGCONT", () => rl.prompt())
+    new Promise((r) => rl.question("Name: ", (l) => { rl.close(); r(l) }))
+})
+"#;
+    std::fs::write(home.0.join("readline.v2"), ask).unwrap();
+    let mut pty = Pty::open(80, 24);
+    let mut cmd = Command::new("python3");
+    cmd.args(["shell.py", "ctrl_z", BIN, "readline.v2"]).current_dir(&home.0).env("HOME", &home.0);
+    pty.attach(&mut cmd);
+    let mut child = cmd.spawn().expect("start python3");
+    drop(cmd);
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let steps = [("Name: ", "\x1a"), ("stopped by SIGTSTP, echo=True icanon=True\r\nfg\r\n", "ada\r"), ("got ada\r\nv2 ended 0, echo=True icanon=True\r\n", "")];
+    for (text, typed) in steps {
+        if !pty.read_until(&mut seen, deadline, |s| find(s, text.as_bytes()).is_some()) {
+            pty.reap(&mut child, &mut seen);
+            panic!("no {text:?}: {}", String::from_utf8_lossy(&seen).escape_debug());
+        }
+        pty.master.write_all(typed.as_bytes()).unwrap();
+    }
+    pty.wait(&mut child, &mut seen, deadline);
 }
 
 #[test]
@@ -5847,6 +6000,168 @@ fn read_file_of_dev_stdin_gives_what_input_left() {
 }
 
 #[test]
+fn a_big_input_is_shared_to_the_byte() {
+    // DOCS 4.6, INTERNALS 9.9: V2 and blocks read big parts of the input ahead, here lines longer than one read with an "é"
+    // cut by its end and a program that stops inside a line, and still each takes exactly what comes next.
+    needs!("py", "js", "lua", "c");
+    let src = r#"
+print(len(input()))
+print(@py { import sys; len(sys.stdin.readline()) })
+print(@js {
+    const rl = require("readline").createInterface({ input: process.stdin })
+    new Promise((r) => rl.once("line", (l) => { rl.close(); r(l.length) }))
+})
+print(@lua { utf8.len(io.read()) })
+let head = @js {
+    process.stdin.setEncoding("utf8")
+    new Promise((r) => process.stdin.once("data", (s) => setTimeout(r, 50, s.length)))
+}
+print(head + len(input()))
+print(@py {
+    import sys
+    sum(int(sys.stdin.readline()[:-3]) for _ in range(20000))
+})
+print(@js {
+    const rl = require("readline").createInterface({ input: process.stdin })
+    async function sum() {
+        let n = 0, sum = 0
+        for await (const l of rl) { sum += parseInt(l); if (++n === 20000) break }
+        rl.close()
+        return sum
+    }
+    sum()
+})
+print(@lua {
+    local sum = 0
+    for _ = 1, 20000 do sum = sum + tonumber(io.read():sub(1, -4)) end
+    return sum
+})
+let sum = 0
+for i in 0..20000 { sum += int(input().split(" ")[0]) }
+print(sum)
+print(@c {
+    #include <stdio.h>
+    #include <unistd.h>
+    int main(void) {
+        static char b[50000];
+        long left = 300003, n;
+        while (left > 0 && (n = read(0, b, left < sizeof b ? left : sizeof b)) > 0) left -= n;
+        printf("%ld", left);
+        return 0;
+    }
+})
+print(input())
+print(@js { require("fs").readFileSync(0, "utf8").length }, input())
+"#;
+    // Lines of 100000 characters; then numbers: 80000 lines, and those that the C program ends in, 10 bytes each.
+    let long = format!("x{}\n", "é".repeat(100_000));
+    let numbers: String = (0..80_000).map(|i| format!("{i} é\n")).collect();
+    let tail: String = (0..40_000).map(|i| format!("{:06} é\n", i)).collect();
+    let input = format!("{}{numbers}{tail}", long.repeat(5));
+    let sums: Vec<u64> = (0..4).map(|k| (k * 20_000..(k + 1) * 20_000).sum()).collect();
+    let chars = 100_001;
+    let want = format!(
+        "{chars}\n{}\n{chars}\n{chars}\n{chars}\n{}\n{}\n{}\n{}\n0\n000 é\n{} null\n",
+        chars + 1, sums[0], sums[1], sums[2], sums[3],
+        (40_000 - 30_001) * 9
+    );
+    let home = home_with(&[("big.v2", src), ("in.txt", &input)]);
+    ok(build_in(&home.0, &home.0, &["big.v2"]));
+    for (built, file) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut cmd = if built { program_command(&home.0.join("big"), &home.0) } else { v2_command(&home.0) };
+        cmd.args((!built).then_some("big.v2")).current_dir(&home.0).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(if file { std::fs::File::open(home.0.join("in.txt")).unwrap().into() } else { Stdio::piped() });
+        let out = wait_with_timeout(cmd.spawn().unwrap(), input.clone().into_bytes(), Duration::from_secs(60)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "built: {built}, a file: {file}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// Reads `from` into `seen` until `text` is in it.
+#[track_caller]
+fn read_to(from: &mut impl Read, seen: &mut String, text: &str) {
+    let mut buf = [0; 4096];
+    while !seen.contains(text) {
+        let n = from.read(&mut buf).unwrap();
+        assert!(n > 0, "the output ended without {text:?}: {seen:?}");
+        seen.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+    }
+}
+
+#[test]
+fn a_block_that_waits_for_input_isnt_timed_and_lets_nodes_event_loop_run() {
+    // INTERNALS 8.5, 9.9: the wait for a line is the user's time, not the language's, whose clock goes on after it. Node's
+    // timers run meanwhile, and may print and call V2; and a listener that a block leaves keeps no program from ending.
+    // V2 waits too where a program that shares its stdin made that non-blocking, as Node does with a pipe.
+    needs!("py", "js", "lua");
+    let src = r#"
+@py { import os; os.set_blocking(0, False) }
+print("v2?")
+print("v2", input())
+let say = text => print(text)
+print("js", @js(say) {
+    const rl = require("readline").createInterface({ input: process.stdin })
+    let ticks = 0
+    const clock = setInterval(() => { if (++ticks === 2) say("two ticks"); if (ticks === 3) console.log("three ticks") }, 10)
+    new Promise((r) => rl.once("line", (l) => { clearInterval(clock); rl.close(); r(l) }))
+})
+print("js?")
+print("js at once", @js { const b = Buffer.alloc(9); String(b.subarray(0, require("fs").readSync(0, b))).trim() })
+print("lua?")
+print("lua", @lua { io.read() })
+print("py?")
+try {
+    @py { print("py", input()); [0 for _ in iter(int, 1)] }
+} catch e {
+    print(e.type)
+}
+@js { process.stdin.on("data", () => {}) }
+print("end")
+"#;
+    let home = home_with(&[("wait.v2", src), ("v2.toml", "[lang.py]\ncall_timeout = 1\n[lang.js]\ncall_timeout = 1\n[lang.lua]\ncall_timeout = 1\n")]);
+    ok(build_in(&home.0, &home.0, &["wait.v2"]));
+    let mut runs: Vec<_> = [false, true].map(|built| {
+        let mut cmd = if built { program_command(&home.0.join("wait"), &home.0) } else { v2_command(&home.0) };
+        cmd.args((!built).then_some("wait.v2")).current_dir(&home.0);
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        (child.stdin.take().unwrap(), child.stdout.take().unwrap(), String::new(), child)
+    }).into();
+    for (prompt, line) in [("v2?\n", "z\n"), ("three ticks\n", "a\n"), ("js?\n", "b\n"), ("lua?\n", "c\n"), ("py?\n", "d\n")] {
+        for (_, out, seen, _) in &mut runs {
+            read_to(out, seen, prompt);
+        }
+        std::thread::sleep(Duration::from_millis(1300));
+        for (stdin, ..) in &mut runs {
+            stdin.write_all(line.as_bytes()).unwrap();
+        }
+    }
+    for (stdin, mut out, mut seen, mut child) in runs {
+        read_to(&mut out, &mut seen, "end\n");
+        assert_eq!(seen, "v2?\nv2 z\ntwo ticks\nthree ticks\njs a\njs?\njs at once b\nlua?\nlua c\npy?\npy d\nTimeoutError\nend\n");
+        assert!(wait_until(20, || !running(child.id())), "it waits for the end of its input");
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+    }
+    // The block ends its wait itself: what comes after it is timed.
+    let src = r#"
+try {
+    @js {
+        const rl = require("readline").createInterface({ input: process.stdin })
+        const busy = (ms) => { for (const end = Date.now() + ms; Date.now() < end; ) {} }
+        new Promise((r) => setTimeout(() => { rl.close(); console.log("closed"); busy(6000); r() }, 1300))
+    }
+} catch e {
+    print(e.type)
+}
+"#;
+    std::fs::write(home.0.join("closed.v2"), src).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("closed.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    read_to(child.stdout.as_mut().unwrap(), &mut String::new(), "closed\nTimeoutError\n");
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn exec_of_a_file_not_marked_as_a_program_says_what_works() {
     // Round 15: a script in the current folder without its x bit, by its bare name or its path,
     // gets a hint whose line works (the bare-name hint alone led to "Permission denied").
@@ -7460,7 +7775,7 @@ fn docs_examples_run_as_documented() {
     // prints what tests/docs/<key>.out says, written from the docs; tests/docs/skip.txt says why
     // the others don't. An example in neither, or a file there naming no example, fails, so they
     // can't drift.
-    // Next to `<key>.out`: `.args` (one per line), `.before` (V2 code put
+    // Next to `<key>.out`: `.in` (its stdin), `.args` (one per line), `.before` (V2 code put
     // before the example), `.uses` (`file key`: another example written as that file), and
     // fixtures/<key>/ (files copied next to it).
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -7501,7 +7816,11 @@ fn docs_examples_run_as_documented() {
             std::fs::copy(entry.path(), home.0.join(entry.file_name())).unwrap();
         }
         let args: Vec<String> = read(format!("{key}.args")).unwrap_or_default().lines().map(str::to_string).collect();
-        let (code, stdout, stderr) = finish(v2_command(&home.0).arg("main.v2").args(&args).current_dir(&home.0));
+        let mut cmd = v2_command(&home.0);
+        cmd.arg("main.v2").args(&args).current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let input = read(format!("{key}.in")).unwrap_or_default().into_bytes();
+        let out = wait_with_timeout(cmd.spawn().expect("start v2"), input, Duration::from_secs(300)).unwrap();
+        let (code, stdout, stderr) = (out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         if code != Some(0) || stdout != want {
             failures.push(format!("{key}: exit {code:?}\n--- want\n{want}--- got\n{stdout}--- stderr\n{stderr}"));
         }
@@ -7513,7 +7832,7 @@ fn docs_examples_run_as_documented() {
             failures.push(format!("tests/docs/skip.txt names no example: {key}"));
         }
     }
-    let suffixes = [".out", ".args", ".before", ".uses"];
+    let suffixes = [".out", ".in", ".args", ".before", ".uses"];
     for entry in std::fs::read_dir(&dir).unwrap().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == "skip.txt" || name == "fixtures" {
@@ -7754,8 +8073,10 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
 fn a_read_has_room_for_a_whole_packet() {
     use std::os::fd::{FromRawFd, OwnedFd};
     let records = "try { read_file(\"/proc/self/pagemap\") } catch e { print(e.message) }\n";
-    let home = home_with(&[("count.v2", "print(len(read_file(\"/dev/stdin\")))\n"), ("records.v2", records)]);
-    for file in ["count.v2", "records.v2"] {
+    // What a block leaves doesn't make the reads after it smaller (9.9).
+    let turns = "let a = @py { import sys; len(sys.stdin.read(4)) }\nlet b = @py { import sys; len(sys.stdin.read(10)) }\nprint(a, b, len(input()))\n";
+    let home = home_with(&[("count.v2", "print(len(read_file(\"/dev/stdin\")))\n"), ("turns.v2", turns), ("records.v2", records)]);
+    for file in ["count.v2", "turns.v2", "records.v2"] {
         ok(run_in_home(&home.0, &["build", file], &[]));
     }
     for built in [false, true] {
@@ -7765,7 +8086,10 @@ fn a_read_has_room_for_a_whole_packet() {
             cmd
         };
         // (Of the longest both have the first 64 KB.)
-        for (socket, size, count) in [(false, 64, 1), (false, 4000, 60), (true, 100, 1), (true, 30_000, 20), (true, 65_537, 2)] {
+        let sizes = [(false, 64, 1), (false, 4000, 60), (true, 100, 1), (true, 30_000, 20), (true, 65_537, 2)];
+        let counts = sizes.map(|(socket, size, count)| ("count", socket, vec![size; count], format!("{}\n", size.min(65_536) * count)));
+        let after_blocks = needs("py").then(|| ("turns", true, vec![5, 30_000, 30_000], "4 10 59991\n".to_string()));
+        for (name, socket, sizes, want) in counts.into_iter().chain(after_blocks) {
             let mut fds = [0; 2];
             // SAFETY: each writes two descriptors, owned from here on.
             let (theirs, ours) = unsafe {
@@ -7773,16 +8097,16 @@ fn a_read_has_room_for_a_whole_packet() {
                 assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
                 (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
             };
-            let mut cmd = program("count");
+            let mut cmd = program(name);
             let child = cmd.stdin(theirs).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start the program");
             drop(cmd); // (Its end of the pair.)
             let mut packets = std::fs::File::from(ours);
-            for _ in 0..count {
+            for size in sizes {
                 packets.write_all(&vec![b'x'; size]).unwrap();
             }
             drop(packets);
             let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
-            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\n", size.min(65_536) * count), "built: {built}, socket: {socket}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), want, "built: {built}, socket: {socket}");
         }
         let out = finish(program("records").env("V2_TEST_MAX_READ", "600000"));
         assert_eq!(ok(out).0, "cannot read '/proc/self/pagemap': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block\n", "built: {built}");

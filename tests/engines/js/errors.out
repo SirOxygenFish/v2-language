@@ -14,16 +14,15 @@ ValueError | null | bad 1 | null | 30
 {"n": 1}
 ["V2Error", true, "ValueError", "bad 2", {"n": 2}, null, null]
 ForeignError | V2Error | fake | js | 50
-ForeignError | Error | blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg | js | 55
-ConvertError | null | string contains an unpaired surrogate (U+DC80) at index 1 (at value[1]["k"][0]) | js | 57
-ForeignError | AggregateError | any | js | 60
+ConvertError | null | string contains an unpaired surrogate (U+DC80) at index 1 (at value[1]["k"][0]) | js | 55
+ForeignError | AggregateError | any | js | 58
 RangeError first
-ForeignError | TypeError | fetch failed | js | 62
+ForeignError | TypeError | fetch failed | js | 60
 AggregateError refused {"code": "ECONNREFUSED"}
-ForeignError | AggregateError | own | js | 64
+ForeignError | AggregateError | own | js | 62
 why
-ForeignError | AggregateError | empty | js | 65
+ForeignError | AggregateError | empty | js | 63
 null
-ForeignError | TypeError | job failed | js | 68
-disk full ["errors.v2:68, in @js block at errors.v2:68", "func@errors.v2:68 (errors.v2:68)", "fields (errors.v2:6)", "errors.v2:68"]
+ForeignError | TypeError | job failed | js | 66
+disk full ["errors.v2:66, in @js block at errors.v2:66", "func@errors.v2:66 (errors.v2:66)", "fields (errors.v2:6)", "errors.v2:66"]
 {"code": "ERR_UNHANDLED_ERROR", "context": "a text"}

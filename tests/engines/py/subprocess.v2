@@ -11,7 +11,7 @@
     print("language level")
 }
 print(@py { "next block runs" })
-// Fd 0 is the null device: fd-level reads and children that inherit stdin see end of input.
+// Fd 0 is V2's stdin, which has ended here: fd-level reads and children that inherit it see that.
 @py {
     import os, subprocess, sys
     print(os.read(0, 10) == b"")

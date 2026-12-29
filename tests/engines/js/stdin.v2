@@ -1,0 +1,69 @@
+// requires: js ts
+// process.stdin, readline and fs read V2's standard input as Node reads its own (DOCS 4.6, INTERNALS 9.9): the
+// events, readline in each form, a few bytes at a time; what a block leaves is input()'s.
+print(@js { [process.stdin.isTTY, process.stdin.fd, process.stdin.readable] })
+let name = @js {
+    const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout })
+    new Promise((r) => rl.question("Name: ", (l) => { rl.close(); r(l) }))
+}
+print("hello", name)
+print("v2", input())
+let some = @ts {
+    const lines = require("readline").createInterface({ input: process.stdin })
+    async function two(): Promise<string[]> {
+        const got: string[] = []
+        for await (const l of lines) { got.push(l); if (got.length === 2) break }
+        lines.close()
+        return got
+    }
+    two()
+}
+print(some)
+let asked = @js {
+    const rl = require("readline/promises").createInterface({ input: process.stdin })
+    async function ask() { const both = [await rl.question(""), await rl.question("")]; rl.close(); return both }
+    ask()
+}
+print(asked)
+print("v2", input())
+// Bytes: what one read gives, at an offset, and read(n) in a 'readable' listener.
+print(@js {
+    const fs = require("fs")
+    const b = Buffer.alloc(8, ".")
+    const n = [fs.readSync(0, b, 1, 2, null), fs.readSync(0, b, { offset: 4, length: 3 })]
+    n.concat(String(b))
+})
+print([input()])
+let part = @js { new Promise((r) => process.stdin.once("readable", () => r(String(process.stdin.read(4))))) }
+print([part, input()])
+print([@js { new Promise((r) => require("fs").read(0, Buffer.alloc(6), 0, 6, null, (e, n, b) => r([n, String(b)]))) }])
+// setEncoding's stream keeps no part of a character: V2 reads on after it.
+let letter = @js {
+    process.stdin.setEncoding("utf8")
+    new Promise((r) => process.stdin.once("readable", () => { r(process.stdin.read(1)) }))
+}
+print([letter, input()])
+print("v2", input())
+// A listener that a block leaves takes nothing between the blocks, and hears on when JavaScript runs.
+@js left {
+    const rl = require("readline").createInterface({ input: process.stdin })
+    const heard = []
+    let wake = () => {}
+    rl.on("line", (l) => { heard.push(l); wake() })
+    const lines = (n) => new Promise((r) => { (wake = () => { if (heard.length >= n) r([...heard]) })() })
+    const close = () => rl.close()
+    @export { lines, close }
+}
+import { lines, close } from left
+print("left", lines(1))
+print("v2", input())
+print("left", lines(2))
+close()
+// What a block puts back into the stream, with its listener still there, comes next once.
+print([@js {
+    new Promise((r) => process.stdin.on("data", (s) => { process.stdin.pause().unshift(s.slice(4)); r(s.slice(0, 4)) }))
+}, input()])
+@js { process.stdin.removeAllListeners("data") }
+// After an rl.close(), which leaves process.stdin paused, the next block's hears again.
+print([@js { let all = ""; process.stdin.on("data", (b) => { all += b }); new Promise((r) => process.stdin.on("end", () => r(all))) }])
+print("v2", input())

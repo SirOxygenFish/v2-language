@@ -51,8 +51,6 @@ fields(() => @js(f: boom) {
     }
     throw made;
 })
-// Blocks cannot read standard input (DOCS 4.6).
-fields(() => @js { require("fs").readFileSync(0) })
 // A value that can't cross says where it failed.
 fields(() => @js { [1, {k: ["a\udc80"]}] })
 // An AggregateError without a cause has its first error as e.cause (DOCS 3.9), at any depth: fetch()

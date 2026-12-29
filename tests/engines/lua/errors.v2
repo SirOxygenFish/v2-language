@@ -19,13 +19,12 @@ try {
     function boom(t) return t.x.y end
     function custom() error({type = "ParseError", message = "bad input", line = 3, why = "x"}) end
     function quit() os.exit(3) end
-    function readin() return io.read("l") end
     function nilerr() error() end
     function tostr_err() error(setmetatable({}, {__tostring = function() return "custom text" end, __name = "MyErr"})) end
-    @export { divide, boom, custom, quit, readin, nilerr, tostr_err }
+    @export { divide, boom, custom, quit, nilerr, tostr_err }
 }
-import { divide, boom, custom, quit, readin, nilerr, tostr_err } from risky
-for f in [() => divide(1, 0), () => boom({}), custom, quit, readin, nilerr, tostr_err] {
+import { divide, boom, custom, quit, nilerr, tostr_err } from risky
+for f in [() => divide(1, 0), () => boom({}), custom, quit, nilerr, tostr_err] {
     try { f() } catch e {
         print(e.type, "|", e.foreign_type, "|", e.message, "|", e.line, "|", e.lang, "|", e.data)
     }

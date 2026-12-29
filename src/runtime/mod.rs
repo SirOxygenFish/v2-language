@@ -13,6 +13,7 @@ pub mod methods;
 pub mod module;
 pub mod ops;
 pub mod parallel;
+pub mod stdin;
 pub mod strings;
 #[allow(unsafe_code)] // Values' layout, for machine code, and copies and drops without a look at each value.
 pub mod value;

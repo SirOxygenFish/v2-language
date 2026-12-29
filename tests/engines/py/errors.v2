@@ -48,8 +48,7 @@ fields(() => @py(f: boom) {
     except Exception as e:
         raise e
 })
-// Blocks cannot read standard input (DOCS 4.6).
-fields(() => @py { import sys; sys.stdin.read() })
+// Standard input has ended.
 fields(() => @py { input() })
 // A V2 error keeps its data through Python, functions and handles included, and its location.
 func cb() {

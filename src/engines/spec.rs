@@ -121,7 +121,7 @@ pub struct EngineSpec {
     /// The probe's arguments and how to read its output (7.2, 7.7).
     pub probe: Option<(Vec<Rc<str>>, VersionPattern)>,
     /// The worker speaks the protocol on two fds of its own, named in `V2_VEP_FDS`, so its
-    /// fds 0 and 1 can be the null device and stderr. For an adapter without `dup2` (9.9).
+    /// fds 0 and 1 can be V2's stdin and stderr. For an adapter without `dup2` (9.9).
     pub protocol_fds: bool,
     /// A custom engine's settings (17.1); `None` for the built-in engines.
     pub custom: Option<Rc<CustomCfg>>,

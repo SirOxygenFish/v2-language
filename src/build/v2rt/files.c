@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -15,7 +16,7 @@
 
 uint32_t *v2_nfc(const char *s, size_t len, size_t *n);
 int v2_alnum(uint32_t c);
-void v2_stdin_take(Buf *b);
+size_t v2_stdin_take(size_t most, const uint8_t **p);
 const char *v2_not_utf8_kind(const uint8_t *b, size_t n, int start);
 int v2_cut_utf8(const uint8_t *good, size_t n, int cut);
 const char *v2_code_page_way(void);
@@ -760,10 +761,11 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
 
 /* -- the builtins ------------------------------------------------------------------------------- */
 
-static ssize_t read_some(int fd, char *to, size_t room) {
+/* One read, which waits also when stdin is non-blocking, as Node, which had it too, makes a pipe. */
+ssize_t v2_read_some(int fd, char *to, size_t room) {
     ssize_t r;
-    while ((r = read(fd, to, room)) < 0 && errno == EINTR) {
-    }
+    while ((r = read(fd, to, room)) < 0 && (errno == EINTR || errno == EAGAIN))
+        if (errno == EAGAIN) poll(&(struct pollfd){fd, POLLIN, 0}, 1, -1);
     return r;
 }
 
@@ -777,7 +779,7 @@ int v2_read_on(int fd, Buf *b, size_t cap) {
         size_t left = cap + 1 - b->len, more = b->len < left ? b->len : left;
         b->p = v2_realloc(b->p, b->cap = b->len + (more > 2 * sizeof little ? more : 2 * sizeof little) + 1);
     }
-    ssize_t r = small ? read_some(fd, little, sizeof little) : read_some(fd, b->p + b->len, sizeof little);
+    ssize_t r = small ? v2_read_some(fd, little, sizeof little) : v2_read_some(fd, b->p + b->len, sizeof little);
     if (r <= 0) return r < 0 ? -errno : 0;
     if (small) v2_buf_add(b, little, (size_t)r);
     else b->p[b->len += (size_t)r] = 0;
@@ -792,7 +794,9 @@ static int read_path(const char *p, size_t n, Buf *b) {
              (n == 15 && !memcmp(p, "/proc/self/fd/0", 15));
     int fd = 0, r;
     if (in) {
-        v2_stdin_take(b);
+        const uint8_t *held;
+        size_t k = v2_stdin_take(SIZE_MAX, &held);
+        v2_buf_add(b, (const char *)held, k);
         if (b->len > cap) return V2_PAST_CAP;
     } else {
         char z[PATH_MAX];
@@ -805,7 +809,7 @@ static int read_path(const char *p, size_t n, Buf *b) {
             if (size <= cap) {
                 b->p = v2_alloc(b->cap = size + 2); /* (the end is seen in the byte more) */
                 while (more > 0 && b->len <= size)
-                    if ((more = read_some(fd, b->p + b->len, size + 1 - b->len)) > 0) b->len += (size_t)more;
+                    if ((more = v2_read_some(fd, b->p + b->len, size + 1 - b->len)) > 0) b->len += (size_t)more;
                 b->p[b->len] = 0;
                 r = more < 0 ? errno : 0;
             }

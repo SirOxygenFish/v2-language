@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{IsTerminal, Write};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -886,7 +886,7 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
         return it.out.raise(Err(e)).map(|()| Value::Null);
     }
     let mut line = Vec::new();
-    let read = std::io::stdin().lock().read_until(b'\n', &mut line);
+    let read = super::stdin::line(&mut line);
     // Ctrl+C on `producer | v2 x.v2` stops the producer too: its closed pipe isn't the input's end (6.5).
     stop_if_interrupted();
     if let Some(quiet) = quiet {
@@ -935,7 +935,7 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
                 return io_error(format!("input line {n} is UTF-8 but ends inside a character: send whole characters"));
             }
             // `v2 x.v2 < data.txt`: no shell setting changes a file's bytes.
-            let hint = stdin_is_file().then(|| format!("the file sent as input isn't UTF-8: save it as UTF-8, or read it in a @py block with {}", code_page_way()));
+            let hint = super::stdin::file().map(|_| format!("the file sent as input isn't UTF-8: save it as UTF-8, or read it in a @py block with {}", code_page_way()));
             Err(flow("IOError", format!("input line {n} is not valid UTF-8: {kind}: send UTF-8 text")).hint(hint))
         }
     }
@@ -949,9 +949,30 @@ struct EchoOff {
     saved: libc::termios,
 }
 
-/// The settings the terminal had before the live `EchoOff` turned echo off (`None`: none is
-/// live). Its lock is held while they change, so Ctrl+Z and the end of the line don't interleave.
-static ECHO_SAVED: Mutex<Option<libc::termios>> = Mutex::new(None);
+/// The settings the terminal had before the live `EchoOff` turned echo off, or a block could change
+/// them (`lend_terminal`), and whether it is read (`None`: nothing such is live). Its lock is held
+/// while they change, so Ctrl+Z and the end of the line don't interleave.
+static ECHO_SAVED: Mutex<Option<(libc::termios, bool)>> = Mutex::new(None);
+
+/// A block has the terminal on stdin: a worker that waits for input (`waits`), or a program, which may read it. Ctrl+Z then
+/// does for what it changed (getpass turns echo off) as for `input(echo: false)`, and for a worker's Ctrl+C does too.
+pub(crate) fn lend_terminal(waits: bool) {
+    let now = sys::terminal_settings(sys::STDIN);
+    let before = if waits { crate::engines::process::terminal_at_start() } else { now };
+    let changed = waits && before.zip(now).is_some_and(|(before, now)| differ(&before, &now));
+    *ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner()) = before.map(|t| (t, waits));
+    crate::engines::process::TERMINAL_CHANGED.store(changed, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// It has done with it.
+pub(crate) fn terminal_back() {
+    *ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    crate::engines::process::TERMINAL_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn differ(a: &libc::termios, b: &libc::termios) -> bool {
+    (a.c_iflag, a.c_oflag, a.c_lflag, a.c_cc) != (b.c_iflag, b.c_oflag, b.c_lflag, b.c_cc)
+}
 
 /// Whether another process group is the foreground job of the terminal on stdin (a terminal
 /// that isn't v2's controlling one has no jobs, so v2 isn't in its background).
@@ -960,28 +981,28 @@ fn background() -> bool {
 }
 
 /// Ctrl+Z (`process::suspend`, 6.5): `stop` stops v2 until it goes on. While `input(echo:
-/// false)` waits, the terminal first gets back the settings it had before, so the shell shows what
-/// is typed while v2 is stopped (dash leaves the terminal as it finds it); once v2 goes on as the
-/// foreground job, echo goes off again (bash has put its own settings back meanwhile). Gone on in
-/// the background (`bg`), v2 waits for the foreground first, stopped by SIGTTOU (`tcdrain`) as its
-/// read would be by SIGTTIN.
+/// false)` or a block waits, or a program that changed them runs, the terminal first gets back the
+/// settings it had before, so the shell shows what is typed while v2 is stopped (dash leaves the
+/// terminal as it finds it); once v2 goes on as the foreground job, it has those of the stop again
+/// (bash has put its own settings back meanwhile). Gone on in the background (`bg`), v2 waits for the
+/// foreground first, stopped by SIGTTOU (`tcdrain`) as its read would be by SIGTTIN: a worker in a
+/// session of its own wouldn't be, and would take what is typed for the shell.
 pub fn echo_around_stop(stop: impl FnOnce()) {
     let live = ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(saved) = *live else {
+    let now = sys::terminal_settings(sys::STDIN);
+    let Some(((before, _), now)) = live.zip(now).filter(|((before, read), now)| *read || differ(before, now)) else {
         drop(live);
         return stop();
     };
-    let mut quiet = saved;
-    quiet.c_lflag &= !libc::ECHO;
     if !background() {
-        let _ = sys::set_terminal(sys::STDIN, &saved);
+        let _ = sys::set_terminal(sys::STDIN, &before);
     }
     stop();
     if background() {
         sys::drain_terminal(sys::STDIN);
     }
     if !background() {
-        let _ = sys::set_terminal(sys::STDIN, &quiet);
+        let _ = sys::set_terminal(sys::STDIN, &now);
     }
 }
 
@@ -1014,7 +1035,7 @@ impl EchoOff {
             TERMINAL_CHANGED.store(false, SeqCst);
             return None;
         }
-        *live = Some(saved);
+        *live = Some((saved, true));
         Some(EchoOff { saved })
     }
 }
@@ -1045,11 +1066,6 @@ pub(crate) fn program_echo(off: bool) -> bool {
         }
         e.is_some()
     })
-}
-
-/// Whether stdin is a file (`v2 x.v2 < data.txt`), not a terminal or a pipe.
-fn stdin_is_file() -> bool {
-    std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned().map(std::fs::File::from).and_then(|f| f.metadata()).is_ok_and(|m| m.is_file())
 }
 
 /// `len(x)`: chars, bytes, items or entries, or a handle's `op len` (5.10, 11.3).
@@ -1482,7 +1498,7 @@ fn read_path(path: &str) -> std::io::Result<Option<Vec<u8>>> {
     let cap = process::read_cap();
     let mut buf = Vec::new();
     if matches!(path, "/dev/stdin" | "/dev/fd/0" | "/proc/self/fd/0") {
-        return Ok(process::read_capped(std::io::stdin().lock(), cap, 0, &mut buf)?.then_some(buf));
+        return Ok(super::stdin::rest(cap, &mut buf)?.then_some(buf));
     }
     let file = std::fs::File::open(path)?;
     // A regular file says its size: one too big is refused before it is read.

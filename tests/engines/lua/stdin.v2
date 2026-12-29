@@ -1,0 +1,36 @@
+// requires: lua
+// io.read, io.lines and io.stdin read V2's standard input as Lua reads its own (DOCS 4.6, INTERNALS 9.9): every
+// format of Lua's manual, and what they leave is input()'s, from the byte on.
+print("v2", input())
+print("l", @lua { io.read() })
+print("n", @lua {
+    local a, b, c = io.read("n", "n", "n")
+    return {a, b, c, math.type(a), math.type(b), math.type(c)}
+})
+print("L", @lua { {io.read("L", "L")} })
+print("n", @lua { {io.read("n", "n", 1, "n")} })
+// What isn't a number ends the formats, and stays.
+print("n", @lua { {select("#", io.read("n", "l")), io.read(5)} })
+print("v2", input())
+print("bytes", @lua { {io.read(2, 0, "*n") == "ab", io.read(2)} })
+print("v2", [input()])
+@lua {
+    for line in io.lines() do
+        print("lines", line)
+        if line == "six" then break end
+    end
+    for line in io.stdin:lines("L") do
+        io.write("lines L ", line)
+        break
+    end
+    print("stdin", io.stdin:read("l"))
+}
+let next = () => input()
+print("v2 inside", @lua(next) { {io.read("l"), next(), io.read("l")} })
+try { @lua { io.read("x") } } catch e { print(e.type, e.message) }
+print("a", @lua { {io.read("a"), io.read("a")} })
+print("end", @lua {
+    local n = 0
+    for _ in io.lines() do n = n + 1 end
+    return {n, io.read() == nil, io.read("L") == nil, io.read("n") == nil, io.read(0) == nil, io.read(9) == nil}
+}, input())

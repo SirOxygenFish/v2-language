@@ -1008,8 +1008,24 @@ Blocks see where V2's output goes (`sys.stdout.isatty()`, `process.stdout.isTTY`
 size when the language started, so colors and live progress bars (rich, tqdm, chalk, ora) show on a
 terminal and stay out of a file with `v2 x.v2 > out.txt`.
 
-Blocks cannot read standard input: V2's `input()` owns it. Read input in V2 and pass it in as a
-block arg. Terminal prompts in blocks (git, ssh, sudo, `getpass`) fail at once.
+Blocks read standard input too: V2's `input()` and all blocks share it, and each takes what comes
+next, from the terminal, a pipe or a file:
+
+```v2
+let title = input()                          // the first line
+let columns = @py { input().split(",") }     // the second
+let rows = @js { require("fs").readFileSync(0, "utf8").trim().split("\n") }  // the rest
+print(title, columns, len(rows))
+```
+
+Each language does it in its own ways: `sys.stdin`, `input()` and `getpass` in Python,
+`process.stdin`, `readline` and `fs.readFileSync(0)` in JavaScript, `io.read` and `io.lines` in Lua.
+A compiled block that runs as a program ([11.4](#114-compiled-action-blocks-run-a-program)) and a
+`run` language ([13.1](#131-run-execute-a-file)) get what comes next as their standard input. So does
+a program that a block starts (`subprocess`, `child_process`), but it misses what the block has read
+ahead, and from a pipe what V2 has: read that in the block and pass it on. What a program reads ahead
+itself, as C's `fgets` does from a pipe, is gone for what comes after it. The prompts of git, ssh and
+sudo fail at once in a block, as they ask the terminal itself, which a block's programs don't have.
 
 ### 4.7 Labels
 
@@ -1621,8 +1637,8 @@ print(average(3.0, 4.0))   // 3.5 — Rust called a Python library
   it. When the program ends, what is still waiting gets about a second more (as Python's threads
   do), and an error in it ends the run with exit code 1; a language still running then is stopped,
   with a note on standard error.
-- A foreign function may only call V2 from the thread V2 called it on. In Python that rules out a
-  thread pool that maps a V2 function, and callbacks Python runs in helper threads
+- A foreign function may only call V2, or read standard input, on the thread V2 called it on. In
+  Python that rules out a thread pool that maps a V2 function, and callbacks Python runs in helper threads
   (`Pool.apply_async(callback=…)`, `Future.add_done_callback`): do the threaded work in Python, loop
   over `imap_unordered` or `as_completed` there, and call V2 with the results.
 - When an imported function (another language's, or V2's) throws, the foreign code that called it
@@ -2175,8 +2191,8 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   the native code started ends the process without that report (in a copy, `parallel`'s error is then an
   `Error` that names the item and the signal). Native code that calls `exit()` ends V2 too.
 - Exported functions run inside the V2 process, so `call_timeout` doesn't apply to them
-  ([14](#14-project-file-v2toml)), and they share standard input with V2's `input()` — don't read
-  stdin from them.
+  ([14](#14-project-file-v2toml)), and they don't see what V2 has read ahead of standard input: don't
+  read it in them.
 - A Zig panic (an integer overflow, an index out of bounds, `unreachable`, `@panic`) ends the
   program: Zig can't unwind, so V2 prints it as an uncaught `ForeignError` (`foreign_type`
   `"panic"`) at the call and exits with status 1; only a `try` around `parallel` catches it (below).
@@ -2496,6 +2512,8 @@ print("perl ${version}")
 - Error output is shown live. A non-zero exit status raises `ExitError`, with the last part
   of the error output in `e.data.stderr`.
 - Processes the block starts in the background are stopped when the block finishes.
+- The program's standard input is V2's, from where `input()` and the blocks before it stopped
+  ([4.6](#46-output-and-input)).
 - `run` languages can't `@export` or `@import` — they run and return output.
 
 ### 13.2 `adapter`: full import/export
@@ -2503,7 +2521,8 @@ print("perl ${version}")
 An `adapter` is a small program that speaks V2's protocol (VEP) — the same protocol the built-in
 Python and JavaScript languages use. A language with an adapter supports `@export`, `@import`,
 block values and errors, plus whichever extras its adapter declares (module imports, handles,
-named arguments, calls back into V2); using an extra it doesn't declare is a clear error.
+named arguments, calls back into V2, which is how its blocks get standard input too); using an extra
+it doesn't declare is a clear error.
 
 ```toml
 [lang.rb]
@@ -2629,11 +2648,12 @@ that each hold the rest of a list (`f(xs[1:])`) or an error they caught (it hold
 built program, which a script without blocks is from its second run on.
 
 A call that runs past `call_timeout` raises `TimeoutError`. Only time spent in that language
-counts: while it waits on a V2 function or another language it called, its clock stops. For a
-language with a worker that stops the worker for the rest of the run, so later uses of the
-language raise `LangCrashError`; stopping the worker also stops the processes it started (a
-multiprocessing pool). For a request that may hang, use the language's own timeout, which you can retry:
-`urlopen(url, timeout=5)`, `fetch(url, { signal: AbortSignal.timeout(5000) })`.
+counts: its clock stops while it waits on a V2 function or another language it called, and, in a
+language with a worker, for standard input. For a language with a worker that stops the worker for the
+rest of the run, so later uses of the language raise `LangCrashError`; stopping the worker also stops
+the processes it started (a multiprocessing pool). For a request that may hang, use the language's own
+timeout, which you can retry: `urlopen(url, timeout=5)`,
+`fetch(url, { signal: AbortSignal.timeout(5000) })`.
 
 `venv` names a virtual environment, a folder with a `pyvenv.cfg` (as `python -m venv` and `uv venv`
 make). After an upgrade of the Python it was made with (3.13 to 3.14), make it again: V2 stops and
@@ -3126,7 +3146,6 @@ else.
 - **Each block has its own variables**, also in JavaScript: share them with `@export`. Each `@js`
   block is a JavaScript realm of its own, so what another block made isn't `instanceof Array` or
   `Error` there: test with `Array.isArray(x)` and `e.name`.
-- **Blocks can't read standard input:** read it in V2 with `input()` and pass it in.
 - **Programs a block starts print to standard error**, not standard output (`subprocess.run`,
   `os.system`, `child_process`), so `v2 x.v2 > out.txt` doesn't catch what they print. Capture
   their output in the block and print it, or run them with V2's own `exec(["git", "status"])`.

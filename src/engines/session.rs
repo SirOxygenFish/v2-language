@@ -20,7 +20,8 @@ use super::vep::{self, Caps, Frame, FrameReader, Hello, Part, Stream, Target, To
 use crate::codec::vep::{plain_frame, PlainFrame, Wire};
 use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
-use crate::runtime::value::Value;
+use crate::runtime::stdin;
+use crate::runtime::value::{Callable, Value};
 use crate::syntax::span::Span;
 
 pub type SessionId = usize;
@@ -101,6 +102,16 @@ struct Pending {
     name: Rc<str>,
     timer: Option<TimerGuard>,
     startup: bool,
+    /// The worker waits for input itself (`stdin::FOR_BLOCKS`), and isn't timed until it asks again (8.5).
+    waits: bool,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if self.waits {
+            stdin::wait_over();
+        }
+    }
 }
 
 pub struct Session {
@@ -375,14 +386,25 @@ impl Interp {
             Ok(fds) => (fds, None),
             Err(e) => (None, Some(e)),
         };
-        let keep: Vec<BorrowedFd> = fds.iter().flat_map(|((to_worker, _), (_, from_worker))| [to_worker.as_fd(), from_worker.as_fd()]).collect();
+        let mut keep: Vec<BorrowedFd> = fds.iter().flat_map(|((to_worker, _), (_, from_worker))| [to_worker.as_fd(), from_worker.as_fd()]).collect();
         let mut env = env.to_vec();
         // The child gets them at 3 and 4 (`Spawn.keep`).
         if keep.len() == 2 {
             env.push(("V2_VEP_FDS".into(), "3,4".into()));
         }
+        // V2's stdin is the worker's too (9.9), unless V2 is in the terminal's background: a child, in a session of its own,
+        // isn't stopped there, and would take what is typed for the shell. py.py puts it at 0 once the protocol is off it.
+        let own_stdin = crate::sys::in_foreground(crate::sys::STDIN) != Some(false);
+        let copy = (own_stdin && &*key == "py").then(|| crate::sys::STDIN.try_clone_to_owned().ok()).flatten();
+        if let Some(stdin) = &copy {
+            keep.push(stdin.as_fd());
+            env.push(("V2_STDIN_FD".into(), "3".into()));
+        }
         crate::build::packed::starting(&key, &argv[0], &mut env);
-        let (stdin, stdout) = if fds.is_some() { (Pipe::Null, Pipe::Stderr) } else { (Pipe::Piped, Pipe::Piped) };
+        let (stdin, stdout) = match fds {
+            Some(_) => (if own_stdin { Pipe::Inherit } else { Pipe::Null }, Pipe::Stderr),
+            None => (Pipe::Piped, Pipe::Piped),
+        };
         let spawned = match no_pipes {
             Some(e) => Err(process::spawn_error(&argv[0], &e)),
             None => ChildProc::spawn(&Spawn { argv, env: &env, stdin, stdout, stderr: Pipe::Inherit, remove: &[], keep: &keep, cwd: None }),
@@ -551,7 +573,7 @@ impl Interp {
     pub(crate) fn handshake(&mut self, s: SessionId, at: Span) -> Exec<()> {
         let tag = self.tag(s);
         let timer = self.timer(s, self.sessions[s].timeouts.startup);
-        let startup = Pending { id: 0, name: "startup".into(), timer, startup: true };
+        let startup = Pending { id: 0, name: "startup".into(), timer, startup: true, waits: false };
         let hello = loop {
             let line = match self.sessions[s].reader.as_mut().map(FrameReader::read_line) {
                 Some(Ok(Some(line))) => line,
@@ -616,8 +638,12 @@ impl Interp {
         if terminals.iter().any(Option::is_some) {
             process::TOLD_TERMINAL.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        let init = vep::init(&root, &self.argv(), terminals);
-        match self.exchange(s, init.into(), startup, at) {
+        let stdin = match self.sessions[s].caps.reverse {
+            true => self.wire(s).encode(&Value::func(Callable::Builtin(&stdin::FOR_BLOCKS)), "stdin")?,
+            false => Json::Null.into(),
+        };
+        let init = vep::init(&root, &self.argv(), terminals, stdin);
+        match self.exchange(s, init, startup, at) {
             Ok(_) => {
                 self.sessions[s].state = State::Ready;
                 Ok(())
@@ -698,6 +724,7 @@ impl Interp {
             return Err(WriteErr::Io);
         }
         self.out.flush_or_stop();
+        stdin::settle();
         let session = &mut self.sessions[s];
         let Some(w) = session.writer.as_mut() else { return Err(WriteErr::Io) };
         if session.caps.handles {
@@ -733,7 +760,7 @@ impl Interp {
             return Err(flow);
         }
         let timer = self.timer(s, self.sessions[s].timeouts.call);
-        let pending = Pending { id: 0, name: name.into(), timer, startup: false };
+        let pending = Pending { id: 0, name: name.into(), timer, startup: false, waits: false };
         let reply = self.exchange(s, frame, pending, at);
         // A signal that came while the worker answered: the next statement doesn't run (6.5).
         process::stop_if_interrupted();
@@ -923,6 +950,7 @@ impl Interp {
             r
         });
         self.xdepth -= 1;
+        let waits = stdin::waits();
         if let Err(Flow::Exit(code)) = result {
             return Err(Flow::Exit(code));
         }
@@ -946,7 +974,13 @@ impl Interp {
         if sent.is_err() {
             return Err(self.gone_now(s, at));
         }
-        self.resume(s);
+        let waits = self.sessions[s].pending.last_mut().is_some_and(|p| {
+            p.waits = waits.unwrap_or(p.waits);
+            p.waits
+        });
+        if !waits {
+            self.resume(s);
+        }
         Ok(())
     }
 

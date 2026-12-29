@@ -242,10 +242,11 @@ print(avg, up)
   **definition block** (with `@export`) runs once and keeps its state; at a file's top level it
   waits until its language is first needed, so its top-level output may come late or never.
 - Blocks of one language share one worker process, started on first need and kept until the end.
-  Blocks can't read standard input (read it in V2 and pass it in). What a program started in a block
-  prints (`subprocess.run`) goes to standard error: capture it, or use V2's `exec`. In JS use
-  `require(...)`, not `import` statements; `process.exit()` and Python's `sys.exit()` raise instead
-  of exiting.
+  All blocks share standard input with V2's `input()`: each takes what comes next, in its language's own
+  ways (`sys.stdin`, `fs.readFileSync(0)`, `io.read`). A program started in a block (`subprocess.run`)
+  misses what V2 or the block has read ahead, and what it prints goes to standard error: capture it, or
+  use V2's `exec`. In JS use `require(...)`, not `import` statements; `process.exit()` and Python's
+  `sys.exit()` raise instead of exiting.
 
 ## Sharing functions: `@export` and `import`
 
@@ -398,7 +399,8 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
 
 - Built-in run languages: `ruby`, `java`, `cs` (`dotnet run`). A run block is written to a temp file
   and run; its output prints, or is the block's value; args arrive as environment variables
-  `V2_ARG_<name>` (lists and dicts as JSON); a non-zero exit is `ExitError` with `e.data.stderr`. No
+  `V2_ARG_<name>` (lists and dicts as JSON), and standard input is V2's, from what comes next on (what the
+  program reads ahead is gone for V2); a non-zero exit is `ExitError` with `e.data.stderr`. No
   `@export`/`@import` in run blocks.
 - Shells aren't built in: declare one, `lang sh { run: "bash {file}" }`, then
   `@sh { git status }`.

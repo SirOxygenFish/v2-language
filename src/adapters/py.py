@@ -48,14 +48,21 @@ if __name__ == "__main__":
 
     warnings.showwarning = show_warning
 
-    # 2. The protocol moves to private copies of fds 0 and 1; fd 0 becomes the null device and
-    # fd 1 points at stderr, so C extensions, os.write(1, ...) and inheriting children write to
-    # stderr and read end of input (9.9).
+    # 2. The protocol moves to private copies of fds 0 and 1; fd 0 becomes V2's stdin, which came as
+    # V2_STDIN_FD, and fd 1 points at stderr, so C extensions, os.write(1, ...) and inheriting children
+    # write to stderr and read what comes next (9.9). A wrapper around Python may close what it doesn't
+    # know (conda run): fd 0 is the null device then.
+    try:
+        _stdin_fd = int(os.environ.pop("V2_STDIN_FD"))
+        os.fstat(_stdin_fd)
+        _has_stdin = True
+    except (KeyError, OSError):
+        _stdin_fd = os.open(os.devnull, os.O_RDONLY)
+        _has_stdin = False
     IN = os.dup(0)
     OUT = os.dup(1)
-    _null = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(_null, 0)
-    os.close(_null)
+    os.dup2(_stdin_fd, 0)
+    os.close(_stdin_fd)
     os.dup2(2, 1)
     # The host owns Ctrl+C (6.5).
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -196,10 +203,13 @@ if __name__ == "__main__":
     # of poll(0), about 50 µs: a count, as a block may replace or freeze the clocks (mock, freezegun).
     _had_select = "select" in sys.modules
     import select
-    _ready = None
+    _ready = _input_ready = None
     if hasattr(select, "poll"):  # not a select.py that a PYTHONPATH folder holds, which comes first
         _ready = select.poll()
         _ready.register(IN, select.POLLIN)
+        if _has_stdin:
+            _input_ready = select.poll()
+            _input_ready.register(0, select.POLLIN)
     if not _had_select:
         # Gone again: a block's `import select` finds what it found before, a select.py of the
         # project's folders first (13.5).
@@ -511,36 +521,93 @@ if __name__ == "__main__":
 
     _byte_streams = []
 
-    class NoInput(io.TextIOBase):
-        """sys.stdin: V2's input() owns the user's stdin (9.9, DOCS 4.6)."""
+    class Input(io.RawIOBase):
+        """What sys.stdin reads: V2's standard input, of which V2's input() and every block take what
+        comes next (9.9). Python's own streams are over it."""
 
-        encoding = "utf-8"
+        name, mode = "<stdin>", "rb"
+        target = None  # V2's function that gives it, from init
+        held = b""  # what came, and the streams haven't taken yet
+        used = False  # since the last give_back
+        dry = False  # give_back empties the streams: nothing more comes
 
         def readable(self):
             return True
 
-        def isatty(self):
-            return False
-
         def fileno(self):
-            return 0  # the null device: a child given it reads end of input (9.9)
+            return 0
 
-        def _refuse(self, *args, **kwargs):
-            raise OSError("blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg")
+        def isatty(self):
+            return _os_isatty(0)
 
-        read = readline = readlines = _refuse
+        def readinto(self, b):
+            if not self.held and not self.dry:
+                self.used = True
+                # A forked child reads fd 0 itself, as what a block starts does.
+                self.held = os.read(0, len(b)) if forked[0] or self.target is None else self.next()
+            n = min(len(b), len(self.held))
+            b[:n], self.held = self.held[:n], self.held[n:]
+            return n
 
-        def __iter__(self):
-            self._refuse()
+        def next(self):
+            came = self.ask("ready") if _input_ready else None
+            if came is None:
+                what = b""
+                try:
+                    if _input_ready:
+                        # Waits here, not in V2: a signal's handler may end the wait (signal.alarm).
+                        _input_ready.poll()
+                    what = "some"
+                finally:
+                    came = self.ask(what)  # (nothing given back ends the wait for V2 too)
+            return came
 
-    import getpass
+        def ask(self, what):
+            if threading.get_ident() != DISPATCH:
+                raise OSError("a block reads standard input only in the thread that V2 called it on: read it there, "
+                              "and give the other threads what they need")
+            return host_call(self.target, (what,), {}, "sys.stdin")
 
-    def no_getpass(prompt="Password: ", stream=None):
-        """The worker has no terminal (8.3): getpass's fallback would warn that the input may be
-        echoed and print the prompt, then fail on stdin (DOCS 4.6)."""
-        raise OSError("getpass can't ask in a block: a block has no terminal, and V2's input() owns standard input: ask in V2 with input(prompt, echo: false) and pass the answer in as a block arg")
+    class Reader(io.BufferedReader):
+        """sys.stdin.buffer."""
 
-    getpass.getpass = no_getpass
+        last = b""  # what sys.stdin took of it last, after what its decoder can have kept of the one before
+
+        def read1(self, size=-1):
+            b = io.BufferedReader.read1(self, size)
+            self.last = self.last[-4:] + b
+            return b
+
+        def close(self):
+            """It stays open for the blocks to come, also when a stream that a block put over it is gone."""
+
+    def give_back():
+        """What sys.stdin's streams hold and no code has read goes back to V2, before V2 goes on: it comes next for
+        whoever reads then (9.9)."""
+        if not _input.used:
+            return
+        _input.used, _input.dry = False, True
+        below, last = _reader.read(), _reader.last
+        try:
+            rest = _stdin.read().encode(_stdin.encoding, _stdin.errors)
+        except ValueError:  # a block has detached it
+            rest = b""
+        if rest and b"\r" in last:
+            # The end of `last` that reads so: its \r\n and \r came as \n.
+            was, at = None, len(last) - len(rest)
+            while at != was:
+                was, at = at, len(last) - len(rest) - last.count(b"\r\n", max(at, 0))
+            came = last[at - (last[at - 1:at + 1] == b"\r\n"):]
+            if came.replace(b"\r\n", b"\n").replace(b"\r", b"\n") == rest:
+                rest = came
+        rest, _input.held, _input.dry = rest + below + _input.held, b"", False
+        if rest:
+            # The frame being made keeps what it counted and pinned.
+            counted, pinned = _counted[:], _pinned[:]
+            del _counted[:], _pinned[:]
+            _input.ask(rest)
+            _counted.extend(counted)
+            _pinned.extend(pinned)
 
     # Which of V2's stdout and stderr are terminals, and their (columns, rows), from init (9.3): a
     # block's sys.stdout and sys.stderr, os.isatty(1) and (2) and the terminal sizes answer for
@@ -572,9 +639,12 @@ if __name__ == "__main__":
     os.get_terminal_size = get_terminal_size
 
     _streams = (Output("stdout", 1), Output("stderr", 2))
-    _no_input = NoInput()
     sys.stdout, sys.stderr = _streams
-    sys.stdin = _no_input
+    _input = Input()
+    _reader = Reader(_input)
+    # As Python makes it, but any bytes can be read, and given back as they were.
+    sys.stdin = _stdin = io.TextIOWrapper(_reader, "utf-8", "surrogateescape")
+    _stdin.mode = "r"
     sys.__stdout__, sys.__stderr__, sys.__stdin__ = sys.stdout, sys.stderr, sys.stdin
 
     forked = [False]
@@ -1346,6 +1416,8 @@ if __name__ == "__main__":
             raise V2Error("Error", "%s called from another thread: Python may call V2 only from the thread V2 called it on: do the threaded work in Python and call V2 with the results" % what)
         if _send_owner[0] == DISPATCH:  # a finalizer that runs while a frame is being sent
             raise V2Error("Error", "%s called outside an active V2 call" % what)
+        if target is not _input.target:
+            give_back()
         try:
             frame = {"t": "call", "id": 0, "target": target,
                      "args": [encode_value(a, "args[%d]" % i) for i, a in enumerate(args)],
@@ -1756,6 +1828,8 @@ if __name__ == "__main__":
             size = terminals.get(name) if isinstance(terminals, dict) else None
             if isinstance(size, list) and len(size) == 2 and all(isinstance(n, int) and n >= 0 for n in size):
                 _terminals[name] = tuple(size)
+        if m.get("stdin"):
+            _input.target = {"fn": m["stdin"]["id"]}
         return {"value": None}
 
     def do_load(m):
@@ -2282,6 +2356,7 @@ if __name__ == "__main__":
             if forked[0]:
                 raise SystemExit(0)  # its work is done; the worker answers, not it
             try:
+                give_back()
                 send(reply)
                 if m["t"] == "load":
                     bind_importers(m["unit"])
@@ -2319,7 +2394,7 @@ if __name__ == "__main__":
         collector tracks, flush only (nothing is closed), text files first, as their text then
         reaches their binary buffers. The adapter's own streams are final_flush's."""
         try:
-            own = set(map(id, _streams + tuple(_byte_streams) + (_no_input,)))
+            own = set(map(id, _streams + tuple(_byte_streams)))
             text, rest = [], []
             if hasattr(gc, "unfreeze"):  # a file that sitecustomize opened
                 gc.unfreeze()

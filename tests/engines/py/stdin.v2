@@ -1,0 +1,55 @@
+// requires: py
+// stderr: Warning: Password input may be echoed.
+// stderr: Password:
+// sys.stdin reads V2's standard input as Python reads its own (DOCS 4.6, INTERNALS 9.9): each way to read, bytes that
+// aren't UTF-8, line breaks of Windows; what a block has read ahead and not used is input()'s.
+@py {
+    import sys
+    print(sys.stdin.isatty(), sys.stdin.fileno(), sys.stdin.readable(), sys.stdin.name, sys.stdin.encoding, sys.stdin.closed)
+    print("hello", input("Name: "))
+    print([sys.stdin.read(2), sys.stdin.readline()])
+}
+@py {
+    import sys
+    for line in sys.stdin:
+        print("line", line, end="")
+        if line == "two\n":
+            break
+}
+print("v2", input())
+@py { import sys; print([input(), sys.stdin.readline()]) }
+print([input()])
+@py {
+    import sys
+    print(sys.stdin.buffer.readline(), sys.stdin.buffer.readline())
+    print(ascii(sys.stdin.readline()))
+}
+@py {
+    import fileinput
+    with fileinput.input(["-"]) as lines:
+        print("fileinput", next(lines))
+}
+// Without a terminal getpass says that it can't hide what is typed, and reads a line.
+@py { import getpass; print(getpass.getpass()) }
+print("v2", input())
+// Another thread can't ask V2, which waits for this one.
+@py {
+    import sys, threading
+    def read():
+        try:
+            sys.stdin.readline()
+        except OSError as e:
+            print(e)
+    t = threading.Thread(target=read)
+    t.start()
+    t.join()
+}
+print(@py { import sys; sys.stdin.readlines() })
+@py {
+    import sys
+    print([sys.stdin.read(), sys.stdin.readline(), list(sys.stdin), sys.stdin.buffer.read()])
+    try:
+        input()
+    except EOFError as e:
+        print("EOFError:", e)
+}

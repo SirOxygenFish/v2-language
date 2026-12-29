@@ -1,0 +1,33 @@
+// requires: py js lua
+// stdin: file
+// What reads the descriptor itself in a block (a program it starts, os.read, open(0), a forked child) goes on in a file
+// where V2 stopped, and V2 goes on where that did (DOCS 4.6, INTERNALS 9.9).
+print("v2", input())
+print("py", @py { import subprocess; subprocess.run(["sh", "-c", "read x; echo $x"], stdout=subprocess.PIPE, text=True).stdout.strip() })
+print("v2", input())
+print("js", @js { String(require("child_process").spawnSync("sh", ["-c", "read x; echo $x"], { stdio: ["inherit", "pipe", "inherit"] }).stdout).trim() })
+print("v2", input())
+print("lua", @lua { local p = io.popen("read x; echo $x"); local l = p:read("l"); p:close(); return l })
+// After a call into V2 that read on, too.
+let next = () => input()
+print(@py(next) {
+    import os, sys
+    line = sys.stdin.readline().strip()
+    read_on = next()
+    [line, read_on, os.read(0, 2)]
+})
+print("v2", input())
+print(@py { [line.strip() for line in open(0, closefd=False)] })
+print("v2", input())
+print(@py {
+    import os, sys
+    r, w = os.pipe()
+    if os.fork() == 0:
+        os.lseek(0, 0, os.SEEK_SET)
+        os.write(w, sys.stdin.readline().encode())
+        os._exit(0)
+    os.wait()
+    os.lseek(0, 4, os.SEEK_SET)
+    os.read(r, 99)
+})
+print("v2", input())

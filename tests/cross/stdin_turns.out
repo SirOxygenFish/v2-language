@@ -1,0 +1,12 @@
+v2 one
+py two
+js three
+lua four
+sh five
+c six
+ts seven
+["ż", "ó", "ł", "ć!"]
+["eight\n", "nine", "ten\n", "eleven"]
+["twelve", "thirteen"]
+["the\nrest\n"]
+[null, "", "", null, "ended"]

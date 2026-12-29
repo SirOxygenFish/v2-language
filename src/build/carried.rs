@@ -259,6 +259,10 @@ pub struct V2Prog {
     /// A file's top-level name by now (13.6): 0 not declared (yet), 1 a variable, 2 a constant,
     /// its value in `*out`.
     top: Option<unsafe extern "C" fn(u32, *const c_char, usize, *mut V2Buf) -> c_int>,
+    /// What `input()` has read of stdin and not given out (5.10): at most so many bytes of it, taken, and their place;
+    /// and bytes that come next, before what is left.
+    stdin_take: Option<unsafe extern "C" fn(usize, *mut *const u8) -> usize>,
+    stdin_give: Option<unsafe extern "C" fn(*const u8, usize)>,
 }
 
 /// `v2_carried(host, prog, argc, argv, stack, early)`: the program run on this thread, whose
@@ -1265,6 +1269,25 @@ pub fn call(it: &mut Interp, f: &CarriedFn, pos: Vec<Value>, named: Vec<(Rc<str>
 pub fn depth() -> usize {
     // SAFETY: the compiled code's function; it reads its own state.
     prog().depth.map_or(0, |d| unsafe { d() } as usize)
+}
+
+/// What the compiled code's `input()` holds of stdin (`stdin::take`), at most `most` bytes; `None`: not a built program.
+pub fn stdin_take(most: usize) -> Option<Vec<u8>> {
+    let take = prog().stdin_take?;
+    let mut at = std::ptr::null();
+    // SAFETY: the compiled code's function, which says where the bytes are; they stay until it reads on.
+    Some(unsafe {
+        let n = take(most, &mut at);
+        bytes(at, n).to_vec()
+    })
+}
+
+/// `back` comes next of the compiled code's stdin (`stdin::give`): whether this is a built program.
+pub fn stdin_give(back: &[u8]) -> bool {
+    let Some(give) = prog().stdin_give else { return false };
+    // SAFETY: the compiled code's function, which copies them.
+    unsafe { give(back.as_ptr(), back.len()) };
+    true
 }
 
 /// `f` run with one more of this runtime's records (`Interp::run_for`), pushed when the compiled

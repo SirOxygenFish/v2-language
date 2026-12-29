@@ -15,8 +15,10 @@ use std::time::Duration;
 use super::process::{self, ChildProc, Pipe, Spawn};
 use super::resolve::ResolvedEngine;
 use super::spec::CustomKind;
+use crate::runtime::builtins::{lend_terminal, terminal_back};
 use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
+use crate::runtime::stdin::{self, Relay};
 use crate::runtime::value::{DictMap, Value};
 use crate::syntax::ast::EngineBlock;
 use crate::syntax::span::Span;
@@ -112,7 +114,15 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
     // The inherited `V2_ARG_*` variables, which the child doesn't get (a nested `v2`'s, 17.4).
     let remove: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).filter(|k| k.to_string_lossy().starts_with("V2_ARG_")).collect();
     let stdout = if capture { Pipe::Piped } else { Pipe::Inherit };
-    let mut child = ChildProc::spawn(&Spawn { argv, env, stdin: Pipe::Null, stdout, stderr: Pipe::Piped, remove: &remove, keep: &[], cwd: None })?;
+    let no_thread = |e| process::spawn_error(&argv[0], &e);
+    // It reads on where V2 and the blocks before it stopped.
+    let (stdin, held) = stdin::for_program();
+    let spawned = ChildProc::spawn(&Spawn { argv, env, stdin, stdout, stderr: Pipe::Piped, remove: &remove, keep: &[], cwd: None });
+    let mut child = spawned.inspect_err(|_| stdin::give(&held))?;
+    let relay = child.take_stdin().map(|to| Relay::start(to, held)).transpose().map_err(no_thread)?;
+    if stdin == Pipe::Inherit {
+        lend_terminal(false);
+    }
     // stderr: copied to V2's stderr as it comes, its last bytes kept.
     let err = child.take_stderr();
     let tee = process::spawn_helper(std::thread::Builder::new(), move || {
@@ -143,7 +153,6 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
         }
         kept
     });
-    let no_thread = |e| process::spawn_error(&argv[0], &e);
     let tee = tee.map_err(no_thread)?;
     let out = child.take_stdout().map(|pipe| process::drain(Some(pipe), child.kill_handle())).transpose().map_err(no_thread)?;
     let timer = limit.map(|l| process::push_timer(Some(l), child.kill_handle()));
@@ -152,6 +161,10 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
     child.kill_tree();
     let timed_out = timer.as_ref().is_some_and(process::TimerGuard::fired);
     drop(timer);
+    terminal_back();
+    if let Some(relay) = relay {
+        relay.end();
+    }
     let stdout = out.map_or(Some(Vec::new()), |h| h.join().unwrap_or(Some(Vec::new())));
     let stderr = tee.join().unwrap_or_default();
     let status = child.reap();

@@ -9,32 +9,50 @@
 #include <termios.h>
 #include <unistd.h>
 
-/* -- stdin, read through one buffer: input() and read_file("/dev/stdin") share it ------------- */
+/* -- stdin, read through one buffer, which blocks share too ------------------------------------ */
 
-static unsigned char in_buf[65536];
-static size_t in_pos, in_len;
+static unsigned char in_first[65536], *in_buf = in_first;
+static size_t in_cap = sizeof in_first, in_pos, in_len;
+static size_t in_next = sizeof in_first; /* how much to read next (stdin.rs) */
 
-/* The next byte, or -1 at the end; *err set on a read error. */
-static int in_byte(int *err) {
-    if (in_pos == in_len) {
-        ssize_t n;
-        do n = read(0, in_buf, sizeof in_buf);
-        while (n < 0 && errno == EINTR);
-        if (n < 0 && errno != EBADF) {
-            *err = errno;
-            return -1;
-        }
-        if (n <= 0) return -1; /* (Not open for reading: nothing comes, as in a run.) */
-        in_pos = 0;
-        in_len = (size_t)n;
-    }
-    return in_buf[in_pos++];
+ssize_t v2_read_some(int fd, char *to, size_t room);
+
+/* Whether there is some to give out, reading if all was: not at the end; *err set on a read error. */
+static int in_some(int *err) {
+    if (in_pos < in_len) return 1;
+    ssize_t n = v2_read_some(0, (char *)in_buf, in_next);
+    in_next = in_next < sizeof in_first ? in_next * 2 : sizeof in_first;
+    if (n < 0 && errno != EBADF) *err = errno;
+    if (n <= 0) return 0; /* (Not open for reading: nothing comes, as in a run.) */
+    in_pos = 0;
+    in_len = (size_t)n;
+    return 1;
 }
 
-/* What input() holds and has not given out: read_file("/dev/stdin") takes it first. */
-void v2_stdin_take(Buf *b) {
-    v2_buf_add(b, (const char *)in_buf + in_pos, in_len - in_pos);
-    in_pos = in_len;
+/* What input() holds and has not given out: at most `most` bytes of it, taken, their place in *p. read_file("/dev/stdin")
+ * and blocks (V2Prog) take it first. */
+size_t v2_stdin_take(size_t most, const uint8_t **p) {
+    size_t n = in_len - in_pos;
+    if (n > most) n = most;
+    *p = in_buf + in_pos;
+    in_pos += n;
+    return n;
+}
+
+/* n bytes that a block didn't use: they come next. (None: a file's position went back to here, and a line each now and
+ * then shouldn't read a whole chunk each time.) */
+void v2_stdin_give(const uint8_t *p, size_t n) {
+    size_t left = in_len - in_pos;
+    if (!n) in_next = 4096;
+    if (n > in_pos) {
+        unsigned char *to = n + left > in_cap ? v2_alloc(in_cap = n + left) : in_buf;
+        memmove(to + n, in_buf + in_pos, left);
+        if (to != in_buf && in_buf != in_first) free(in_buf);
+        in_buf = to;
+        in_pos = n;
+        in_len = n + left;
+    }
+    memcpy(in_buf + (in_pos -= n), p, n);
 }
 
 /* -- what text that isn't UTF-8 is (5.10) ------------------------------------------------------ */
@@ -223,12 +241,14 @@ int v2b_input(V *a, int site, V *out) {
         return 1;
     }
     Buf line = {0};
-    int err = 0, got = 0, c;
-    while ((c = in_byte(&err)) >= 0) {
-        char ch = (char)c;
-        v2_buf_add(&line, &ch, 1);
+    int err = 0, got = 0;
+    while (in_some(&err)) {
+        const unsigned char *from = in_buf + in_pos, *end = memchr(from, '\n', in_len - in_pos);
+        size_t n = end ? (size_t)(end + 1 - from) : in_len - in_pos;
+        v2_buf_add(&line, (const char *)from, n);
+        in_pos += n;
         got = 1;
-        if (c == '\n') break;
+        if (end) break;
     }
     /* Ctrl+C on `producer | program` stops the producer too: its closed pipe isn't the input's end (6.5). */
     V2_STOP_POINT();

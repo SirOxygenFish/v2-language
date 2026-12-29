@@ -1,0 +1,25 @@
+// requires: py c
+// A `run` language and a compiled `main` get V2's standard input where V2 and the blocks stopped, and what such a
+// program doesn't read comes next (DOCS 13.1, INTERNALS 17.3), from a pipe as from a file.
+lang sh { run: "sh {file}" }
+print("v2", input())
+// One that can't start (an environment variable that is too long) takes nothing.
+try { @sh(x: "a" * 200000) { cat } } catch e { print("sh didn't start") }
+print("sh", @sh { read a; read b; echo "$a, $b" })
+print("sh, nothing", @sh { echo none })
+@sh { read a; echo "sh as a statement: $a" }
+print("py", @py { input() })
+// Bytes, not lines: a program reads what it asks for.
+let c = @c {
+    #include <unistd.h>
+    int main(void) {
+        char b[3];
+        ssize_t n = read(0, b, sizeof b);
+        write(1, b, n);
+        return 0;
+    }
+}
+print("c", [c, input()])
+print("v2", input())
+print("sh", @sh { cat })
+print("sh at the end", @sh { cat; echo ended }, [input()])

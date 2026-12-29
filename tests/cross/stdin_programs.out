@@ -1,0 +1,12 @@
+v2 one
+py two
+v2 three
+js four
+v2 five
+lua six
+["seven", "eight", b"ni"]
+v2 ne
+["ten", "eleven"]
+v2 null
+b"one\n"
+v2 two

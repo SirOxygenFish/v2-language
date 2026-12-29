@@ -13,17 +13,16 @@ ValueError | null | bad 1 | null | 32
 {"n": 1} null
 ["V2Error", "ValueError", "bad 2", {"n": 2}, null, null, "bad 2"]
 ValueError | null | bad 3 | null | 32
-ForeignError | OSError | blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg | py | 52
-ForeignError | OSError | blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg | py | 53
-ValueError | null | data inside | null | 59
+ForeignError | EOFError | EOF when reading a line | py | 52
+ValueError | null | data inside | null | 58
 true handle true
-ValueError | null | cyclic data | null | 68
+ValueError | null | cyclic data | null | 67
 [1, [...]]
-Custom | null | never raised | null | 73
+Custom | null | never raised | null | 72
 true
-ForeignError | V2Error | fake | py | 76
+ForeignError | V2Error | fake | py | 75
 ["ForeignError", "division by zero", "py", "ZeroDivisionError"]
-ForeignError | ValueError | level 10 | py | 96
+ForeignError | ValueError | level 10 | py | 95
 level 9
 level 8
 level 7
@@ -33,5 +32,5 @@ level 4
 level 3
 level 2
 causes: 8
-ConvertError | null | string contains an unpaired surrogate (U+DC80) at index 1 (at value[1]["k"][0]) | py | 108
+ConvertError | null | string contains an unpaired surrogate (U+DC80) at index 1 (at value[1]["k"][0]) | py | 107
 [True, True]

@@ -1,0 +1,39 @@
+// requires: py js ts lua c
+// R32: V2's input() and every block read the same standard input, each what comes next (DOCS 4.6,
+// INTERNALS 9.9, 17.3): a line each, parts of one line, inside one another, the rest, and the end.
+lang sh { run: "sh {file}" }
+print("v2", input())
+@py { print("py", input()) }
+let three = @js {
+    const rl = require("readline").createInterface({ input: process.stdin })
+    new Promise((r) => rl.once("line", (l) => { rl.close(); r(l) }))
+}
+print("js", three)
+print("lua", @lua { io.read() })
+@sh { read a; echo "sh $a" }
+print("c", @c {
+    #include <unistd.h>
+    int main(void) {
+        char c;
+        while (read(0, &c, 1) == 1 && c != '\n') write(1, &c, 1);
+        return 0;
+    }
+})
+let seven = @ts {
+    const lines = require("readline").createInterface({ input: process.stdin })
+    const first = async (): Promise<string> => { for await (const l of lines) { lines.close(); return l } return "" }
+    first()
+}
+print("ts", seven)
+let z = @py { import sys; sys.stdin.read(1) }
+let o = @js { const b = Buffer.alloc(2); require("fs").readSync(0, b); b.toString() }
+print([z, o, @lua { io.read(2) }, input()])
+let next = () => input()
+print(@py(next) { import sys; [sys.stdin.readline(), next(), sys.stdin.readline(), next()] })
+let js_first = @js(next) {
+    const rl = require("readline").createInterface({ input: process.stdin })
+    new Promise((r) => rl.once("line", (l) => { const then = next(); rl.close(); r([l, then]) }))
+}
+print(js_first)
+print([@py { import sys; sys.stdin.read() }])
+print([input(), @py { import sys; sys.stdin.read() }, @js { require("fs").readFileSync(0, "utf8") }, @lua { io.read() }, @sh { read a || echo ended }])

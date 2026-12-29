@@ -385,6 +385,13 @@ pub fn write(fd: BorrowedFd, b: &[u8]) -> io::Result<usize> {
     usize::try_from(n).map_err(|_| io::Error::last_os_error())
 }
 
+/// One `read` into `b`: how many bytes came, 0 at the end. (Async-signal-safe.)
+pub fn read(fd: BorrowedFd, b: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: it writes at most `b`'s length, into `b`.
+    let n = unsafe { libc::read(fd.as_raw_fd(), b.as_mut_ptr().cast(), b.len()) };
+    usize::try_from(n).map_err(|_| io::Error::last_os_error())
+}
+
 /// How many bytes wait to be read from a pipe.
 pub fn waiting(fd: BorrowedFd) -> usize {
     let mut n: c_int = 0;
@@ -407,6 +414,13 @@ pub fn readable(fds: &[BorrowedFd], ms: c_int) -> io::Result<Vec<usize>> {
     let mut all: Vec<_> = fds.iter().map(|fd| libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
     poll_all(&mut all, ms)?;
     Ok((0..all.len()).filter(|&i| all[i].revents != 0).collect())
+}
+
+/// `poll` of several at once: what each is ready for.
+pub fn poll_each(fds: &[(BorrowedFd, c_short)], ms: c_int) -> io::Result<Vec<c_short>> {
+    let mut all: Vec<_> = fds.iter().map(|&(fd, events)| libc::pollfd { fd: fd.as_raw_fd(), events, revents: 0 }).collect();
+    poll_all(&mut all, ms)?;
+    Ok(all.iter().map(|p| p.revents).collect())
 }
 
 /// One `poll`. (Async-signal-safe.)

@@ -41,8 +41,8 @@ const MAX_CAUSES = 8; // chained causes sent (9.6)
 const ADAPTER = __filename;
 
 // The protocol's own channel: frames go out only through the original fs.writeSync and come in
-// through fs.readSync, on fds 0 and 1, or the two V2 names in V2_VEP_FDS (then fd 0 is the
-// null device and fd 1 stderr, 9.9); everything else that reaches fds 0-2 is wrapped below.
+// through fs.readSync, on fds 0 and 1, or the two V2 names in V2_VEP_FDS (then fd 0 is V2's
+// stdin and fd 1 stderr, 9.9); everything else that reaches fds 0-2 is wrapped below.
 const rawWriteSync = fs.writeSync;
 const rawReadSync = fs.readSync;
 const [IN_FD, OUT_FD] = (() => {
@@ -414,32 +414,171 @@ function outputStream(name) {
 const stdoutStream = outputStream('stdout');
 const stderrStream = outputStream('stderr');
 
-function noInput() {
-  // process.stdin: V2's input() owns the user's stdin (9.9, DOCS 4.6). Reading it fails at once,
-  // where the block reads: a listener for its data, read(), resume() and pipe() throw; one for
-  // 'end' or 'close', and its properties, are fine, so libraries that only look at it load.
-  const r = new stream.Readable({
-    read() {
-      this.destroy(stdinError());
-    },
-  });
-  for (const name of ['on', 'addListener', 'once', 'prependListener', 'prependOnceListener']) {
-    const add = r[name];
-    r[name] = function (event, ...rest) {
-      if (event === 'data' || event === 'readable') throw stdinError();
-      return add.call(this, event, ...rest);
-    };
-  }
-  for (const name of ['read', 'resume', 'pipe']) {
-    r[name] = () => {
-      throw stdinError();
-    };
-  }
-  r.isTTY = false;
-  r.fd = 0;
-  return r;
-}
+// Standard input (9.9): V2's input() and every block take what comes next of it. The bytes come from V2, through the
+// function that `init` names, and what nobody here has used goes back before each reply and each call into V2.
+const NONE = Buffer.alloc(0);
+let stdinFn = null;
+let held = NONE; // what V2 gave and nobody has used yet
+let dry = false; // the reader that `feed` calls is told of the end
+const readers = []; // callbacks that wait for input while the event loop goes on
+let hungry = false; // process.stdin waits for some
 let stdinStream = null;
+let listeners = null; // who takes what it reads; null: to be looked up
+let stopWaiting = () => {};
+let ticking = false; // a `feed` is on its way that stopWaiting doesn't call off
+let turns = 0;
+let told = false; // V2 knows that this waits, and doesn't time it (8.5)
+
+function ask(what) {
+  told = false;
+  return stdinFn ? hostCall(stdinFn, [what], 'stdin') : NONE;
+}
+
+// Whether there is some to use, waiting for it: not at the end of the input.
+const more = () => held.length > 0 || (!dry && (held = ask('some')).length > 0);
+
+function soon() {
+  // In a turn of its own: what the last bytes led to (a reply, rl.close()) comes before the next ones are taken. That is a
+  // turn of the event loop, or, as each line for readline takes one, mostly just of the promises.
+  if (ticking) return;
+  stopWaiting();
+  ticking = held.length > 0 && ++turns % 64 !== 0;
+  if (ticking) return void queueMicrotask(feedAfterPromises);
+  const turn = setImmediate(feed);
+  stopWaiting = () => clearImmediate(turn);
+}
+const feedAfterPromises = () => process.nextTick(feed);
+
+function feed(ended) {
+  // The next bytes, or the end, for whoever waits. Between two requests V2 answers nothing: the next one calls soon().
+  ticking = false;
+  stopWaiting();
+  const reader = readers.length ? readers[0] : hungry && fed(stdinStream) ? give : null;
+  if (!stack.length) return;
+  let failed = null;
+  if (!reader || held.length || ended) {
+    if (told) ask(NONE); // the wait is over
+    if (!reader) return;
+  } else {
+    try {
+      const b = ask('ready');
+      if (b === null) {
+        told = true;
+        return void wait();
+      }
+      held = b;
+    } catch (e) {
+      failed = e;
+    }
+  }
+  if (reader === give) hungry = false;
+  else readers.shift();
+  dry = !held.length;
+  try {
+    reader(failed);
+  } finally {
+    dry = false;
+    if (readers.length) soon();
+  }
+}
+
+function wait() {
+  // None is there yet. A pipe or a terminal is read through an open of its own, which doesn't block, so V2's stays as it
+  // is; what can't be opened again (a socket, another user's pipe) is asked for until some is there.
+  const { O_RDONLY, O_NONBLOCK, O_NOCTTY } = fs.constants;
+  let fd = -1;
+  try {
+    fd = fs.openSync('/proc/self/fd/0', O_RDONLY | O_NONBLOCK | O_NOCTTY);
+    const s = rawIsatty(fd) ? new tty.ReadStream(fd) : new (require('net').Socket)({ fd, readable: true, writable: false });
+    const came = (b) => {
+      held = b;
+      feed();
+    };
+    // (Ctrl+D is an end that is read once.)
+    s.on('data', came).on('end', () => feed(true)).on('error', () => feed());
+    if (s.isTTY && s._handle.fd !== fd) fs.closeSync(fd); // (Node has opened the terminal once more.)
+    stopWaiting = () => s.destroy();
+  } catch {
+    if (fd >= 0) fs.closeSync(fd);
+    const later = setTimeout(feed, 50);
+    stopWaiting = () => clearTimeout(later);
+  }
+}
+
+function takers(r) {
+  // How many take what process.stdin reads, and whether one is readline. (A closed one leaves its decoder of keys there.)
+  if (listeners) return listeners;
+  const keys = r.listenerCount('keypress') > 0;
+  const data = r.listeners('data').filter((f) => keys || !/'keypress'/.test(f));
+  const count = r.listenerCount('readable') + r.listenerCount('end') + data.length - r.ownListeners;
+  return (listeners = { count, byLine: !r.isTTY && (keys || data.some((f) => /kNormalWrite/.test(f))) });
+}
+
+// Left flowing without any (`once('data')`), it would drop what it gets.
+const fed = (r) => !r.destroyed && (r.readableFlowing === null || r.listenerCount('readable') > 0 || (r.readableFlowing && takers(r).count > 0));
+
+function give(failed) {
+  // To process.stdin: the next chunk, and to readline the next line, as it would drop those after the last one asked for.
+  const r = stdinStream;
+  if (failed) return void r.destroy(failed);
+  if (dry) return void r.push(null);
+  const chunk = held.subarray(0, (takers(r).byLine && held.indexOf(10) + 1) || held.length);
+  held = held.subarray(chunk.length);
+  r.push(chunk);
+}
+
+function inputStream() {
+  // process.stdin. On a terminal it is Node's own, for setRawMode and the keys that prompts read; once it has ended, or a
+  // `for await` left it, the next block gets a new one.
+  if (stdinStream && !stdinStream.destroyed && !stdinStream.readableEnded) return stdinStream;
+  const read = () => {
+    hungry = true;
+    soon();
+  };
+  let r;
+  if (rawIsatty(0)) {
+    r = nodeStdin.call(process);
+    if (r.destroyed) r = new tty.ReadStream(0);
+    r._read = read;
+  } else {
+    r = new stream.Readable({ highWaterMark: 0, read });
+    r.isTTY = false;
+    r.ref = r.unref = () => r;
+  }
+  r.fd = 0;
+  Object.defineProperty(r, 'ownListeners', { value: r.listenerCount('data') + r.listenerCount('end') });
+  const look = () => {
+    listeners = null;
+    if (!hungry) return;
+    soon();
+    if (told && stack.length) ask(NONE); // V2 times what comes after an rl.close()
+  };
+  for (const event of ['newListener', 'removeListener', 'resume', 'pause', 'close']) r.on(event, look);
+  hungry = false;
+  listeners = null;
+  return (stdinStream = r);
+}
+
+function giveBack() {
+  const rest = [];
+  const r = stdinStream;
+  if (r !== null && r.readableLength > 0) {
+    r.emit = () => false; // what goes back is no 'data'
+    for (let b; r.readableLength > 0 && (b = r.read()) !== null; ) rest.push(typeof b === 'string' ? Buffer.from(b, r.readableEncoding) : b);
+    delete r.emit;
+  }
+  const decoder = r?._readableState.decoder; // setEncoding's, which keeps the start of a character that its chunk cut
+  if (decoder?.lastNeed) {
+    rest.push(Buffer.from(decoder.lastChar.subarray(0, decoder.lastTotal - decoder.lastNeed)));
+    decoder.end();
+  }
+  if (held.length) rest.push(held);
+  if (!rest.length) return;
+  held = NONE;
+  const frame = [pinned, counted]; // of the reply that is made already
+  ask(Buffer.concat(rest));
+  [pinned, counted] = frame;
+}
 
 // 2. Stdio exactly as 9.9: the getters, fs on fds 0-2, child_process stdio.
 Object.defineProperty(process, 'stdout', { configurable: true, enumerable: true, get: () => stdoutStream });
@@ -460,9 +599,9 @@ function trace(...data) {
 }
 console.Console.prototype.trace = trace; // consoles a program makes
 console.trace = trace.bind(console);
-Object.defineProperty(process, 'stdin', { configurable: true, enumerable: true, get: () => (stdinStream ??= noInput()) });
+const nodeStdin = Object.getOwnPropertyDescriptor(process, 'stdin').get;
+Object.defineProperty(process, 'stdin', { configurable: true, enumerable: true, get: inputStream });
 
-const stdinError = () => Object.assign(new Error("blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg"), { code: 'EBADF' });
 const textOf = (buffer, offset, length) => {
   if (typeof buffer === 'string') return buffer;
   const b = Buffer.from(buffer.buffer ?? buffer, buffer.byteOffset ?? 0, buffer.byteLength ?? buffer.length);
@@ -486,24 +625,80 @@ const dataText = (data, options) => {
   if (Buffer.isBuffer(data) || ArrayBuffer.isView(data)) return textOf(data);
   return enc ? Buffer.from(String(data), enc).toString('utf8') : String(data);
 };
-for (const name of ['readSync', 'readFileSync', 'readvSync']) {
-  const raw = fs[name];
-  fs[name] = function (fd, ...rest) {
-    if (fd === 0) throw stdinError();
-    return raw.call(fs, fd, ...rest);
-  };
-}
-for (const name of ['read', 'readFile', 'readv']) {
-  const raw = fs[name];
-  fs[name] = function (fd, ...rest) {
-    if (fd === 0) {
-      const cb = rest.findLast((a) => typeof a === 'function');
-      if (cb) process.nextTick(cb, stdinError());
-      return;
+const isStdin = (file) => file === 0 || file === '/dev/stdin';
+const decodedAs = (data, options) => {
+  const enc = typeof options === 'string' ? options : options?.encoding;
+  return enc && enc !== 'buffer' ? data.toString(enc) : data;
+};
+function readInto(views) {
+  // As one read(2): what is there, once there is some; 0 bytes at the end.
+  let n = 0;
+  if (more()) {
+    for (const v of views) {
+      const k = held.copy(Buffer.from(v.buffer, v.byteOffset, v.byteLength));
+      held = held.subarray(k);
+      n += k;
     }
-    return raw.call(fs, fd, ...rest);
+  }
+  return n;
+}
+// (A position is one in a file.)
+const nextOf = (fd, position) => fd === 0 && !(typeof position !== 'object' && position >= 0);
+fs.readSync = function (fd, buffer, offset, length, position) {
+  if (offset !== null && typeof offset === 'object') ({ offset, length, position } = offset);
+  if (!nextOf(fd, position)) return rawReadSync.apply(fs, arguments);
+  offset ??= 0;
+  return readInto([Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).subarray(offset, offset + (length ?? buffer.byteLength))]);
+};
+const rawReadvSync = fs.readvSync;
+fs.readvSync = function (fd, buffers, position) {
+  return nextOf(fd, position) ? readInto(buffers) : rawReadvSync.apply(fs, arguments);
+};
+const rawReadFileSync = fs.readFileSync;
+fs.readFileSync = function (file, options) {
+  if (!isStdin(file)) return rawReadFileSync.apply(fs, arguments);
+  const all = [];
+  for (; more(); held = NONE) all.push(held);
+  return decodedAs(Buffer.concat(all), options);
+};
+for (const name of ['read', 'readv']) {
+  const raw = fs[name];
+  fs[name] = function (fd, ...rest) {
+    if (fd !== 0) return raw.call(fs, fd, ...rest);
+    const cb = rest.pop();
+    // read(fd, cb) and read(fd, options, cb) too.
+    if (name === 'read' && !ArrayBuffer.isView(rest[0])) rest = [rest[0]?.buffer ?? Buffer.alloc(16384), rest[0]];
+    readers.push((e) => {
+      let n = 0;
+      try {
+        if (!e) n = fs[name + 'Sync'](0, ...rest);
+      } catch (e2) {
+        e = e2;
+      }
+      cb(e, n, rest[0]);
+    });
+    soon();
   };
 }
+const rawReadFile = fs.readFile;
+fs.readFile = function (file, options, cb = options) {
+  if (!isStdin(file)) return rawReadFile.apply(fs, arguments);
+  const all = [];
+  const next = (e) => {
+    if (e) return void cb(e);
+    if (dry) return void cb(null, decodedAs(Buffer.concat(all), options));
+    all.push(held);
+    held = NONE;
+    readers.unshift(next);
+  };
+  readers.push(next);
+  soon();
+};
+const rawReadFileLater = fs.promises.readFile;
+fs.promises.readFile = function (file, options) {
+  if (file !== '/dev/stdin') return rawReadFileLater.apply(fs.promises, arguments);
+  return new Promise((resolve, reject) => fs.readFile(file, options, (e, data) => (e ? reject(e) : resolve(data))));
+};
 for (const name of ['writeFileSync', 'appendFileSync']) {
   const raw = fs[name];
   fs[name] = function (fd, data, options) {
@@ -546,7 +741,7 @@ for (const name of ['write', 'writev']) {
   };
 }
 
-// Children never inherit fd 0 or 1: stdin becomes the null device and stdout goes to stderr.
+// Children never inherit fd 1, nor the protocol: their stdout goes to stderr, and stdin is V2's.
 function rewriteStdio(options, fork) {
   const o = options && typeof options === 'object' ? { ...options } : {};
   let stdio = o.stdio;
@@ -555,8 +750,8 @@ function rewriteStdio(options, fork) {
   if (typeof stdio === 'string') stdio = [stdio, stdio, stdio];
   if (Array.isArray(stdio)) {
     stdio = stdio.map((x, i) => {
-      const fd = x === 'inherit' ? i : x === process.stdin ? 0 : x === process.stdout ? 1 : x === process.stderr ? 2 : x;
-      return fd === 0 ? 'ignore' : fd === 1 ? 2 : fd;
+      const fd = x === 'inherit' ? i : x === stdinStream && x ? 0 : x === process.stdout ? 1 : x === process.stderr ? 2 : x;
+      return fd === IN_FD ? 'ignore' : fd === 1 ? 2 : fd;
     });
     if (fork && !stdio.includes('ipc')) stdio.push('ipc');
     o.stdio = stdio;
@@ -623,6 +818,10 @@ process.exit = function (code) {
 
 // 4. The host owns Ctrl+C; errors with no call to attach to are printed and the worker goes on.
 process.on('SIGINT', () => {});
+// Ctrl+Z at readline's prompt is a key there (raw mode), and it stops its own process: that is V2, which stops its workers
+// and goes on with them.
+const rawKill = process.kill;
+process.kill = (pid, signal) => rawKill.call(process, pid === process.pid && signal === 'SIGTSTP' ? process.ppid : pid, signal);
 function isAggregate(e) {
   // An AggregateError or a subclass, from any realm.
   try {
@@ -1232,8 +1431,9 @@ let nextOutId = 0;
 function hostCall(target, args, name) {
   const top = stack[stack.length - 1];
   // A route (an @import in a block) may lead to another language: only a stub is V2's (13.7).
-  const what = 'route' in target ? `'${name}'` : `V2 function '${name}'`;
+  const what = 'route' in target ? `'${name}'` : target === stdinFn ? 'reading standard input' : `V2 function '${name}'`;
   if (!top || top.kind !== 'request') throw new V2Error('Error', `${what} called outside an active V2 call: JavaScript called it while V2 wasn't waiting on JavaScript (a server, timer or event after its call returned); keep V2 in a call while it serves, as in an exported async function that resolves when the server should stop`);
+  if (target !== stdinFn) giveBack();
   let frame;
   try {
     frame = { t: 'call', id: 0, target, args: args.map((a, i) => encodeValue(a, `args[${i}]`)), kwargs: {} };
@@ -1836,6 +2036,7 @@ function doInit(m) {
       seeTerminal(w, size);
     }
   }
+  if (m.stdin) stdinFn = { fn: m.stdin.id };
   return { value: null };
 }
 
@@ -2409,6 +2610,7 @@ const plainErr = (id, kind, message) => ({ t: 'err', id, error: { type: kind, me
 function trySend(m, frame) {
   endUnfinished();
   try {
+    giveBack();
     send(frame);
     if (m.t === 'load') bindImporters(m.unit);
   } catch (e) {
@@ -2439,6 +2641,8 @@ async function handle(m) {
   // A request; at depth 1 its Promise may be awaited, deeper it can't (9.8).
   const entry = { kind: 'request', id: m.id };
   stack.push(entry);
+  if (stdinStream?.readableFlowing === false && !takers(stdinStream).count) stdinStream.resume(); // an earlier block's rl.close()
+  if (hungry || readers.length) soon(); // a listener or a read that an earlier block left
   let onDry = null;
   try {
     let result = HANDLERS[m.t](m);
@@ -2455,6 +2659,7 @@ async function handle(m) {
     replyError(m, e);
   } finally {
     if (onDry) process.removeListener('beforeExit', onDry);
+    stopWaiting();
     stack.splice(stack.lastIndexOf(entry), 1);
   }
 }

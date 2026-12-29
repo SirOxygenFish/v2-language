@@ -1,13 +1,15 @@
 // requires: js
-// stderr: child read 0 bytes
+// stderr: child read first
 // stderr: execFileSync child read 0 bytes
-// A child a JS block starts with stdio 'inherit' reads end-of-input, never the protocol or V2's
-// input (DOCS 4.6, INTERNALS 9.9); input() still gets every line.
+// A child that a JS block starts with stdio 'inherit' reads V2's standard input, never the protocol
+// (DOCS 4.6, INTERNALS 9.9): what it leaves is input()'s.
 @js {
-    const { spawnSync, execFileSync } = require("child_process")
-    const read = "let n = 0; process.stdin.on('data', d => n += d.length); process.stdin.on('end', () => console.error(PREFIX + n + ' bytes'))"
-    spawnSync(process.execPath, ["-e", read.replace("PREFIX", "'child read '")], { stdio: "inherit" })
-    execFileSync(process.execPath, ["-e", read.replace("PREFIX", "'execFileSync child read '")], { stdio: "inherit" })
+    require("child_process").spawnSync("sh", ["-c", "read line; echo child read $line >&2"], { stdio: "inherit" })
     console.log("protocol intact")
 }
-print(input(), input(), input())
+print(input(), input())
+@js {
+    const read = "let n = 0; process.stdin.on('data', d => n += d.length); process.stdin.on('end', () => console.error('execFileSync child read ' + n + ' bytes'))"
+    require("child_process").execFileSync(process.execPath, ["-e", read], { stdio: "inherit" })
+    console.log("protocol intact")
+}

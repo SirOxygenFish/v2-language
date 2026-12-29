@@ -3,9 +3,8 @@ ForeignError | error | division by zero | 15 | lua | null
 ForeignError | error | attempt to index a nil value (field 'x') | 19 | lua | null
 ForeignError | ParseError | bad input | 20 | lua | {"line": 3, "why": "x"}
 ForeignError | error | os.exit(3) can't end V2's Lua worker; raise an error instead, or end the program with V2's exit(3) | 21 | lua | {"exit_code": 3}
-ForeignError | error | blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg | 29 | lua | null
-ForeignError | error | (error object is a nil value) | 23 | lua | null
-ForeignError | MyErr | custom text | 24 | lua | null
-SYN ForeignError SyntaxError unexpected symbol near '=' 36
-RT ForeignError error attempt to index a nil value (local 't') 42 ["errors.v2:42, in @lua block at errors.v2:40", "errors.v2:40"]
+ForeignError | error | (error object is a nil value) | 22 | lua | null
+ForeignError | MyErr | custom text | 23 | lua | null
+SYN ForeignError SyntaxError unexpected symbol near '=' 35
+RT ForeignError error attempt to index a nil value (local 't') 41 ["errors.v2:41, in @lua block at errors.v2:39", "errors.v2:39"]
 MEM ForeignError a Lua function has no fields

@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{ErrorKind, IsTerminal, Read};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -73,7 +73,11 @@ pub fn exit_now(code: i32) -> ! {
     for (_, kill) in &w.children {
         kill.kill_tree();
     }
-    cursor_back();
+    if TERMINAL_CHANGED.load(Ordering::SeqCst) {
+        restore_terminal();
+    } else {
+        cursor_back();
+    }
     if let Some(dir) = &w.run_dir {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -111,8 +115,14 @@ fn remember_terminal() {
     let _ = TERMINAL.set(terminals.filter_map(|fd| Some((fd, sys::terminal_settings(fd)?))).collect());
 }
 
+/// The settings that the terminal on stdin had when v2 started; `None`: it is none.
+pub(crate) fn terminal_at_start() -> Option<libc::termios> {
+    TERMINAL.get()?.iter().find(|(fd, _)| fd.as_raw_fd() == libc::STDIN_FILENO).map(|(_, t)| *t)
+}
+
 /// Set while v2 itself has changed the terminal's settings and not yet put them back (input read
-/// with echo off): the interrupt path then puts them back whatever stdout is (6.5).
+/// with echo off), or a block that waits for input has (its getpass): the interrupt path then puts
+/// them back whatever stdout is (6.5).
 pub(crate) static TERMINAL_CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// On the interrupt path: a block stopped on the spot never ran the code that undoes what it did to

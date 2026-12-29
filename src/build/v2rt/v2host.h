@@ -106,6 +106,10 @@ typedef struct V2Prog {
     /* A file's top-level name by now (13.6): 0 not declared (yet), 1 a variable, 2 a constant,
      * its value in *out. `file` is the runtime's id of the file. */
     int (*top)(uint32_t file, const char *name, size_t n, V2Buf *out);
+    /* What input() has read of stdin and not given out (5.10): at most `most` bytes of it, taken, their
+     * place in *p, good until the program reads on; and n bytes that come next, before what is left. */
+    size_t (*stdin_take)(size_t most, const uint8_t **p);
+    void (*stdin_give)(const uint8_t *p, size_t n);
 } V2Prog;
 
 /* The program, run on the calling thread, whose stack has `stack` bytes: its exit code, and in

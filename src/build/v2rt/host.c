@@ -909,7 +909,8 @@ void v2_carried_stopped(void) {
 /* parallel's copies, made by the runtime (5.15): 1 before them (the output lock held, so the
  * flusher thread doesn't hold it in a copy), 0 after them, 2 in a copy (let go of; what is held
  * for stdout dropped, and what input() read ahead, which isn't the copy's). */
-void v2_stdin_take(Buf *b);
+size_t v2_stdin_take(size_t most, const uint8_t **p);
+void v2_stdin_give(const uint8_t *p, size_t n);
 
 __attribute__((visibility("default"))) void v2_carried_fork(int how) {
     if (how != 2) {
@@ -918,9 +919,8 @@ __attribute__((visibility("default"))) void v2_carried_fork(int how) {
     }
     v2_look_later();
     v2_out_in_copy();
-    Buf skip = {0};
-    v2_stdin_take(&skip);
-    free(skip.p);
+    const uint8_t *skipped;
+    v2_stdin_take(SIZE_MAX, &skipped);
 }
 
 int v2_carried_echo(int off) {
@@ -1043,7 +1043,7 @@ static int prog_name(const char *name, size_t n) {
 __attribute__((visibility("default"))) int v2_carried(const V2Host *h, V2Prog *prog, int argc, char **argv, size_t stack, int *early) {
     host = h;
     v2_interrupted = h->interrupted;
-    *prog = (V2Prog){prog_call, prog_release, prog_depth, prog_frame, prog_name, prog_top};
+    *prog = (V2Prog){prog_call, prog_release, prog_depth, prog_frame, prog_name, prog_top, v2_stdin_take, v2_stdin_give};
     v2_share_last_bytes(h->last_byte, h->last_err_byte, h->wrote_at);
     v2_program_dir = h->dir;
     /* The runtime's thread, signals and streams are as a run's: only the program's own state. */
