@@ -4852,7 +4852,7 @@ func run() {
     if what == \"leaves\" { leaves(n => { stops(n) }) }
     if what == \"raises\" { raises() }
     if what == \"apart\" { apart() }
-    if what == \"past\" { let xs = []; for i in 0..5000 { xs.push(0) }; past(xs, 5010) }
+    if what == \"past\" { let xs = []; for i in 0..5000 { xs.push(0) }; past(xs, 5030) }
     if what == \"fills\" { fills() }
     if what == \"copied\" { copied() }
 }
@@ -4988,7 +4988,8 @@ print(\"after\")
             assert!(status.signal() == Some(sig) && err.contains(&first) && (what != "stuck" || err == first), "{program}: {status:?} {err}");
         }
         assert!(began.elapsed() < Duration::from_secs(30), "{program}: {:?}", began.elapsed());
-        // What a write past a list's end damages, and so who comes across it, is decided by where the memory lies.
+        // What a write past a list's end damages, and so who comes across it, is decided by where the memory lies. (The first few
+        // bytes may damage nothing: malloc rounds up.)
         let (status, _, err) = crash(program, "past", &[]);
         let found = if status.signal() == Some(libc::SIGABRT) { "SIGABRT: V2 found the heap damaged" } else { "SIGSEGV: V2 crashed" };
         assert!(err.contains(&format!("app.v2:{}:5: ForeignError: {found} during the call of past() (", line("past(").0)), "{program}: {status:?} {err}");
@@ -6939,8 +6940,9 @@ print(@js(next) {
     for (kind, mut cmd) in built_kinds(&home, "slow") {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (mut stdin, mut out, mut seen) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), String::new());
-        let steps: [(&str, &[&[u8]]); 4] = [
-            ("", &[b"a\n", b"\xc5", b"\xbc\nb\n"]),
+        let steps: [(&str, &[&[u8]]); 5] = [
+            ("", &[b"a\n"]),
+            ("readable a\n", &[b"\xc5", b"\xbc\nb\n"]),
             ("sync?\n", &[b"one\ntwo\nthree\n"]),
             ("left\n", &[b"four\n", b"five\n"]),
             ("v2?\n", &[b"one\ntwo\nthree\n", b"four\nlast\n", b"rest\n"]),
