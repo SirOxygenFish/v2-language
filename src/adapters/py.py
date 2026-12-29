@@ -38,14 +38,6 @@ if __name__ == "__main__":
     _show_warning = warnings.showwarning
 
     def show_warning(message, category, filename, lineno, file=None, line=None):
-        if category.__name__ == "GetPassWarning":
-            # getpass has found no terminal, as a worker has none of its own (8.3). Where V2 has one, it would take the next
-            # line of the data that comes instead, and show the password as it is typed.
-            with open("/proc/%d/stat" % os.getppid()) as f:
-                if f.read().rpartition(")")[2].split()[4] != "0":
-                    getattr(sys.modules["getpass"], "__warningregistry__", {}).clear()  # (each warning is shown once)
-                    raise OSError("getpass can't ask in a block when standard input isn't the terminal: give the data in a file, "
-                                  "or the password in an environment variable")
         if isinstance(filename, str) and os.path.normcase(os.path.abspath(filename)) in OWN:
             try:
                 (file if file is not None else sys.stderr).write("%s: %s (in a call from V2)\n" % (category.__name__, message))
@@ -309,8 +301,79 @@ if __name__ == "__main__":
     # ----------------------------------------------------------------------------------------
     # The request stack (14.2) and output (9.9)
 
-    stack = []  # ("request", id) per host request being handled, ("waiting", id) per stub
+    # ("request", id) per host request being handled, ["waiting", id, what a handler raised meanwhile] per stub
+    stack = []
     closing = [False]  # set while handling `bye`
+
+    # A signal's handler may run between any two steps here, and one that raises, as for a time limit, would leave a lock
+    # taken, half a frame sent, or an answer that nobody waits for. So a block's handlers wait while the adapter writes or
+    # takes what came, which is a moment (`_busy`); while V2 works they run at once, and what one raises comes out of the
+    # call when V2's answer is there; and what one raises while no block runs is told. (The signals aren't blocked: they
+    # would go to another thread, and their handlers run in this one all the same.)
+    _busy, _handlers, _running = [0], [], [False]
+    _set_handler, _get_handler = signal.signal, signal.getsignal
+
+    class Handler:
+        def __init__(self, own):
+            self.own = own
+
+        def __call__(self, *what):
+            if _busy[0]:
+                _handlers.append((self, what))
+                return
+            try:
+                self.own(*what)
+            except SystemExit:
+                raise
+            except BaseException as e:
+                if not stack:
+                    name = next((s.name for s in signal.Signals if s == what[0]), what[0])
+                    print_unattached("Exception in the handler of signal %s:\n" % name, e)
+                elif stack[-1][0] == "request":
+                    raise
+                else:
+                    stack[-1][2] = stack[-1][2] or e
+
+    def own_handler(handler):
+        return handler.own if isinstance(handler, Handler) else handler
+
+    def set_handler(signalnum, handler):
+        if callable(handler):
+            handler = Handler(handler)
+            if builtins.input is _python_input:
+                builtins.input = careful_input
+        return own_handler(_set_handler(signalnum, handler))
+
+    signal.signal = set_handler
+    signal.getsignal = lambda signalnum: own_handler(_get_handler(signalnum))
+
+    def run_waiting():
+        """The handlers that waited, once the adapter is no longer `_busy`: one after the other, though one that calls V2 comes
+        here again."""
+        if _handlers and not _busy[0] and not _running[0]:
+            _running[0] = True
+            try:
+                handler, what = _handlers.pop(0)
+                handler(*what)
+            finally:
+                _running[0] = False
+                run_waiting()
+
+    _python_input = builtins.input
+
+    def careful_input(prompt="", /):
+        """Python's own is C, and drops what a handler raises in the streams' flush() and fileno(), which are Python here."""
+        if sys.stdin is not _stdin or threading.get_ident() != DISPATCH:
+            return _python_input(prompt)
+        _busy[0] += 1
+        try:
+            return _python_input(prompt)
+        finally:
+            _busy[0] -= 1
+            if _handlers:
+                run_waiting()
+
+    careful_input.__name__ = careful_input.__qualname__ = "input"
 
     _send_lock = threading.Lock()
     # The thread inside send(): its own writes (a finalizer that prints mid-send) only buffer and
@@ -318,7 +381,7 @@ if __name__ == "__main__":
     _send_owner = [None]
     _out_cond = threading.Condition()
     _out_waiting = [0]  # writer threads waiting on _out_cond, counted under it
-    _out_buf = []  # (stream, text)
+    _out_buf = []  # (stream, text): added at the end without a lock, taken from the front under _out_cond
     _out_size = [0]
     _fn_releases = collections.deque()  # callable ids whose stubs died (11.8)
     # Stubs encoded into the frame being built stay alive until it is written, so their release
@@ -386,14 +449,25 @@ if __name__ == "__main__":
                 _send_owner[0] = None
 
     def flush_out():
-        if not active() or _send_owner[0] == threading.get_ident():
+        if not _out_buf and not _out_waiting[0]:
             return
-        with _send_lock:
-            _send_owner[0] = threading.get_ident()
-            try:
-                drain_out()
-            finally:
-                _send_owner[0] = None
+        me = threading.get_ident()
+        if not active() or _send_owner[0] == me:
+            return
+        if me == DISPATCH:
+            _busy[0] += 1
+        try:
+            with _send_lock:
+                _send_owner[0] = me
+                try:
+                    drain_out()
+                finally:
+                    _send_owner[0] = None
+        finally:
+            if me == DISPATCH:
+                _busy[0] -= 1
+                if _handlers:
+                    run_waiting()
 
     class Output(io.TextIOBase):
         """sys.stdout and sys.stderr: text sent as `out` frames in program order (9.9)."""
@@ -472,20 +546,20 @@ if __name__ == "__main__":
                     self._held = held[cut:]
                     self._write_fd(held[:cut])
                 return len(s)
-            with _out_cond:
-                if threading.get_ident() != DISPATCH:
+            n = len(s)
+            if threading.get_ident() != DISPATCH:
+                with _out_cond:
                     while not active() and _out_size[0] >= IDLE_CAP:
                         _out_waiting[0] += 1
                         try:
                             _out_cond.wait()
                         finally:
                             _out_waiting[0] -= 1
-                _out_buf.append((self._stream, s))
-                _out_size[0] += len(s)
-                big = _out_size[0] >= FLUSH_AT
-            if s.endswith("\n") or big:
+            _out_buf.append((self._stream, s))
+            _out_size[0] += n
+            if s.endswith("\n") or _out_size[0] >= FLUSH_AT:
                 flush_out()
-            return len(s)
+            return n
 
         def flush(self):
             if not forked[0]:
@@ -529,30 +603,6 @@ if __name__ == "__main__":
 
     _byte_streams = []
 
-    # A handler that raises, as for a time limit, would lose what V2 is giving: a block's handlers wait meanwhile. (Not the
-    # signals: those would go to another thread, and their handlers run in this one all the same.)
-    _asking, _handlers = [False], []
-    _set_handler, _get_handler = signal.signal, signal.getsignal
-
-    class Handler:
-        def __init__(self, own):
-            self.own = own
-
-        def __call__(self, *what):
-            if _asking[0]:
-                _handlers.append((self.own, what))
-            else:
-                self.own(*what)
-
-    def own_handler(handler):
-        return handler.own if isinstance(handler, Handler) else handler
-
-    def set_handler(signalnum, handler):
-        return own_handler(_set_handler(signalnum, Handler(handler) if callable(handler) else handler))
-
-    signal.signal = set_handler
-    signal.getsignal = lambda signalnum: own_handler(_get_handler(signalnum))
-
     class Input(io.RawIOBase):
         """What sys.stdin reads: V2's standard input, of which V2's input() and every block take what
         comes next (9.9). Python's own streams are over it."""
@@ -567,26 +617,45 @@ if __name__ == "__main__":
             return True
 
         def fileno(self):
+            if "getpass" in sys.modules and sys._getframe(1).f_globals.get("__name__") == "getpass" and not _os_isatty(0):
+                # It would take the next line of the data for the password, and show that as it is typed. (Without any terminal,
+                # as in CI, a script does so too.)
+                with open("/proc/%d/stat" % os.getppid()) as f:
+                    if f.read().rpartition(")")[2].split()[4] != "0":
+                        raise OSError("getpass can't ask in a block when standard input isn't the terminal, or V2 began in the "
+                                      "background: give the data in a file, or the password in an environment variable") from None
             return 0
 
         def isatty(self):
             return _os_isatty(0)
 
         def readinto(self, b):
-            if not self.held and not self.dry:
-                self.used = True
+            """Up to a line's end while there is one: C's readline would lose a line's start when a handler raises as it
+            reads on."""
+            while len(self.held) < len(b) and b"\n" not in self.held and not self.dry:
+                self.used, had = True, len(self.held)
                 if forked[0] or self.target is None:
-                    self.held = os.read(0, len(b))  # a forked child reads fd 0 itself, as what a block starts does
-                elif not (_input_ready and self.ask("ready")):
-                    what = b""
+                    self.held = self.held or os.read(0, len(b))  # a forked child reads fd 0 itself, as what a block starts does
+                    break
+                if not (_input_ready and self.ask("ready")):
+                    if had:
+                        break
+                    what, busy = b"", _busy[0]
                     try:
                         if _input_ready:
-                            # Waits here, not in V2: a signal's handler may end the wait (signal.alarm).
-                            _input_ready.poll()
+                            # Waits here, not in V2: a signal's handler may end the wait (signal.alarm), in input() too.
+                            _busy[0] = 0
+                            run_waiting()
+                            while not _input_ready.poll():  # (PyPy's ends when a handler has run)
+                                pass
                         what = "some"
                     finally:
+                        _busy[0] = busy
                         self.ask(what)  # (nothing given back ends the wait for V2 too)
+                if len(self.held) == had:
+                    break
             n = min(len(b), len(self.held))
+            n = self.held.rfind(b"\n", 0, n) + 1 or n
             b[:n], self.held = self.held[:n], self.held[n:]
             return n
 
@@ -595,24 +664,22 @@ if __name__ == "__main__":
             if threading.get_ident() != DISPATCH:
                 raise OSError("a block reads standard input only in the thread that V2 called it on: read it there, "
                               "and give the other threads what they need")
-            _asking[0] = True
+            _busy[0] += 1
             try:
                 came = host_call(self.target, (what,), {}, "sys.stdin")
-                self.held = came or b""
+                self.held += came or b""
                 return came is not None
             finally:
-                _asking[0] = False
-                while _handlers:
-                    handler, signalled = _handlers.pop(0)
-                    handler(*signalled)
+                _busy[0] -= 1
+                if _handlers:
+                    run_waiting()
 
     class Reader(io.BufferedReader):
         """sys.stdin.buffer."""
 
-        lines = False  # it is read a line at a time
-
-        def read1(self, size=-1):
-            if self.lines and size:
+        def a_line(self, size=-1):
+            """Its read1 once it is read a line at a time."""
+            if size:
                 came = self.peek(1)
                 end = came.find(b"\n") + 1 or len(came)
                 size = min(size, end) if size > 0 else end
@@ -626,9 +693,10 @@ if __name__ == "__main__":
         block reads below it, or changes how it reads, nothing is read ahead any more."""
 
         def _by_line(self):
-            if _input.used and not _reader.lines:
-                _input.held = unread()
-            _reader.lines = True
+            if "read1" not in vars(_reader):
+                if _input.used:
+                    _input.held = unread()
+                _reader.read1 = _reader.a_line
 
         @property
         def buffer(self):
@@ -661,18 +729,24 @@ if __name__ == "__main__":
         """What no code has read goes back to V2, before V2 goes on: it comes next for whoever reads then (9.9)."""
         if not _input.used:
             return
+        _busy[0] += 1
         try:
-            rest = unread()
-        except RuntimeError:  # a signal's handler calls V2 while the block reads: nothing is left over yet
-            return
-        _input.used, _input.held = False, b""
-        if rest:
-            # The frame being made keeps what it counted and pinned.
-            counted, pinned = _counted[:], _pinned[:]
-            del _counted[:], _pinned[:]
-            _input.ask(rest)
-            _counted.extend(counted)
-            _pinned.extend(pinned)
+            try:
+                rest = unread()
+            except RuntimeError:  # a signal's handler calls V2 while the block reads: nothing is left over yet
+                return
+            _input.used, _input.held = False, b""
+            if rest:
+                # The frame being made keeps what it counted and pinned.
+                counted, pinned = _counted[:], _pinned[:]
+                del _counted[:], _pinned[:]
+                _input.ask(rest)
+                _counted.extend(counted)
+                _pinned.extend(pinned)
+        finally:
+            _busy[0] -= 1
+            if _handlers:
+                run_waiting()
 
     # Which of V2's stdout and stderr are terminals, and their (columns, rows), from init (9.3): a
     # block's sys.stdout and sys.stderr, os.isatty(1) and (2) and the terminal sizes answer for
@@ -1196,11 +1270,12 @@ if __name__ == "__main__":
                 return traceback.FrameSummary(fs.filename, fs.lineno, fs.name, line=fs.line)
             return fs
 
-        todo, seen = [(te, e)], set()
+        todo, seen, blocks = [(te, e)], set(), set()
         while todo:
             t, x = todo.pop()
             if t is not None and id(t) not in seen:
                 seen.add(id(t))
+                blocks.add(type(x).__module__)
                 t.stack = traceback.StackSummary.from_list([by_line(fs) for fs in t.stack if not internal(fs.filename)])
                 # One from V2 says its V2 type and where V2 raised it, as on the way back (9.6).
                 if isinstance(x, V2Error) and isinstance(x._v2, dict) and hasattr(t, "_str"):
@@ -1210,7 +1285,11 @@ if __name__ == "__main__":
                         t.__notes__ = list(getattr(t, "__notes__", None) or []) + ["raised in V2 at " + trace[0]]
                 todo += [(t.__cause__, getattr(x, "__cause__", None)), (t.__context__, getattr(x, "__context__", None))]
                 todo += list(zip(getattr(t, "exceptions", None) or (), getattr(x, "exceptions", None) or ()))
-        return "".join(te.format())
+        text = "".join(te.format())
+        for mod in blocks:
+            if isinstance(mod, str) and mod.startswith("__v2_"):
+                text = text.replace(mod + ".", "")  # a block's class is named as written (11.6)
+        return text
 
     def report(text):
         """An error no V2 call could raise, on V2's stderr and marked, so the run ends with exit 1
@@ -1218,9 +1297,9 @@ if __name__ == "__main__":
         if forked[0] or not isinstance(sys.stderr, Output):
             sys.stderr.write(text)
             return
-        with _out_cond:
-            _out_buf.append(("stderr!", text))
-            _out_size[0] += len(text)
+        n = len(text)
+        _out_buf.append(("stderr!", text))
+        _out_size[0] += n
         flush_out()
 
     def thread_hook(a):
@@ -1449,7 +1528,10 @@ if __name__ == "__main__":
         """x, awaited on the session's loop if awaitable; `refusal` is the error when a loop is
         already running in this thread (9.8)."""
         t = type(x)
-        if any(t is p for p in PLAIN_TYPES) or not is_awaitable(x):
+        for p in PLAIN_TYPES:  # (`any` would close a generator early, and what a signal's handler raises there is dropped)
+            if t is p:
+                return x
+        if not is_awaitable(x):
             return x
         asyncio = stdlib("asyncio")
         try:
@@ -1476,7 +1558,7 @@ if __name__ == "__main__":
         # A route (an @import in a block) may lead to another language: only a stub is V2's (13.7).
         what = "'%s'" % name if "route" in target else "V2 function '%s'" % name
         if not stack or stack[-1][0] != "request":
-            raise V2Error("Error", "%s called outside an active V2 call: Python called it while V2 wasn't waiting on Python (a thread, a timer or a finalizer after its call returned); call V2 from the code V2 called, and return to V2 when done" % what)
+            raise V2Error("Error", "%s called outside an active V2 call: Python called it while V2 wasn't waiting on Python (a thread, a timer or a finalizer after its call returned, a signal's handler while V2 works); call V2 from the code V2 called, and return to V2 when done" % what)
         if threading.get_ident() != DISPATCH:
             raise V2Error("Error", "%s called from another thread: Python may call V2 only from the thread V2 called it on: do the threaded work in Python and call V2 with the results" % what)
         if _send_owner[0] == DISPATCH:  # a finalizer that runs while a frame is being sent
@@ -1492,11 +1574,17 @@ if __name__ == "__main__":
             raise V2Error(v2_type(f.kind), f.message)
         _next_out_id[0] += 1
         frame["id"] = cid = _next_out_id[0]
+        call = ["waiting", cid, None]
+        _busy[0] += 1
         try:
             send(frame)
+            stack.append(call)
         except TooBig as t:
             raise V2Error("ConvertError", too_big_message(t.args[0]))
-        stack.append(("waiting", cid))
+        finally:
+            _busy[0] -= 1
+            if _handlers:
+                run_waiting()
         try:
             return serve(cid)
         except V2Error as e:
@@ -1508,6 +1596,8 @@ if __name__ == "__main__":
             raise e.with_traceback(None)
         finally:
             stack.pop()
+            if call[2] is not None:
+                raise call[2]
 
     # ----------------------------------------------------------------------------------------
     # Requests
@@ -2399,6 +2489,7 @@ if __name__ == "__main__":
 
     def handle(m):
         rid = m.get("id")
+        _busy[0] += 1
         stack.append(("request", rid))
         with _out_cond:
             if _out_waiting[0]:
@@ -2406,8 +2497,13 @@ if __name__ == "__main__":
         try:
             try:
                 reply = {"t": "ret", "id": rid}
+                _busy[0] -= 1
+                if _handlers:
+                    run_waiting()
                 reply.update(HANDLERS[m["t"]](m))
+                _busy[0] += 1
             except BaseException:
+                _busy[0] += 1
                 # A forked child has no one to answer: the error ends it, as in a Python script.
                 if forked[0]:
                     raise
@@ -2442,6 +2538,9 @@ if __name__ == "__main__":
                 send(plain_err(rid, "Error", "the reply could not be sent (%s)" % type(e).__name__))
         finally:
             stack.pop()
+            _busy[0] -= 1
+            if _handlers:
+                run_waiting()
 
     def bye():
         closing[0] = True

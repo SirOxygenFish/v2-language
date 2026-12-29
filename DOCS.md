@@ -1020,10 +1020,14 @@ print(title, columns, len(rows))
 
 Each language does it in its own ways: `sys.stdin`, `input()` and `getpass` in Python,
 `process.stdin`, `readline` and `fs.readFileSync(0)` in JavaScript, `io.read` and `io.lines` in Lua.
-Python's debugger asks there too: put `breakpoint()` in a `@py` block. No block can go back in the
-input: `sys.stdin.seek(0)` is an error, for a file too. At Python's `input()` the arrow keys don't
-edit the line, even after `import readline`. Its `getpass` needs the terminal as standard input: with
-data piped in it is an error, as it would take a line of that for the password.
+No block can go back in the input: `sys.stdin.seek(0)` is an error, for a file too.
+
+Python's debugger asks there too: put `breakpoint()` in a `@py` block. At `input()` the arrow keys
+don't edit the line, even after `import readline`. Reading waits for input, also when a block has made
+it non-blocking: `select` tells whether there is any. `getpass` needs the terminal as standard input:
+with data piped in it is an error, as it would take a line of that for the password. (Without any
+terminal, as in CI, it takes the next line, as in plain Python.)
+
 A `@js` block that goes on reading after its last line, as with `rl.question("Name? ", f)` or
 `process.stdin.on("data", f)`, is done when it has read what it wants: at `rl.close()`, or at the end
 of the input.
@@ -1656,6 +1660,8 @@ print(average(3.0, 4.0))   // 3.5 — Rust called a Python library
   Python that rules out a thread pool that maps a V2 function, and callbacks Python runs in helper threads
   (`Pool.apply_async(callback=…)`, `Future.add_done_callback`): do the threaded work in Python, loop
   over `imap_unordered` or `as_completed` there, and call V2 with the results.
+- A time limit made with Python's `signal` module (`signal.alarm`) can't cut V2 short: what its
+  handler raises while the block waits for V2 comes out of that call when V2 has answered.
 - When an imported function (another language's, or V2's) throws, the foreign code that called it
   gets a `V2Error` exception with `type`, `message`, `data`, `lang` and `foreign_type`. The name is
   there in Python and JavaScript without importing anything: `except V2Error as e:`,
@@ -2720,7 +2726,7 @@ script with such a name, write it as a path: `v2 ./doctor`.
 | Exit code | Meaning                                                                  |
 | --------- | ------------------------------------------------------------------------ |
 | `0`       | success                                                                  |
-| `1`       | uncaught error, or a `SyntaxError`; `v2 check` found an error; a run in which Python or JavaScript printed an error V2 couldn't raise (from a timer, a thread, a Promise nobody waits for) |
+| `1`       | uncaught error, or a `SyntaxError`; `v2 check` found an error; a run in which Python or JavaScript printed an error V2 couldn't raise (from a timer, a thread, a signal, a Promise nobody waits for) |
 | `2`       | usage or configuration error                                             |
 | `3`       | a required language is missing (uncaught `LangNotFoundError`)                 |
 | `130`     | interrupted with Ctrl+C (`143` for SIGTERM, `129` for SIGHUP), as a shell shows it: v2 ends by the signal. What was printed is still written, but `finally` blocks and `atexit` don't run, and what the languages' open files still buffer is lost |

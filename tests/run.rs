@@ -3655,13 +3655,13 @@ fn pythons_debugger_asks_in_a_block() {
     // DOCS 4.6: `breakpoint()` stops at the line of the .v2 file, and takes its commands from standard input. (Python 3.13
     // stops at the call itself, older ones at the line after it.)
     needs!("py");
-    let home = home_with(&[("debug.v2", "@py {\n    total = 1\n    breakpoint()\n    print(\"total\", total)\n}\nprint(\"v2\", input())\n")]);
+    let home = home_with(&[("debug.v2", "@py {\n    total = 1\n    breakpoint()\n    total += 1\n    print(\"total\", total)\n}\nprint(\"v2\", input())\n")]);
     let mut cmd = v2_command(&home.0);
     cmd.arg("debug.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = wait_with_timeout(cmd.spawn().unwrap(), b"total = 5\nc\nrest\n".to_vec(), Duration::from_secs(60)).unwrap();
     let (shown, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success() && shown.starts_with("> ") && ["debug.v2(3)", "debug.v2(4)"].iter().any(|at| shown.contains(at)), "{shown}{err}");
-    assert!(shown.ends_with("(Pdb) (Pdb) total 5\nv2 rest\n"), "{shown}{err}");
+    assert!(shown.ends_with("(Pdb) (Pdb) total 6\nv2 rest\n"), "{shown}{err}");
 }
 
 #[test]
@@ -4208,7 +4208,7 @@ fn getpass_asks_only_where_standard_input_is_the_terminal() {
     // take the next line of that for the password, which it would show as it is typed: an error says what to do. In a V2
     // without a terminal, as in CI, it takes the next line with a warning, as in Python.
     needs!("py");
-    let src = "for i in 0..2 {\n    try {\n        print(\"got\", @py { import getpass; getpass.getpass() })\n    } catch e {\n        print(e.message)\n    }\n}\nprint(\"v2\", input())\n";
+    let src = "for i in 0..2 {\n    try {\n        print(\"got\", @py(i) { import getpass, warnings; warnings.simplefilter([\"ignore\", \"default\"][i]); getpass.getpass() })\n    } catch e {\n        print(e.message)\n    }\n}\nprint(\"v2\", input())\n";
     let home = home_with(&[("ask.v2", src)]);
     ok(build_in(&home.0, &home.0, &["ask.v2"]));
     let built = home.0.join("ask").to_string_lossy().into_owned();
@@ -4223,7 +4223,7 @@ fn getpass_asks_only_where_standard_input_is_the_terminal() {
         let mut child = cmd.spawn().unwrap();
         drop(cmd);
         let status = pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(60));
-        let says = "getpass can't ask in a block when standard input isn't the terminal: give the data in a file, or the password in an environment variable\n";
+        let says = "getpass can't ask in a block when standard input isn't the terminal, or V2 began in the background: give the data in a file, or the password in an environment variable\n";
         assert_eq!(text_shown(&seen), format!("{says}{says}v2 one\n"), "{program:?}: {status:?}");
         let mut cmd = piped();
         // SAFETY: setsid is async-signal-safe, and touches only the child.
@@ -6625,8 +6625,7 @@ fn however_python_reads_its_text_the_rest_is_there() {
 #[test]
 fn a_time_limit_in_python_loses_no_input() {
     // INTERNALS 14.3: a signal's handler that raises can end a wait for input, and loses nothing that V2 has given meanwhile,
-    // also when another thread is there, which the signal may come to. (Lines of 8 bytes, so that no part of one is in what
-    // BufferedReader drops itself then.)
+    // also when another thread is there, which the signal may come to; nor the start of a line, which V2's 64 KB cut in two.
     needs!("py");
     let src = r#"
 print(@py {
@@ -6635,47 +6634,229 @@ print(@py {
     class Late(Exception): pass
     def late(*_): raise Late
     signal.signal(signal.SIGALRM, late)
-    n, times, ended = 0, 0, False
+    got, times, ended = bytearray(), 0, False
     while not ended:
         try:
             signal.setitimer(signal.ITIMER_REAL, 0.0004)
             for line in sys.stdin.buffer:
-                n += 1
+                got += line
             ended = True
             signal.setitimer(signal.ITIMER_REAL, 0)
         except Late:
             times += 1
-    [n, times > 9]
+    lines = got.split()
+    [len(lines), next((i for i, line in enumerate(lines) if int(line) != i), None), times > 9]
 }, input())
 print(@py { "goes on" })
 "#;
     let home = home_with(&[("limit.v2", src)]);
+    let input: String = (0..400_000).map(|i| format!("{i}\n")).collect();
     let mut cmd = v2_command(&home.0);
     cmd.arg("limit.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().unwrap(), b"1234567\n".repeat(400_000), Duration::from_secs(60)).unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "[400000, true] null\ngoes on\n", "{}", String::from_utf8_lossy(&out.stderr));
+    let out = wait_with_timeout(cmd.spawn().unwrap(), input.into_bytes(), Duration::from_secs(60)).unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "[400000, null, true] null\ngoes on\n", "{}", String::from_utf8_lossy(&out.stderr));
+
+    // The start of a line is all that V2 has left of its 64 KB of the file, and the signal comes as Python reads that line, at
+    // another step each time.
+    let src = r#"
+func skip(n) { for i in 0..n { input() } }
+print(@py(skip) {
+    import signal, sys
+    class Late(Exception): pass
+    def late(*_): raise Late
+    signal.signal(signal.SIGUSR1, late)
+    left, at, times, odd = [0], 0, 0, []
+    def step(frame, event, arg):
+        left[0] -= event != "return"
+        if left[0] == 0:
+            sys.setprofile(None)
+            signal.raise_signal(signal.SIGUSR1)
+    for cut in range(1, 61):
+        line, left[0] = cut * 65536 // 100, cut * 5
+        skip(line - at)
+        try:
+            sys.setprofile(step)
+            read = sys.stdin.buffer.readline()
+            sys.setprofile(None)
+        except Late:
+            times, read = times + 1, None
+        then = sys.stdin.buffer.readline()
+        at = int(then) + 1
+        if len(then) != 100 or (at not in (line + 1, line + 2) if read is None else (int(read), at) != (line, line + 2)):
+            odd.append([cut, line, str(read), str(then)])
+    [times > 9, odd]
+})
+"#;
+    let lines: String = (0..40_000).map(|i| format!("{i:099}\n")).collect();
+    let home = home_with(&[("cut.v2", src), ("lines.txt", &lines)]);
+    let (code, out, err) = finish_with(v2_command(&home.0).arg("cut.v2").current_dir(&home.0), std::fs::File::open(home.0.join("lines.txt")).unwrap().into());
+    assert_eq!((code, out.as_str()), (Some(0), "[true, []]\n"), "{err}");
+}
+
+/// What a signal's handler in a `@py` block raises, wherever it strikes (INTERNALS 14.3).
+#[test]
+fn a_handler_that_raises_in_python_leaves_v2s_channel_whole() {
+    needs!("py");
+    // The signal comes at the first, second, third ... step of what a block does with V2, until there are no more: Python calls
+    // a profile function at each call, in the adapter's code too, and after those of functions in C, where handlers run.
+    let src = r#"
+@py steps {
+    import signal, sys, threading
+    class Late(Exception): pass
+    def late(*_): raise Late
+    signal.signal(signal.SIGUSR1, late)
+    came = [False]
+    def arm(k):
+        left = [k]
+        def step(frame, event, arg):
+            left[0] -= event != "return"
+            if left[0] == 0:
+                sys.setprofile(None)
+                came[0] = True
+                signal.raise_signal(signal.SIGUSR1)
+        came[0] = False
+        sys.setprofile(step)
+    def disarm():
+        sys.setprofile(None)
+        return came[0]
+    def every(do, right):
+        k = 0
+        while True:
+            k, got, lost = k + 1, Late, False
+            try:
+                arm(k)
+                got = do()
+                lost = disarm()
+            except Late: pass
+            except V2Error as e:  # raised in a block that V2 called for this one
+                if e.foreign_type != "Late": raise
+            if lost or not right(got): return "wrong after step %d" % k
+            if not came[0]: return k > 3
+    def run(quick, back, read):
+        print(every(lambda: back(lambda i: i + 1, 1), lambda got: got in (Late, [2]) and quick(7) == [7]))
+        print(every(lambda: print("line", 1, file=sys.stderr), lambda got: quick(7) == [7]))
+        thread = threading.Thread(target=print, args=("a thread prints",), daemon=True)
+        thread.start()
+        thread.join(20)
+        # At most the line that it was reading is lost.
+        last = [0]
+        def next_ones(got):
+            now = int(sys.stdin.buffer.readline())
+            ok = got is Late and now in (last[0] + 1, last[0] + 2) or got is not Late and int(got) == last[0] + 1 == now - 1
+            last[0] = now
+            return ok
+        for reads in sys.stdin.buffer.readline, input, read:
+            print(every(reads, next_ones))
+    @export { run, arm, disarm }
+}
+import { run, arm, disarm } from steps
+run((i) => [i], (f, i) => [f(i)], () => input())
+
+// From one block to the next one: the end of its answer, the wait, and the next one's start.
+let k = 0
+let came = true
+while came {
+    k += 1
+    try {
+        arm(k)
+        let twice = @py(k) { k * 2 }
+        if twice != k * 2 { print("wrong after step", k) }
+        came = disarm()
+    } catch e {
+        if e.foreign_type != "Late" { throw e }
+    }
+}
+print(k > 10)
+"#;
+    let numbers: String = (1..=100_000).map(|i| format!("{i}\n")).collect();
+    let home = home_with(&[("steps.v2", src), ("numbers.txt", &numbers)]);
+    let (code, out, err) = finish_with(v2_command(&home.0).arg("steps.v2").current_dir(&home.0), std::fs::File::open(home.0.join("numbers.txt")).unwrap().into());
+    assert_eq!((code, out.as_str()), (Some(1), "True\nTrue\na thread prints\nTrue\nTrue\nTrue\ntrue\n"), "{}", &err[err.len().saturating_sub(3000)..]);
+    in_order(&err, &["Exception in the handler of signal SIGUSR1:\nTraceback (most recent call last):\n", "in late\n    def late(*_): raise Late\nLate\n"]);
+
+    // While V2 works a handler runs at once, and what one raises comes out of the call. While no block runs it is told, as a
+    // thread's exception is, and Python goes on.
+    let src = r#"
+func work() {
+    sleep(0.2)
+    return "done"
+}
+@py waits {
+    import signal, time
+    class Late(TimeoutError): pass
+    def late(*_): raise Late("a limit")
+    def limit(handler, *seconds):
+        signal.signal(signal.SIGALRM, handler)
+        signal.setitimer(signal.ITIMER_REAL, *seconds)
+    def tries(work):
+        ticks = []
+        limit(lambda *_: ticks.append(time.monotonic()), 0.05, 0.05)
+        got = work()
+        limit(late, 0)
+        print(got, time.monotonic() - ticks[0] > 0.1)
+        limit(late, 0.05)
+        try: work()
+        except Late as e: print("late:", e)
+        limit(lambda *_: work(), 0.05)
+        try: work()
+        except V2Error as e: print("a signal's handler while V2 works" in str(e))
+        print(work())
+        limit(late, 0.05)
+    @export tries
+}
+import tries from waits
+tries(work)
+work()
+print("V2 goes on,", @py { "and Python" })
+"#;
+    let home = home_with(&[("waits.v2", src)]);
+    for (kind, mut cmd) in built_kinds(&home, "waits") {
+        let (code, out, err) = finish(&mut cmd);
+        assert_eq!((code, out.as_str()), (Some(1), "done True\nlate: a limit\nTrue\ndone\nV2 goes on, and Python\n"), "{kind}: {err}");
+        in_order(&err, &["Exception in the handler of signal SIGALRM:\nTraceback (most recent call last):\n", "in late\n", "\nLate: a limit\n"]);
+    }
 }
 
 #[test]
 fn a_handler_calls_v2_while_python_waits_for_input() {
-    // INTERNALS 14.3: what the block has not read yet stays its own then.
+    // INTERNALS 14.3: what the block has not read yet stays its own then. Two that waited run one after the other.
     needs!("py");
-    let src = "let ticks = 0\nfunc tick() {\n    ticks += 1\n    print(\"tick\", ticks)\n}\n@py(tick) {\n    import os, signal\n    signal.signal(signal.SIGUSR1, lambda *_: tick())\n    print(os.getpid(), flush=True)\n    print(\"got\", input(), input())\n}\nprint(\"v2\", input())\n";
+    let src = r#"
+let ticks = 0
+func tick(who) {
+    ticks += 1
+    print("tick", ticks, who)
+}
+@py(tick) {
+    import os, signal
+    signal.signal(signal.SIGUSR1, lambda *_: tick("one"))
+    signal.signal(signal.SIGUSR2, lambda *_: tick("two"))
+    class Both:
+        def __str__(self):
+            signal.raise_signal(signal.SIGUSR1)
+            signal.raise_signal(signal.SIGUSR2)
+            return "Name? "
+    print(os.getpid(), flush=True)
+    print("got", input(), input())
+    print("and", input(Both()))
+}
+print("v2", input())
+"#;
     let home = home_with(&[("tick.v2", src)]);
     for (kind, mut cmd) in built_kinds(&home, "tick") {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (mut stdin, mut out, mut seen) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), String::new());
         read_to(&mut out, &mut seen, "\n");
         let worker: u32 = seen.trim().parse().unwrap();
-        for tick in ["tick 1\n", "tick 2\n"] {
+        for tick in ["tick 1 one\n", "tick 2 one\n"] {
             std::thread::sleep(Duration::from_millis(200));
             signal(worker, libc::SIGUSR1);
             read_to(&mut out, &mut seen, tick);
         }
-        stdin.write_all(b"ada\nbob\ncid\n").unwrap();
+        stdin.write_all(b"ada\nbob\ncid\ndan\n").unwrap();
         drop(stdin);
         out.read_to_string(&mut seen).unwrap();
-        assert_eq!(seen, format!("{worker}\ntick 1\ntick 2\ngot ada bob\nv2 cid\n"), "{kind}");
+        assert_eq!(seen, format!("{worker}\ntick 1 one\ntick 2 one\ngot ada bob\nName? tick 3 one\ntick 4 two\nand cid\nv2 dan\n"), "{kind}");
         assert!(child.wait().unwrap().success(), "{kind}");
     }
 }
