@@ -7048,7 +7048,7 @@ try {
 }
 @js { console.log("end") }
 "#;
-    let home = home_with(&[("wait.v2", src), ("v2.toml", "[lang.py]\ncall_timeout = 1\n[lang.js]\ncall_timeout = 1\n[lang.lua]\ncall_timeout = 1\n")]);
+    let home = home_with(&[("wait.v2", src), ("v2.toml", "[lang.py]\ncall_timeout = 2\n[lang.js]\ncall_timeout = 2\n[lang.lua]\ncall_timeout = 2\n")]);
     ok(build_in(&home.0, &home.0, &["wait.v2"]));
     let mut runs: Vec<_> = [false, true].map(|built| {
         let mut cmd = if built { program_command(&home.0.join("wait"), &home.0) } else { v2_command(&home.0) };
@@ -7060,7 +7060,7 @@ try {
         for (_, out, seen, _) in &mut runs {
             read_to(out, seen, prompt);
         }
-        std::thread::sleep(Duration::from_millis(1300));
+        std::thread::sleep(Duration::from_millis(2300));
         for (stdin, ..) in &mut runs {
             stdin.write_all(line.as_bytes()).unwrap();
         }
@@ -7079,7 +7079,7 @@ try {
     // What comes after a wait is timed: one that the block ends itself, one that leaves a readline open that asks for nothing,
     // one that an earlier block left, and one that is given up, as a question or as a listener.
     let ways = [
-        ("closed", "", "const rl = open(); rl.on(\"line\", () => {}); setTimeout(() => { rl.close(); console.log(\"closed\"); busy(6000); r() }, 1300)"),
+        ("closed", "", "const rl = open(); rl.on(\"line\", () => {}); setTimeout(() => { rl.close(); console.log(\"closed\"); busy(6000); r() }, 2300)"),
         ("answered", "", "open().question(\"\", () => { console.log(\"answered\"); setTimeout(r, 6000) })"),
         ("left", "@js { new Promise((r) => process.stdin.once(\"data\", () => r())) }\n", "console.log(\"left\"); setTimeout(r, 6000)"),
         ("question", "", "asks.question(\"\", { signal }).catch(() => { console.log(\"question\"); setTimeout(r, 6000) })"),
