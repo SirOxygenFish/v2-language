@@ -713,6 +713,15 @@ function inputStream() {
     for (const event of ['newListener', 'removeListener', 'resume', 'pause', 'close']) r.on(event, look);
   };
   hear();
+  for (const name of ['removeListener', 'off']) {
+    // (Older versions of Node, 22.13 and 24.0 among them, have no event for it when a stream's only listener goes.)
+    const its = r[name];
+    r[name] = (...what) => {
+      its.apply(r, what);
+      look();
+      return r;
+    };
+  }
   const { removeAllListeners } = r;
   r.removeAllListeners = (...names) => {
     removeAllListeners.apply(r, names);
