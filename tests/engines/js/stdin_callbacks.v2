@@ -1,0 +1,71 @@
+// requires: js ts
+// As a script in Node, a block that reads on after its code has ended is done when it has read what it wants (DOCS 4.6,
+// INTERNALS 9.9).
+@js {
+    const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout })
+    rl.question("Name: ", (name) => { console.log("hello", name); rl.close() })
+}
+print("v2", input())
+// An rl made as another closes, reads on.
+@ts {
+    const readline = require("readline")
+    const ask = (then: (line: string) => void) => {
+        const rl = readline.createInterface({ input: process.stdin })
+        rl.question("", (line: string) => { rl.close(); then(line) })
+    }
+    ask((a) => ask((b) => ask((c) => console.log("three:", a, b, c))))
+}
+@js { process.stdin.once("readable", () => console.log("bytes", String(process.stdin.read(3)))) }
+print("v2", [input()])
+@js { require("fs").read(0, Buffer.alloc(4), 0, 4, null, (e, n, b) => console.log("read", n, String(b))) }
+print("v2", [input()])
+// An error in what it does then is the block's, also one after the end of its reading.
+try {
+    @js {
+        const rl = require("readline").createInterface({ input: process.stdin })
+        rl.question("", (l) => { rl.close(); throw new TypeError("not " + l) })
+    }
+} catch e {
+    print(e.message, e.line)
+}
+try {
+    @js {
+        const rl = require("readline").createInterface({ input: process.stdin })
+        rl.question("", async (l) => { rl.close(); throw new TypeError("rejects " + l) })
+    }
+} catch e {
+    print(e.message, e.line)
+}
+print("v2", input())
+// Who only waits for the end reads nothing.
+@js { process.stdin.once("end", () => console.log("the end")) }
+// In a call that JavaScript waits for, no block can wait: what it left hears when JavaScript runs again.
+func inner() {
+    @js {
+        const rl = require("readline").createInterface({ input: process.stdin })
+        rl.question("", (l) => { rl.close(); console.log("later", l); process.emit("heard") })
+    }
+    print("inner goes on")
+}
+@js(inner) { const heard = new Promise((r) => process.once("heard", r)); inner(); heard }
+print("v2", input())
+// A listener's error leaves process.stdin as it was.
+try {
+    @js { require("readline").createInterface({ input: process.stdin }).once("line", (l) => { throw new RangeError("now " + l) }) }
+} catch e {
+    print(e.message, e.line)
+}
+@js {
+    const rl = require("readline").createInterface({ input: process.stdin })
+    rl.question("", (l) => { rl.close(); console.log("again", l) })
+}
+print("v2", input())
+// Up to the end: the block's value is taken then.
+let lines = @js {
+    const lines = []
+    require("readline").createInterface({ input: process.stdin }).on("line", (l) => lines.push(l)).on("close", () => console.log("closed"))
+    lines
+}
+print(lines, input())
+@js { process.stdin.on("data", (b) => console.log("no", b)).on("end", () => console.log("nothing more")) }
+print("end")

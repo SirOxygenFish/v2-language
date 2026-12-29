@@ -1020,6 +1020,10 @@ print(title, columns, len(rows))
 
 Each language does it in its own ways: `sys.stdin`, `input()` and `getpass` in Python,
 `process.stdin`, `readline` and `fs.readFileSync(0)` in JavaScript, `io.read` and `io.lines` in Lua.
+A `@js` block that goes on reading after its last line, as with `rl.question("Name? ", f)` or
+`process.stdin.on("data", f)`, is done when it has read what it wants: at `rl.close()`, or at the end
+of the input.
+
 A compiled block that runs as a program ([11.4](#114-compiled-action-blocks-run-a-program)) and a
 `run` language ([13.1](#131-run-execute-a-file)) get what comes next as their standard input. So does
 a program that a block starts (`subprocess`, `child_process`), but it misses what the block has read

@@ -428,6 +428,26 @@ let stopWaiting = () => {};
 let ticking = false; // a `feed` is on its way that stopWaiting doesn't call off
 let turns = 0;
 let told = false; // V2 knows that this waits, and doesn't time it (8.5)
+let readsOn = null; // a block that isn't done: how many read before it, and what ends its wait
+
+// How many read standard input: calls of fs, and listeners of process.stdin.
+const reads = () => readers.length + (stdinStream && !stdinStream.destroyed && !stdinStream.readableEnded ? takers(stdinStream).count : 0);
+
+function readOn(before) {
+  // Node ends a script when what it started has ended too. So an action block is done when it has read what it wants, as
+  // rl.question(q, f) and a 'data' listener do after its code: until they are closed or removed, or the input ends.
+  return new Promise((done, failed) => {
+    readsOn = { before, done, failed };
+  }).finally(() => {
+    readsOn = null;
+  });
+}
+
+function readLess() {
+  // In a turn of its own: an error thrown after an rl.close() is still the block's, and another rl made then reads on.
+  const { before, done } = readsOn ?? {};
+  if (done && reads() <= before) setImmediate(() => reads() <= before && done());
+}
 
 function ask(what) {
   told = false;
@@ -479,6 +499,7 @@ function feed(ended) {
   } finally {
     dry = false;
     if (readers.length) soon();
+    readLess();
   }
 }
 
@@ -524,7 +545,15 @@ function give(failed) {
   if (dry) return void r.push(null);
   const chunk = held.subarray(0, (takers(r).byLine && held.indexOf(10) + 1) || held.length);
   held = held.subarray(chunk.length);
-  r.push(chunk);
+  const asked = r.isTTY && chunk.includes(3) && r.listeners('keypress').some((f) => /kTtyWrite/.test(f)) && takers(r).count;
+  try {
+    r.push(chunk);
+  } catch (e) {
+    r.read(0); // a listener's error ends Node, but not this worker: the stream asks for more, as after any chunk
+    throw e;
+  }
+  // Ctrl+C is a key at readline's prompt, which it closes, and a script of Node's ends then: V2 stops, as by any other.
+  if (takers(r).count < asked) rawKill.call(process, process.ppid, 'SIGINT');
 }
 
 function inputStream() {
@@ -540,6 +569,8 @@ function inputStream() {
     r = nodeStdin.call(process);
     if (r.destroyed) r = new tty.ReadStream(0);
     r._read = read;
+    const set = r._handle.setRawMode;
+    r._handle.setRawMode = (on) => (inBackground() ? 0 : set.call(r._handle, on));
   } else {
     r = new stream.Readable({ highWaterMark: 0, read });
     r.isTTY = false;
@@ -549,6 +580,7 @@ function inputStream() {
   Object.defineProperty(r, 'ownListeners', { value: r.listenerCount('data') + r.listenerCount('end') });
   const look = () => {
     listeners = null;
+    readLess();
     if (!hungry) return;
     soon();
     if (told && stack.length) ask(NONE); // V2 times what comes after an rl.close()
@@ -559,7 +591,26 @@ function inputStream() {
   return (stdinStream = r);
 }
 
+let v2Stat = null;
+function inBackground() {
+  // Whether V2 is (Ctrl+Z, then bg): the terminal is the shell's then, and this process, in a session of its own, wouldn't be
+  // stopped for changing it, as Node is.
+  const b = Buffer.alloc(512);
+  try {
+    v2Stat ??= fs.openSync(`/proc/${process.ppid}/stat`);
+    const [, , group, , , front] = b.latin1Slice(0, rawReadSync(v2Stat, b, 0, 512, 0)).replace(/^.*\) /s, '').split(' ');
+    return front !== '-1' && front !== group;
+  } catch {
+    return false;
+  }
+}
+
+// In raw mode, which readline sets while it is open, Enter ends no line and Ctrl+C stops nothing: it is JavaScript's only while
+// that runs.
+const rawMode = (on) => stdinStream?.isRaw && stdinStream._handle?.setRawMode(on);
+
 function giveBack() {
+  rawMode(false);
   const rest = [];
   const r = stdinStream;
   if (r !== null && r.readableLength > 0) {
@@ -890,8 +941,9 @@ function printUnattached(prefix, e) {
   writeOut('stderr!', text);
 }
 const lastUnattached = { text: null, count: 0 };
-process.on('uncaughtException', (e) => printUnattached('uncaught exception: ', e));
-process.on('unhandledRejection', (e) => printUnattached('unhandled rejection: ', e));
+// (Of a block that reads on after its code, it is the block's.)
+process.on('uncaughtException', (e) => (readsOn ? readsOn.failed(e) : printUnattached('uncaught exception: ', e)));
+process.on('unhandledRejection', (e) => (readsOn ? readsOn.failed(e) : printUnattached('unhandled rejection: ', e)));
 // Node prints an ExperimentalWarning the first time types are stripped (12.5).
 const rawEmitWarning = process.emitWarning;
 process.emitWarning = function (warning, ...rest) {
@@ -1454,6 +1506,7 @@ function hostCall(target, args, name) {
     return serveSync(frame.id);
   } finally {
     stack.pop();
+    if (target !== stdinFn) rawMode(true);
   }
 }
 
@@ -2000,6 +2053,7 @@ function doLoad(m) {
   bindImports(ctx, m.imports || [], m.kind !== 'action', m.lang);
   const script = compileOrExplain(src, m);
   const before = new Set(Object.getOwnPropertyNames(ctx));
+  const readBefore = reads();
   let ran;
   try {
     ran = script.runInContext(ctx);
@@ -2007,7 +2061,8 @@ function doLoad(m) {
     if (m.lang === 'ts') castHint(e, m.source);
     throw e;
   }
-  return settle(ran, (v) => {
+  const readsMore = m.kind === 'action' && stack.length === 1 && !isThenable(ran) && reads() > readBefore;
+  return settle(readsMore ? readOn(readBefore).then(() => ran) : ran, (v) => {
     if (m.kind === 'action') return { value: m.want_value ? encodeValue(v, 'value') : null, exports: [], missing: [] };
     const unit = { ctx, get: new Map() };
     const reply = exportReply(unit, before, m.exports);
@@ -2641,7 +2696,9 @@ async function handle(m) {
   // A request; at depth 1 its Promise may be awaited, deeper it can't (9.8).
   const entry = { kind: 'request', id: m.id };
   stack.push(entry);
-  if (stdinStream?.readableFlowing === false && !takers(stdinStream).count) stdinStream.resume(); // an earlier block's rl.close()
+  rawMode(true);
+  // An earlier block's rl.close() left it paused: it is as new, for a 'data' listener to start it.
+  if (stdinStream?.readableFlowing === false && !takers(stdinStream).count) stdinStream.readableFlowing = null;
   if (hungry || readers.length) soon(); // a listener or a read that an earlier block left
   let onDry = null;
   try {
@@ -2649,7 +2706,8 @@ async function handle(m) {
     if (isThenable(result)) {
       const dry = new Promise((_, reject) => {
         const what = m.t === 'load' ? "the block's value" : 'the result';
-        onDry = () => reject(new Fail('Error', `${what} is a Promise that can never settle: nothing is left for it to wait on`));
+        const never = () => reject(new Fail('Error', `${what} is a Promise that can never settle: nothing is left for it to wait on`));
+        onDry = () => (readsOn ? readsOn.done() : never());
         process.once('beforeExit', onDry);
       });
       result = await Promise.race([result, dry]);
@@ -2667,6 +2725,7 @@ async function handle(m) {
 function handleSync(m) {
   const entry = { kind: 'request', id: m.id };
   stack.push(entry);
+  rawMode(true);
   try {
     const result = HANDLERS[m.t](m);
     reply(m, result);
