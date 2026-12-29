@@ -97,7 +97,7 @@ function leave() {
     try {
       drainOut(true);
       // Node sets the terminal as it was at Node's start: not where that is, or was, the shell's (it leaves out what is closed).
-      if (begunBehind() || inBackground()) for (const fd of new Set([0, 1, 2, stdinStream?._handle?.fd ?? 0])) rawCloseSync(fd);
+      if (behind || begunBehind() || inBackground()) for (const fd of new Set([0, 1, 2, stdinStream?._handle?.fd ?? 0])) rawCloseSync(fd);
     } catch {}
     end(code);
   };
@@ -434,6 +434,9 @@ let stopWaiting = () => {};
 let ticking = false; // a `feed` is on its way that stopWaiting doesn't call off
 let turns = 0;
 let told = false; // V2 knows that this waits, and doesn't time it (8.5)
+let known = false; // V2 has been asked, so it has seen the terminal's settings (6.5)
+let raw = false; // raw mode is on
+let stale = false; // it was, before the shell had the terminal
 let ended = false; // the request that runs has come to the end of the input
 let ctrlC = false; // the last key: a process.exit() after it is meant to stop V2
 let broken = false; // Ctrl+C has closed a readline while others listen for keys: they say what follows, else V2 stops
@@ -462,6 +465,7 @@ function readLess() {
 
 function ask(what) {
   told = false;
+  known = true;
   return stdinFn ? hostCall(stdinFn, [what], 'stdin') : NONE;
 }
 
@@ -705,14 +709,11 @@ function inputStream() {
   if (r) {
     r._read = read;
     const set = r._handle.setRawMode;
-    let raw = false;
-    let stale = false;
+    raw = stale = false;
     r._handle.setRawMode = (on) => {
-      if (inBackground()) {
-        stale ||= raw;
-        return 0;
-      }
-      if (stale) set.call(r._handle, (stale = false)); // V2 has put the terminal back since, and Node changes nothing twice
+      if (inBackground()) return 0;
+      if (on && !known && stack.length) ask(NONE); // V2 keeps how the terminal is, to put it back
+      if (stale) set.call(r._handle, (stale = false)); // Node changes nothing twice
       const was = raw;
       const done = set.call(r._handle, (raw = !!on));
       if (was && !on && stack.length) {
@@ -1013,6 +1014,8 @@ for (const [name, at] of [['spawn', 2], ['spawnSync', 2], ['execFile', 2], ['exe
 // the one at the worker's start.
 const terminals = { stdout: null, stderr: null };
 const rawIsatty = tty.isatty;
+// V2 is in the terminal's background as this worker begins (which `begunBehind` doesn't see where its input is a file).
+const behind = rawIsatty(2) && inBackground();
 tty.isatty = function isatty(fd) {
   if (fd === 1 || fd === 2) return terminals[fd === 1 ? 'stdout' : 'stderr'] !== null;
   return rawIsatty(fd);
@@ -1045,6 +1048,10 @@ process.exit = function (code) {
 // 4. The host owns Ctrl+C; errors with no call to attach to are printed and the worker goes on.
 // Raised by the block's own code: a library that keeps the terminal in raw mode does it for the key Ctrl+C.
 process.on('SIGINT', interrupt);
+process.on('SIGCONT', () => {
+  // After Ctrl+Z the terminal is as the shell has set it.
+  if ((stale = raw)) rawMode(true);
+});
 // Ctrl+Z at readline's prompt is a key there (raw mode), and it stops its own process: that is V2, which stops its workers
 // and goes on with them.
 const rawKill = process.kill;

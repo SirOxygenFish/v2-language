@@ -3986,6 +3986,122 @@ print("ended", os.waitstatus_to_exitcode(status))
 }
 
 #[test]
+fn a_program_that_fg_brings_back_finds_and_leaves_the_terminal_as_the_shell_sets_it() {
+    // INTERNALS 6.5, 9.9: V2 keeps the terminal's settings before JavaScript first changes them, also where its worker began in
+    // the background and nothing has asked before `fg`. What such a worker found there, the line editor's, isn't put back at its
+    // end, also with input from a file. And raw mode that Ctrl+Z took is on again when the block asks after `fg`, but not where a
+    // block has left it on and nothing reads.
+    needs!("js");
+    let begun = "@js { 1 }\nwrite_file(\"runs\", \"\")\nwhile !exists(\"fg\") { sleep(0.02) }\n";
+    let rl = r#"const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout })"#;
+    let asks = format!(
+        r#"{begun}print("got", @js {{
+    {rl}
+    new Promise((r) => rl.question("Name? ", r))
+}})
+"#
+    );
+    let limit = format!(
+        r#"{begun}try {{
+    @js {{
+        {rl}
+        while (true);
+    }}
+}} catch e {{
+    print(e.type, input("Name? "))
+}}
+"#
+    );
+    let reads = format!("print(@js {{ require(\"fs\").readFileSync(0, \"utf8\").trim() }})\n{begun}");
+    let stopped = format!(
+        r#"@js {{ 1 }}
+print("got", @js {{
+    {rl}
+    const fs = require("fs")
+    fs.writeFileSync("runs", "")
+    while (!fs.existsSync("fg"));
+    new Promise((r) => rl.question("Name? ", (l) => {{ rl.close(); r(l) }}))
+}})
+"#
+    );
+    let left = r#"@js { process.stdin.setRawMode(true); 1 }
+write_file("runs", "")
+while !exists("fg") { sleep(0.02) }
+@js {
+    new Promise((r) => setTimeout(() => { process.stdout.write("Name? "); setTimeout(r, 300) }, 20))
+}
+print("got", input())
+"#;
+    // `shell.py HOW PROGRAM...`: `PROGRAM &` or, with a HOW of "stop", Ctrl+Z; then fg.
+    let shell = r#"import os, signal, sys, termios, time
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+own = termios.tcgetattr(0)
+editor = termios.tcgetattr(0)
+editor[3] &= ~(termios.ECHO | termios.ICANON)
+how, program = sys.argv[1], sys.argv[2:]
+if how != "stop":
+    termios.tcsetattr(0, termios.TCSANOW, editor)
+pid = os.fork()
+if pid == 0:
+    os.setpgid(0, 0)
+    if how == "stop":
+        os.tcsetpgrp(0, os.getpid())
+    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+    if how == "file":
+        os.dup2(os.open("in.txt", os.O_RDONLY), 0)
+    os.execv(program[0], program)
+while not os.path.exists("runs") and os.waitpid(pid, os.WNOHANG)[0] == 0:
+    time.sleep(0.001)
+if how == "stop":
+    os.killpg(pid, signal.SIGTSTP)
+    os.waitpid(pid, os.WUNTRACED)
+termios.tcsetattr(0, termios.TCSANOW, own)
+os.tcsetpgrp(0, pid)
+os.killpg(pid, signal.SIGCONT)
+open("fg", "w").close()
+_, status = os.waitpid(pid, 0)
+os.tcsetpgrp(0, os.getpgrp())
+print("ended", os.waitstatus_to_exitcode(status))
+"#;
+    let home = home_with(&[
+        ("asks.v2", &asks), ("limit.v2", &limit), ("reads.v2", &reads), ("stopped.v2", &stopped), ("left.v2", left), ("in.txt", "a file\n"),
+        ("v2.toml", "[lang.js]\ncall_timeout = 2\n"), ("shell.py", shell),
+    ]);
+    for (name, how, raw, typed, want) in [
+        ("asks", "&", true, "\x03", "Name? ended -2\n"),
+        ("limit", "&", false, "ada\n", "Name? ada\nTimeoutError ada\nended 0\n"),
+        ("reads", "file", false, "", "a file\nended 0\n"),
+        ("stopped", "stop", true, "ada\r", "Name? ada\ngot ada\nended 0\n"),
+        ("left", "stop", false, "ada\r", "Name? ada\ngot ada\nended 0\n"),
+    ] {
+        ok(build_in(&home.0, &home.0, &[&format!("{name}.v2")]));
+        for program in [vec![BIN.to_string(), format!("{name}.v2")], vec![home.0.join(name).to_string_lossy().into_owned()]] {
+            let mut pty = Pty::open(80, 24);
+            let before = pty.flags();
+            let mut cmd = Command::new("python3");
+            cmd.args(["shell.py", how]).args(&program).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
+            pty.attach(&mut cmd);
+            let mut child = cmd.spawn().unwrap();
+            drop(cmd);
+            let (mut seen, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(30));
+            if !typed.is_empty() {
+                pty.read_until(&mut seen, deadline, |s| find(s, b"Name? ").is_some());
+                let is_raw = || pty.flags()[3] & libc::ICANON == 0;
+                assert!(if raw { wait_until(5, is_raw) } else { !is_raw() }, "{program:?}: raw mode isn't {raw}: {}", text_shown(&seen));
+                pty.master.write_all(typed.as_bytes()).unwrap();
+            }
+            let status = pty.wait(&mut child, &mut seen, deadline);
+            pty.drain(&mut seen);
+            for file in ["runs", "fg"] {
+                std::fs::remove_file(home.0.join(file)).ok();
+            }
+            assert_eq!(text_shown(&seen), want, "{program:?}: {status:?}");
+            assert_eq!(pty.flags(), before, "{program:?}");
+        }
+    }
+}
+
+#[test]
 fn a_prompt_that_is_stopped_gives_the_terminal_back() {
     // INTERNALS 9.9, 17.3: what is killed while it asks, by a time limit or otherwise, can't put back the settings that it, or a
     // program that it has started, changed (a password's echo, readline's raw mode). V2 does, for its own next prompt and for

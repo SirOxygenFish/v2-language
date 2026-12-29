@@ -284,6 +284,7 @@ pub static FOR_BLOCKS: BuiltinDef = BuiltinDef {
     params: &[ParamSpec::req("what")],
     f: |it, args, _| {
         WAITS.set(Some(false));
+        process::remember_terminal(); // (js asks before it changes the settings)
         let wait = match &args[0] {
             Value::Bytes(back) => {
                 give(back);
