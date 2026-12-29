@@ -8,9 +8,9 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | 17, what Phase 16 left |
-| **Next task** | 17.3: v0.3.3 |
-| **Released** | v0.3.2 (2026-12-29: Phase 16). v0.3.1 (2026-12-28: Phase 15). v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
+| **Current phase** | None: Phases 0 to 17 are done |
+| **Next task** | Undecided: what the next version takes from "Open" and "Plans" |
+| **Released** | v0.3.3 (2026-12-29: Phase 17). v0.3.2 (2026-12-29: Phase 16). v0.3.1 (2026-12-28: Phase 15). v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-29 |
 
 ## What V2 is made of
@@ -397,7 +397,7 @@ A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
       in Python hid the input's end, and a program could turn off the terminal's echo before V2 had
       noted that it was on.
 
-## Phase 17: what Phase 16 left (0.3.3)
+## Phase 17: what Phase 16 left (0.3.3, done 2026-12-29)
 
 - [x] **17.1** A JavaScript prompt works in a program that starts in the background and is brought to
       the front with `fg`: what was typed showed twice, and the shell was left without echo.
@@ -405,7 +405,11 @@ A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
       `Decimal("1.10") + 1`, `day + timedelta(days: 1)`, `path / "notes.txt"`, `a < b`, `x in pyset`.
       V2 asks the object's language only where an operator has no meaning of its own, so code on V2's
       values runs as before.
-- [ ] **17.3** v0.3.3.
+- [x] **17.3** v0.3.3 published 2026-12-29: the tag is on `5e7daf4`, its files were built from that
+      commit by release.yml. Reviews found more ways in which a JavaScript block left the terminal
+      without echo or in raw mode, some of them in 0.3.2 too, fixed before it went out (`24bc749`,
+      `23b3245`, `dcdab66`). The notes' examples and fixes were tried on 0.3.2 and on this build,
+      all but pandas: three sentences were made exact.
 
 ## Open
 
@@ -449,6 +453,8 @@ A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
   - a file of the build cache that kept its size but lost its second half to zeros isn't noticed, nor
     a cut-short header that `extern` keeps;
   - `umask 0777` leaves V2's temporary folder behind, and `~/.v2` with no rights;
+  - Ctrl+Z in the moment before Python's `getpass` asks leaves the terminal without echo while the
+    program is stopped (seen only under a heavy load);
   - on PyPy a wrong name imported from a module that is built in gets a false hint, and a time limit whose handler raises can
     lose a piece of the input: PyPy runs handlers between any two steps.
 - **Undecided:** folding the walker into the VM.
