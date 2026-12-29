@@ -282,7 +282,7 @@ Action blocks are expressions; as statements the value is discarded (`want_value
 
 Exit codes: 19.1. A normal end, an uncaught error and `exit(code)` share one path: flush, print the error, shut sessions down (8.7), kill remaining child trees, flush again, print 8.7's notes; main removes the run dir.
 - **Ctrl+Z:** the watchdog (`process::suspend`) stops each child's group, passes the signal on to `parallel()`'s copies (each stops what it started, then itself) and stops v2, and continues them after. v2 stops by SIGTSTP's default action (`stop_here`): where no shell could continue it (an orphaned process group, as in `ssh -t HOST v2 a.v2`) the kernel ignores that, and v2 goes on, as any program does there. A copy that stops only after v2 went on is continued while v2 waits for the copies or ends them (`wake_copies`). What another V2 that a block or `exec` started runs itself isn't stopped: those have sessions of their own. In v2rt the handler does it (`on_tstp`).
-- **Interrupts** (SIGINT, SIGTERM, SIGHUP, SIGQUIT, unless ignored at start): the handler (`sys::note_signal`) only sets `INTERRUPTED` and keeps the first signal (`SIGNALED`); only the interpreter thread has them unblocked. The watchdog kills every child tree, writes `Out` (≤ 300 ms), restores the terminal, removes `<run>`, then ends v2 by the same signal (`die_by_signal`), else `_exit(130)`: no `bye`, `catch` or `finally`. The interpreter thread then prints, spawns and catches nothing (`process::stop_if_interrupted`), and `input` and `read_file` give nothing: a pipe that closes then is a writer that the same Ctrl+C stopped, not the input's end.
+- **Interrupts** (SIGINT, SIGTERM, SIGHUP, SIGQUIT, unless ignored at start): the handler (`sys::note_signal`) only sets `INTERRUPTED` and keeps the first signal (`SIGNALED`); only the interpreter thread has them unblocked (main blocks them as it starts the first thread: until then, the config's reading included, they end v2). The watchdog kills every child tree, writes `Out` (≤ 300 ms), restores the terminal, removes `<run>`, then ends v2 by the same signal (`die_by_signal`), else `_exit(130)`: no `bye`, `catch` or `finally`. The interpreter thread then prints, spawns and catches nothing (`process::stop_if_interrupted`), and `input` and `read_file` give nothing: a pipe that closes then is a writer that the same Ctrl+C stopped, not the input's end.
 - **Closed pipe:** `BrokenPipe` on stdout or stderr stops the run quietly with exit 141 (`process::exit_broken_pipe`). Other failed output writes are `IOError`s; a failed final flush prints `v2: cannot write to stdout: <os message>` and exit 0 becomes 1.
 - **Panic:** `v2: internal error: <message>`, exit 101.
 
@@ -466,7 +466,7 @@ An `Int` within ±(2^53−1) is a JSON integer, else the `int` tag; a `Float` al
 
 ### 10.3 `$v2` tags
 
-A `"$v2"` member in a value position makes a tag: `h` (`id`, `type`, `callable`), `fn` (`id`, `name`, `params`, `more`; or `unit`+`name`; or `route`), `int` (`v`), `bytes` (`b64`), `float` (`v`: `nan`, `inf`, `-inf`), `error` (`type`, `message`, `data`, `lang`, `foreign_type`, `file`, `line`, `col`, `trace`, `cause`, `ref`), `dict` (`v`: a dict with a `"$v2"` key) and the reserved `buffer`. An unknown or malformed tag is fatal on the host.
+A `"$v2"` member in a value position makes a tag: `h` (`id`, `type`, `callable`), `fn` (`id`, `name`, `params`, `more`; or `unit`+`name`; or `route`), `int` (`v`), `bytes` (`b64`), `float` (`v`: `nan`, `inf`, `-inf`), `error` (`type`, `message`, `data`, `lang`, `foreign_type`, `file`, `line`, `col`, `trace`, `cause`, `ref`; one that passes through, 9.6, has at most its first 10,000 frames there), `dict` (`v`: a dict with a `"$v2"` key) and the reserved `buffer`. An unknown or malformed tag is fatal on the host.
 
 ### 10.4 Strings
 
@@ -796,7 +796,7 @@ Conformance kit: `cargo run --example vep_check -- KIT.json -- COMMAND [ARG …]
 
 ## 18. Configuration
 
-`config/`; loaded before any parse, on the main thread (1.3).
+`config/`; loaded before any parse, on the main thread (1.3); a built program with blocks loads it on the interpreter's (23.6).
 
 ### 18.1 Files, project root and relative paths
 

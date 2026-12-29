@@ -4802,6 +4802,46 @@ fn a_high_recursion_limit_under_a_memory_limit_ends_in_v2s_error() {
     }
 }
 
+/// 9.6, 10.3: an error with more frames than one message to a worker may hold goes through a block of another language as
+/// itself, and has them all when it is back.
+#[test]
+fn an_error_from_very_deep_goes_through_a_block_with_its_frames() {
+    needs!("py");
+    let down = "down".repeat(300);
+    let src = format!(
+        "func {down}(n) {{\n    if n == 0 {{ throw error(\"Found\", \"at the bottom\") }}\n    {down}(n - 1)\n}}\n\
+         try {{ {down}(60000) }} catch e {{ print(e.type, len(e.trace)) }}\n\
+         try {{ @py({down}) {{ {down}(60000) }} }} catch e {{ print(e.type, e.message, len(e.trace)) }}\n"
+    );
+    let home = home_with(&[("v2.toml", "recursion_limit = 100000\n"), ("a.v2", &src)]);
+    let (code, stdout, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
+    // The calls, the file's top level and, the second time, Python's frame.
+    assert_eq!((code, stdout.as_str()), (Some(0), "Found 60002\nFound at the bottom 60003\n"), "{stderr}");
+}
+
+/// 6.5: a signal ends `v2` while it waits for its v2.toml: here this test holds a lease on the file, which the system has it
+/// give back first.
+#[test]
+fn a_signal_ends_v2_while_it_waits_for_its_config() {
+    use std::os::fd::AsRawFd;
+    let home = home_with(&[("v2.toml", ""), ("a.v2", "print(1)\n")]);
+    let toml = std::fs::File::options().read(true).write(true).open(home.0.join("v2.toml")).unwrap();
+    let lease = |what: i32, value: i32| {
+        // SAFETY: a call on this test's own file.
+        unsafe { libc::fcntl(toml.as_raw_fd(), what, value) }
+    };
+    // (F_SETSIG: that somebody waits for the lease is told by a signal that does nothing; the usual one would end the tests.)
+    assert_eq!((lease(10, libc::SIGURG), lease(libc::F_SETLEASE, libc::F_WRLCK)), (0, 0), "{}", std::io::Error::last_os_error());
+    let child = start(v2_command(&home.0).arg("a.v2").current_dir(&home.0));
+    let waits = wait_until(60, || lease(libc::F_GETLEASE, 0) != libc::F_WRLCK);
+    // SAFETY: the child isn't reaped yet.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let began = Instant::now();
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
+    assert!(waits && began.elapsed() < Duration::from_secs(10), "ended after {:?}: {out:?}", began.elapsed());
+    assert_eq!((std::os::unix::process::ExitStatusExt::signal(&out.status), out.stdout.len()), (Some(libc::SIGTERM), 0));
+}
+
 /// 5.9 (9.6's review): a built program that can't start a thread of its own under a tight
 /// ulimit -v runs on the main thread, whose stack the heap could take: a deep recursion meets the
 /// guard (RecursionError) or the memory's end, never a SIGSEGV. A shallow one still runs.

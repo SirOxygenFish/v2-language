@@ -215,7 +215,9 @@ impl Encoder<'_, '_> {
             Some(s) => (json!(self.wire.sm.file(s.file).path.to_string_lossy()), json!(s.line), json!(s.col)),
             None => (Json::Null, Json::Null, Json::Null),
         };
-        let trace: Vec<Json> = e.trace.get().map_or_else(Vec::new, |t| t.iter().map(|f| json!(&**f)).collect());
+        // One that comes home gets its own frames back there; all of a million would be more than a frame may hold.
+        let most = if self.passing { 10_000 } else { usize::MAX };
+        let trace: Vec<Json> = e.trace.get().map_or_else(Vec::new, |t| t.iter().take(most).map(|f| json!(&**f)).collect());
         Ok(json!({
             "$v2": "error", "type": &*e.kind, "message": &*e.message, "data": data,
             "lang": e.lang.as_deref(), "foreign_type": e.foreign_type.as_deref(),

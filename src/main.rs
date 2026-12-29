@@ -102,8 +102,6 @@ const EXIT_PANIC: i32 = 101;
 fn main() {
     // This thread reads the config: a small block or two for each environment variable (5.1).
     alloc::mine();
-    // Before any thread starts: only the interpreter thread takes SIGINT and the others (6.5).
-    engines::process::take_interrupts(false);
     // glibc gives each thread that allocates an arena of its own, each holding 64 MiB of address
     // space: under `ulimit -v` they, not the program, would use it up. One arena then.
     if sys::address_limit().is_some() {
@@ -183,6 +181,9 @@ fn main() {
         _ => cfg.recursion_limit(),
     };
 
+    // Before any thread starts: only the interpreter thread takes SIGINT and the others (6.5). (Not
+    // sooner: until then they end v2, even while it waits for its config.)
+    engines::process::take_interrupts(false);
     let watchdog = engines::process::Watchdog::start();
     let mut command = Some((command, cfg));
     let mut interpreter = None;

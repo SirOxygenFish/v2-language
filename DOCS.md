@@ -2597,7 +2597,7 @@ the `v2.toml`, and a `venv` or a command's first word that starts with `~` is in
 nothing else is expanded, `$HOME` included.
 
 ```toml
-recursion_limit = 10000           # how many calls can be in progress at once (default 10000)
+recursion_limit = 10000           # calls of V2's functions in progress at once (default 10000)
 
 [lang.py]
 # program = "/usr/bin/python3.12"  # skips auto-detection
@@ -2617,10 +2617,16 @@ venv = ".venv"                    # use this virtual environment
 ```
 
 `recursion_limit` is a whole number from 1 to 1,000,000 and goes above the first `[section]`; one call
-more is a `RecursionError`. A recursion without an end meets any limit: raise it only for one that has
-to go that deep. The calls in progress take memory, by what the function does: with 100,000 of them a
-script took 28 to 580 MB on my computer, a built program 3 to 310 MB. A million can fill V2's stack
-(4 GB) first, which the error then says. A program made by `v2 build` keeps the limit it was built with.
+more is a `RecursionError`. Functions of other languages have limits of their own (Python's:
+`sys.setrecursionlimit`). A recursion without an end meets any limit: raise it only for one that has
+to go that deep. A program made by `v2 build` keeps the limit it was built with.
+
+The calls in progress take memory, by what the function does: with 100,000 of them a script took 28 to
+580 MB on my computer, a built program 3 to 310 MB. What each call keeps comes on top: 10,000 calls
+that each hold the rest of a list (`f(xs[1:])`) or an error they caught (it holds its whole trace) took
+0.4 to 1.9 GB, and ten times the calls take a hundred times that. A million calls can fill V2's stack
+(4 GB) first, which the error then says; how deep that is differs between a script's first run and a
+built program, which a script without blocks is from its second run on.
 
 A call that runs past `call_timeout` raises `TimeoutError`. Only time spent in that language
 counts: while it waits on a V2 function or another language it called, its clock stops. For a

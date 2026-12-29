@@ -564,7 +564,7 @@ c.free(p)
 Found in the script's folder or a parent (one another user owns is skipped); that folder is the project root. All keys optional:
 
 ```toml
-recursion_limit = 10000        # calls in progress at once, 1 to 1000000; one more is a RecursionError
+recursion_limit = 10000        # calls of V2 functions in progress at once, 1 to 1000000; one more is a RecursionError
 
 [python]
 venv = ".venv"                 # this venv's python and packages

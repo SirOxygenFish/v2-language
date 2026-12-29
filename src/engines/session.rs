@@ -1032,12 +1032,16 @@ impl Interp {
                 Value::Error(err) => err,
                 _ => return Err("an 'err' whose 'v2' is not an error".into()),
             };
-            // One V2 sent gets its own data and cause back: the worker's copy (decoded above, so
-            // its handles are counted and released) has only what its language could keep.
+            // One V2 sent gets its own data, cause and frames back: the worker's copy (decoded above,
+            // so its handles are counted and released) has only what its language could keep.
             let sent = tag.get("ref").and_then(Json::as_u64).and_then(|r| self.sessions[s].sent_errors.iter().find(|(n, _)| *n == r));
             if let (Some((_, original)), Some(x)) = (sent, Rc::get_mut(&mut err)) {
                 x.data = original.data.clone();
                 x.cause = original.cause.clone();
+                if let Some(frames) = original.trace.get() {
+                    x.trace.take();
+                    let _ = x.trace.set(frames.clone());
+                }
                 if let Some(hint) = original.hint.get() {
                     let _ = x.hint.set(hint.clone());
                 }

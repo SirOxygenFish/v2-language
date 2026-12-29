@@ -547,7 +547,9 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
                 && !value.starts_with(['"', '\'', '[', '{', '-', '+', '='])
                 && !value.starts_with(|c: char| c.is_ascii_digit())
                 && !matches!(value, "true" | "false");
-            if bare {
+            if bare && key == "recursion_limit" {
+                message.push_str(&format!("\n  hint: {key} is a whole number from 1 to {MAX_RECURSION_LIMIT}"));
+            } else if bare {
                 message.push_str(&format!("\n  hint: text goes in quotes: {key} = {}", toml_string(value)));
             }
         }
@@ -896,6 +898,8 @@ mod tests {
         ] {
             refused(&format!("recursion_limit = {value}\n"), &format!("v2.toml: config error: recursion_limit: expected a whole number from 1 to 1000000, got {got}"));
         }
+        // A word: not told to put it in quotes, which is no number either.
+        refused("recursion_limit = unlimited\n", "\n  hint: recursion_limit is a whole number from 1 to 1000000");
     }
 
     #[test]

@@ -1299,8 +1299,9 @@ pub struct Vm {
     pub(super) top: usize,
     preps: Vec<Prep>,
     frames: Vec<Activation>,
-    /// Where each activation that machine code pushed goes on in its caller, by the activation's index.
-    rets: Vec<*const u8>,
+    /// Where each activation that machine code pushed goes on in its caller (an address), by the
+    /// activation's index.
+    rets: Vec<usize>,
     /// What `r.name(…)` calls, found before its arguments (5.5).
     methods: Vec<super::MethodTarget>,
     /// Dict literals and f-strings being made.
@@ -2543,9 +2544,10 @@ impl Interp {
             // (In two steps: what grows isn't taken for a big value, which would teach malloc: `alloc::big`.)
             self.vm.frames.reserve_exact(8);
             self.vm.frames.reserve_exact(most - self.vm.frames.len());
-            self.vm.rets = vec![std::ptr::null(); most + 1];
+            // (Zeros, which the system has: a page is taken when a call gets that deep.)
+            self.vm.rets = vec![0; most + 1];
         }
-        self.vm.rets.as_mut_ptr()
+        self.vm.rets.as_mut_ptr().cast()
     }
 
     /// The `Rc` pointer of the declaration of the function in register `i` (what a call site's cache
