@@ -494,7 +494,7 @@ function feed(atEnd) {
   stopWaiting();
   const reader = readers.length ? readers[0] : hungry && fed(stdinStream) ? give : null;
   if (!stack.length) return;
-  rawMode(true); // before V2 shows the prompt; and off once readline asks no more
+  rawMode(true); // or off, once readline asks no more
   let failed = null;
   if (!reader || held.length || atEnd) {
     if (told) ask(NONE); // the wait is over
@@ -592,6 +592,11 @@ function forPrompts() {
     // (The second is called for a question that is given up.)
     const its = both[name];
     both[name] = function () {
+      if (name === 'prompt' && prompts.has(this) && stack.length) {
+        // What is typed at once when it shows would be shown twice, by the terminal and by readline.
+        if (this.paused) this.resume(); // (as it does itself)
+        rawMode(true);
+      }
       its.apply(this, arguments);
       if (prompts.has(this)) look();
     };

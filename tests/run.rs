@@ -3754,17 +3754,22 @@ fn ctrl_c_at_readlines_prompt_stops_v2() {
 fn readlines_raw_mode_is_only_javascripts() {
     // INTERNALS 9.9: while an rl is open the terminal is in raw mode, in which Enter gives a \r, that ends no line, and Ctrl+C a
     // key. Whatever else runs has it as it was: V2's input(), also in a function that JavaScript calls, and Ctrl+C there.
+    // It is in raw mode before a question shows: what a program types at once would show twice.
     needs!("js");
     let src = r#"
 @js asker {
     const rl = require("readline/promises").createInterface({ input: process.stdin, output: process.stdout })
-    const ask = (q) => rl.question(q)
+    const ask = (q) => {
+        if (/[02468]\?/.test(q)) rl.pause()
+        return rl.question(q)
+    }
     const between = async (f) => [await rl.question("Three? "), f(), await rl.question("Five? ")]
     @export { ask, between }
 }
 import { ask, between } from asker
 print([ask("One? "), input("Two? ")])
 print(between(() => input("Four? ")))
+for i in 0..100 { ask("More " + str(i) + "? ") }
 input("Stop? ")
 print("goes on")
 "#;
@@ -3778,24 +3783,22 @@ print("goes on")
         pty.attach(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         drop(cmd);
-        let (mut seen, mut from) = (Vec::new(), 0);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        for (prompt, keys) in [("One? ", "a\r"), ("Two? ", "b\r"), ("Three? ", "c\r"), ("Four? ", "d\r"), ("Five? ", "e\r"), ("Stop? ", "\x03")] {
-            if !pty.read_until(&mut seen, deadline, |s| find(&s[from..], prompt.as_bytes()).is_some()) {
-                pty.reap(&mut child, &mut seen);
-                panic!("built: {built}: no prompt {prompt:?}: {}", String::from_utf8_lossy(&seen).escape_debug());
-            }
-            from += find(&seen[from..], prompt.as_bytes()).unwrap() + prompt.len();
-            assert_eq!(pty.flags()[3] & libc::ICANON == 0, ["One? ", "Three? ", "Five? "].contains(&prompt), "built: {built}: raw at {prompt:?}");
+        let mut seen = String::new();
+        let more: Vec<_> = (0..100).map(|i| format!("More {i}? ")).collect();
+        let steps = [("One? ", "a\r"), ("Two? ", "b\r"), ("Three? ", "c\r"), ("Four? ", "d\r"), ("Five? ", "e\r")];
+        for (prompt, keys) in steps.into_iter().chain(more.iter().map(|q| (q.as_str(), "x\r"))).chain([("Stop? ", "\x03")]) {
+            read_to(&mut pty.master, &mut seen, prompt); // (which sees it at once; read_until sleeps between two looks)
+            assert_eq!(pty.flags()[3] & libc::ICANON == 0, !["Two? ", "Four? ", "Stop? "].contains(&prompt), "built: {built}: raw at {prompt:?}");
             pty.master.write_all(keys.as_bytes()).unwrap();
         }
-        let status = pty.wait(&mut child, &mut seen, deadline).unwrap_or_else(|| panic!("built: {built}: v2 didn't end"));
+        let mut seen = seen.into_bytes();
+        let status = pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(60)).unwrap_or_else(|| panic!("built: {built}: v2 didn't end"));
         let shown = String::from_utf8_lossy(&seen);
         assert_interrupted(&status, libc::SIGINT, "at V2's prompt");
         for line in ["Two? b\r\n[\"a\", \"b\"]", "Four? d\r\n", "[\"c\", \"d\", \"e\"]"] {
             assert!(shown.contains(line), "built: {built}: no {line:?}: {}", shown.escape_debug());
         }
-        assert!(!shown.contains("goes on") && pty.flags() == before, "built: {built}: {}", shown.escape_debug());
+        assert!(!shown.contains("goes on") && !shown.contains("xx") && pty.flags() == before, "built: {built}: {}", shown.escape_debug());
     }
 }
 
