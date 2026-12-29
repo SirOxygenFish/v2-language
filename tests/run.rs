@@ -330,7 +330,14 @@ fn start(cmd: &mut Command) -> Child {
 /// `cmd` run to its end with no input: exit code, stdout and stderr.
 #[track_caller]
 fn finish(cmd: &mut Command) -> (Option<i32>, String, String) {
-    let out = wait_with_timeout(start(cmd), Vec::new(), Duration::from_secs(300)).unwrap();
+    finish_with(cmd, Stdio::null())
+}
+
+/// The same with `input` as its stdin.
+#[track_caller]
+fn finish_with(cmd: &mut Command, input: Stdio) -> (Option<i32>, String, String) {
+    let child = cmd.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start the program");
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(300)).unwrap();
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     (out.status.code(), text(&out.stdout), text(&out.stderr))
 }
@@ -2988,6 +2995,24 @@ fn ctrl_z_without_a_shell_doesnt_stop_v2() {
         let seen = String::from_utf8_lossy(&seen);
         assert_eq!((status.and_then(|s| s.code()), seen.as_ref()), (Some(0), "start\r\n^Z0\r\nend\r\n"), "{kind}");
     }
+    // Nor its workers: at SIGCONT Node's readline would forget its question.
+    needs!("js");
+    let ask = "print(\"got\", @js {\n    const rl = require(\"readline\").createInterface({ input: process.stdin, output: process.stdout })\n    new Promise((r) => rl.question(\"Name? \", (l) => { rl.close(); r(l) }))\n})\n";
+    std::fs::write(home.0.join("ask.v2"), ask).unwrap();
+    for (kind, mut cmd) in built_kinds(&home, "ask") {
+        let mut pty = Pty::open(80, 24);
+        pty.attach(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let (mut seen, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(20));
+        assert!(pty.read_until(&mut seen, deadline, |s| find(s, b"Name? ").is_some()), "{kind}: {}", String::from_utf8_lossy(&seen));
+        pty.master.write_all(b"\x1a").unwrap();
+        // (It has gone out of raw mode, as for a stop.)
+        assert!(wait_until(10, || pty.flags()[3] & libc::ICANON != 0), "{kind}");
+        std::thread::sleep(Duration::from_millis(100));
+        pty.master.write_all(b"ada\r").unwrap();
+        let status = pty.wait(&mut child, &mut seen, deadline);
+        assert!(status.is_some_and(|s| s.success()) && find(&seen, b"got ada").is_some(), "{kind}: {status:?}: {}", String::from_utf8_lossy(&seen).escape_debug());
+    }
 }
 
 /// 8.7: the time that Ctrl+Z stops isn't the last second's: what a language still does goes on after `fg`.
@@ -3545,8 +3570,9 @@ fn text_shown(seen: &[u8]) -> String {
 #[test]
 fn blocks_ask_on_a_terminal() {
     // DOCS 4.6, INTERNALS 9.9: each language's own way to ask, Python's password prompt among them, and Ctrl+D, which ends the
-    // input of the one that asks and of nobody after it; and lines typed before they are asked for. A wait leaves nothing
-    // open in Node, which opens a terminal once more for each stream over it.
+    // input of the one that asks and of nobody after it; lines typed before they are asked for; and single keys, of which one
+    // block after the other takes one. A wait leaves nothing open in Node, which opens a terminal once more for each stream
+    // over it.
     needs!("py", "js", "lua");
     let src = r#"
 lang sh { run: "sh {file}" }
@@ -3583,14 +3609,21 @@ print(@js {
     const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout })
     new Promise((r) => rl.question("Three? ", (l) => { rl.close(); r(l) }))
 }, input(), input())
+let key = () => @js {
+    require("readline").emitKeypressEvents(process.stdin)
+    process.stdin.setRawMode(true)
+    process.stdout.write("Key? ")
+    new Promise((r) => process.stdin.once("keypress", (s, k) => { process.stdin.setRawMode(false); r(k.name) }))
+}
+print("keys", key(), key(), input("Last? "))
 "#;
     let typed = [
         ("V2? ", "a\n"), ("Python? ", "b\n"), ("JavaScript? ", "c\n"), ("First? ", "p\n"), ("Then? ", "q\n"), ("Lua? ", "d\n"), ("sh? ", "e\n"), ("Password? ", "s3cret\n"),
         ("More? ", "one\n"), ("More? ", "\x04"), ("V2 again? ", "z\n"), ("Two? ", "x\ny\n"),
-        ("Three? ", "k\rl\rm\r"),
+        ("Three? ", "k\rl\rm\r"), ("Key? ", "f"), ("Key? ", "\x1b[A"), ("Last? ", "g\n"),
     ];
     let want = "V2? a\nv2 a\nPython? b\npy b\nJavaScript? c\njs [\"c\", 0]\nFirst? p\nThen? q\nboth pq\nLua? d\nlua d\nsh? e\nsh e\nPassword? \nsecret s3cret\n\
-                More? one\nMore? \n[\"one\"]\nV2 again? z\nv2 z\nTwo? x\ny\nx y\nThree? k\nk l m\n";
+                More? one\nMore? \n[\"one\"]\nV2 again? z\nv2 z\nTwo? x\ny\nx y\nThree? k\nk l m\nKey? Key? Last? g\nkeys f up g\n";
     let home = home_with(&[("ask.v2", src)]);
     ok(build_in(&home.0, &home.0, &["ask.v2"]));
     for built in [false, true] {
@@ -3635,9 +3668,10 @@ fn pythons_debugger_asks_in_a_block() {
 fn ctrl_c_at_readlines_prompt_stops_v2() {
     // INTERNALS 9.9: Ctrl+C is a key there, for which readline closes the prompt, and a script of Node's ends then. Without a
     // stop V2 would go on after a question with a callback, and would say of a Promise that it never settles. A library that
-    // reads the keys itself (ora) makes a SIGINT of it. A block's own ways to take it stay: `rl.on("SIGINT")`, and a key. It is
-    // none, but the signal, while an open readline asks for nothing.
-    needs!("js");
+    // reads the keys itself (ora) makes a SIGINT of it, and Python's (click) a KeyboardInterrupt, also in a loop that catches
+    // errors. A block's own ways to take it stay: `rl.on("SIGINT")`, a key, and a library's menu that closes its readline and
+    // goes on (prompts, clack). It is none, but the signal, while an open readline asks for nothing.
+    needs!("js", "py");
     let rl = "const rl = require(\"readline\").createInterface({ input: process.stdin, output: process.stdout })";
     let callback = format!("@js {{\n    {rl}\n    rl.question(\"Name? \", () => rl.close())\n}}\nprint(\"goes on\")\n");
     let promise = format!("@js {{\n    {rl}\n    new Promise((r) => rl.question(\"Name? \", r))\n}}\nprint(\"goes on\")\n");
@@ -3646,8 +3680,21 @@ fn ctrl_c_at_readlines_prompt_stops_v2() {
     let cancel = format!("@js {{\n    {rl}\n    new Promise((r) => rl.on(\"SIGINT\", () => {{ rl.close(); r() }}).question(\"Name? \", r))\n}}\nprint(\"goes on\")\n");
     let busy = format!("@js {{\n    {rl}\n    rl.question(\"Name? \", () => console.log(\"busy\"))\n    new Promise((r) => setTimeout(r, 30000))\n}}\nprint(\"goes on\")\n");
     let library = "@js {\n    process.stdin.setRawMode(true).on(\"data\", (b) => { if (b[0] === 3) process.emit(\"SIGINT\") })\n    new Promise((r) => { console.log(\"Name? \"); setTimeout(r, 30000) })\n}\nprint(\"goes on\")\n";
-    let home = home_with(&[("callback.v2", &callback), ("promise.v2", &promise), ("busy.v2", &busy), ("library.v2", library), ("own.v2", &own), ("cancel.v2", &cancel), ("key.v2", key)]);
-    for name in ["callback", "promise", "busy", "library", "own", "cancel", "key"] {
+    let given_up = format!("@js {{\n    {}\n    rl.question(\"Name? \", {{ signal: AbortSignal.timeout(100) }}).catch(() => console.log(\"busy\")).then(() => new Promise((r) => setTimeout(r, 30000)))\n}}\nprint(\"goes on\")\n", rl.replace("readline", "readline/promises"));
+    // Node's own example of a small command line, "Tiny CLI".
+    let tiny = "for i in 0..2 {\n    try {\n        @js {\n            const rl = require(\"readline\").createInterface({ input: process.stdin, output: process.stdout, prompt: \"Name? \" })\n            rl.prompt()\n            rl.on(\"line\", () => rl.prompt()).on(\"close\", () => process.exit(0))\n        }\n    } catch e {\n        print(\"goes on\")\n    }\n}\n";
+    let click = "while true {\n    try {\n        @py {\n            import os, termios, tty\n            print(\"Name? \", end=\"\", flush=True)\n            before = termios.tcgetattr(0)\n            tty.setraw(0)\n            key = os.read(0, 1)\n            termios.tcsetattr(0, termios.TCSADRAIN, before)\n            if key == b\"\\x03\": raise KeyboardInterrupt\n        }\n    } catch e {\n        print(\"goes on\")\n    }\n}\n";
+    let menu = |readline: &str, takes: &str| format!(
+        "@js {{\n    const readline = require(\"readline\"), rl = readline.createInterface({{ input: process.stdin, {readline} }})\n\
+         \x20   readline.emitKeypressEvents(process.stdin, rl)\n    process.stdin.setRawMode(true)\n    process.stdout.write(\"Name? \")\n\
+         \x20   new Promise((r) => process.stdin.on(\"keypress\", function key(s, k) {{ {takes} }}))\n}}\nprint(\"goes on\")\n"
+    );
+    let taken = "process.stdin.off(\"keypress\", key).setRawMode(false); rl.close(); console.log(\"key \" + k.sequence.charCodeAt()); r()";
+    let home = home_with(&[
+        ("callback.v2", &callback), ("promise.v2", &promise), ("busy.v2", &busy), ("library.v2", library), ("own.v2", &own), ("cancel.v2", &cancel), ("key.v2", key),
+        ("given_up.v2", &given_up), ("tiny.v2", tiny), ("click.v2", click), ("menu.v2", &menu("", taken)), ("key_menu.v2", &menu("terminal: true", taken)), ("left_menu.v2", &menu("terminal: true", "")),
+    ]);
+    for name in ["callback", "promise", "busy", "library", "own", "cancel", "key", "given_up", "tiny", "click", "menu", "key_menu", "left_menu"] {
         ok(build_in(&home.0, &home.0, &[&format!("{name}.v2")]));
         for built in [false, true] {
             let mut pty = Pty::open(80, 24);
@@ -3665,18 +3712,20 @@ fn ctrl_c_at_readlines_prompt_stops_v2() {
                 }
                 pty.master.write_all(keys).unwrap();
             };
-            if name == "busy" {
-                typed(&mut pty, "Name? ", b"Ada\r");
-                assert!(wait_until(20, || pty.flags()[3] & libc::ICANON != 0), "built: {built}: raw mode after the answer");
+            let busy = ["busy", "given_up"].contains(&name);
+            if busy {
+                typed(&mut pty, if name == "busy" { "Name? " } else { "busy" }, if name == "busy" { b"Ada\r" } else { b"" });
+                assert!(wait_until(20, || pty.flags()[3] & libc::ICANON != 0), "{name}, built: {built}: raw mode after the question");
             }
-            typed(&mut pty, if name == "busy" { "busy" } else { "Name? " }, b"\x03");
+            typed(&mut pty, if busy { "busy" } else { "Name? " }, b"\x03");
             if name == "own" {
                 typed(&mut pty, "not yet", b"Ada\n");
             }
             let status = pty.wait(&mut child, &mut seen, deadline).unwrap_or_else(|| panic!("{name}, built: {built}: v2 didn't end"));
             let shown = String::from_utf8_lossy(&seen);
-            if ["own", "cancel", "key"].contains(&name) {
-                assert!(status.success() && shown.contains("goes on") && shown.contains("key 3") == (name == "key"), "built: {built}: {status:?}: {}", shown.escape_debug());
+            if ["own", "cancel", "key", "menu", "key_menu"].contains(&name) {
+                let a_key = shown.contains("key 3") == ["key", "menu", "key_menu"].contains(&name);
+                assert!(status.success() && shown.contains("goes on") && a_key, "{name}, built: {built}: {status:?}: {}", shown.escape_debug());
             } else {
                 assert_interrupted(&status, libc::SIGINT, name);
                 assert!(!shown.contains("goes on") && !shown.contains("rror"), "{name}, built: {built}: {}", shown.escape_debug());
@@ -3736,6 +3785,65 @@ print("goes on")
 }
 
 #[test]
+fn what_is_typed_as_raw_mode_ends_is_a_line() {
+    // INTERNALS 9.9: Enter gives a \r in raw mode, and one that comes before the terminal is back in its own mode ends no line
+    // there: V2 would wait for another. A paste longer than the terminal's 4 KB, whose lines are V2's and readline's in turn;
+    // and a line that is typed while raw mode ends, which a busy machine makes slow, as this program does.
+    needs!("js");
+    let ask = "() => new Promise((r) => {\n        const rl = require(\"readline\").createInterface({ input: process.stdin, output: process.stdout })\n        rl.question(\"One? \", (l) => { rl.close(); r(l) })\n    })";
+    let paste = format!("@js asker {{\n    const ask = {ask}\n    @export ask\n}}\nimport ask from asker\nlet odd = 0\nfor i in 1..151 {{\n    if ask() != \"line ${{i}}, with some words\" {{ odd += 1 }}\n    if input() != \"line ${{i}} for V2, with more\" {{ odd += 1 }}\n}}\nprint(\"odd: ${{odd}}\")\n");
+    let slow = format!(
+        r#"
+@js {{
+    const tty = require("tty"), fs = require("fs")
+    const own = new tty.ReadStream(fs.openSync("/proc/self/fd/0"))
+    const its = Object.getPrototypeOf(own._handle), {{ setRawMode }} = its
+    own.destroy()
+    its.setRawMode = function (on) {{
+        if (!on) {{
+            fs.writeSync(2, "ends ")
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
+        }}
+        return setRawMode.call(this, on)
+    }}
+}}
+@js asker {{
+    const ask = {ask}
+    @export ask
+}}
+import ask from asker
+print([ask(), input("Two? ")])
+"#
+    );
+    let lines: String = (1..=150).map(|i| format!("line {i}, with some words\rline {i} for V2, with more\r")).collect();
+    let home = home_with(&[("paste.v2", &paste), ("slow.v2", &slow)]);
+    for (name, typed, want) in [("paste", vec![("One? ", lines.as_str())], "odd: 0\r\n"), ("slow", vec![("One? ", "ada\r"), ("ends ", "bob\r")], "[\"ada\", \"bob\"]\r\n")] {
+        for (kind, mut cmd) in built_kinds(&home, name) {
+            let mut pty = Pty::open(80, 24);
+            let before = pty.flags();
+            pty.attach(&mut cmd);
+            let mut child = cmd.spawn().unwrap();
+            drop(cmd);
+            let (mut seen, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(60));
+            for (prompt, keys) in &typed {
+                pty.read_until(&mut seen, deadline, |s| find(s, prompt.as_bytes()).is_some());
+                let mut left = keys.as_bytes();
+                while !left.is_empty() && Instant::now() < deadline {
+                    match pty.master.write(left) {
+                        Ok(n) => left = &left[n..],
+                        Err(_) => std::thread::sleep(Duration::from_millis(1)), // (it is full)
+                    }
+                    pty.drain(&mut seen);
+                }
+            }
+            let status = pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(20));
+            assert!(seen.ends_with(want.as_bytes()), "{name}, {kind}: {status:?}: {}", String::from_utf8_lossy(&seen[seen.len().saturating_sub(300)..]).escape_debug());
+            assert!(status.is_some_and(|s| s.success()) && pty.flags() == before, "{name}, {kind}: {status:?}");
+        }
+    }
+}
+
+#[test]
 fn a_block_that_asks_in_the_background_waits_for_the_foreground() {
     // INTERNALS 9.9: after Ctrl+Z and `bg` the terminal is the shell's, whose line editor has set it. JavaScript that has an rl
     // open sets no raw mode there, and when a block asks V2 stops until it is in front again, as at its own prompt: a process in
@@ -3755,7 +3863,7 @@ for i in 1..5 { busy(50) }
 print("got", ask())
 "#;
     let python = "@py asker {\n    ask = lambda: input(\"Name? \")\n    @export { ask }\n}\nimport { ask } from asker\nwrite_file(\"runs\", \"\")\nwhile !exists(\"bg\") { sleep(0.02) }\nprint(\"got\", ask())\n";
-    let shell = r#"import os, signal, sys, termios, time
+    let shell = r#"import os, select, signal, sys, termios, time
 signal.signal(signal.SIGTTOU, signal.SIG_IGN)
 own = termios.tcgetattr(0)
 pid = os.fork()
@@ -3774,6 +3882,7 @@ editor[3] = editor[3] & ~(termios.ECHO | termios.ICANON) | termios.ISIG
 termios.tcsetattr(0, termios.TCSANOW, editor)
 editor = termios.tcgetattr(0)
 print("stopped:", os.WIFSTOPPED(status), flush=True)
+select.select([0], [], [])
 open("bg", "w").close()
 os.killpg(pid, signal.SIGCONT)
 same, ended = True, 0
@@ -3803,10 +3912,11 @@ print("ended", os.waitstatus_to_exitcode(status))
         let mut cmd = Command::new("python3");
         cmd.arg("shell.py").args(&program).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
         pty.attach(&mut cmd);
-        pty.master.write_all(b"typed\n").unwrap();
         let mut child = cmd.spawn().unwrap();
         drop(cmd);
         let (mut seen, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(60));
+        pty.read_until(&mut seen, deadline, |s| find(s, b"stopped: True\r\n").is_some());
+        pty.master.write_all(b"typed\n").unwrap();
         pty.read_until(&mut seen, deadline, |s| find(s, b"fg\r\n").is_some());
         if name == "readline" {
             assert!(wait_until(20, || pty.flags()[3] & libc::ICANON == 0), "{program:?}: readline has no raw mode: {}", text_shown(&seen));
@@ -3817,7 +3927,7 @@ print("ended", os.waitstatus_to_exitcode(status))
         for file in ["runs", "bg"] {
             std::fs::remove_file(home.0.join(file)).ok();
         }
-        let want = "typed\nstopped: True\nName? as the line editor set it: True asks: SIGTTOU\nthe shell got b'typed\\n'\nfg\nada\ngot ada\nended 0\n";
+        let want = "stopped: True\nName? as the line editor set it: True asks: SIGTTOU\nthe shell got b'typed\\n'\nfg\nada\ngot ada\nended 0\n";
         assert_eq!(text_shown(&seen), want, "{program:?}: {status:?}");
         assert_eq!(pty.flags(), before, "{program:?}");
     }
@@ -3825,15 +3935,17 @@ print("ended", os.waitstatus_to_exitcode(status))
 
 #[test]
 fn a_prompt_that_is_stopped_gives_the_terminal_back() {
-    // INTERNALS 9.9, 17.3: what is killed while it asks, by a time limit or otherwise, can't put back the settings that it has
-    // changed (a password's echo, readline's raw mode). V2 does, for its own next prompt and for the shell.
+    // INTERNALS 9.9, 17.3: what is killed while it asks, by a time limit or otherwise, can't put back the settings that it, or a
+    // program that it has started, changed (a password's echo, readline's raw mode). V2 does, for its own next prompt and for
+    // the shell.
     needs!("py", "js");
     let asks = [
         ("program", "TimeoutError", "@sh { stty -echo; printf 'Secret? ' >&2; read a; stty echo }"),
+        ("started", "TimeoutError", "@py { import subprocess; subprocess.run([\"sh\", \"-c\", \"stty -echo; printf 'Secret? ' >&2; read a; stty echo\"]) }"),
         ("getpass", "LangCrashError", "@py { import getpass, signal; signal.setitimer(signal.ITIMER_REAL, 0.5); getpass.getpass(\"Secret? \") }"),
         ("readline", "LangCrashError", "@js {\n        const rl = require(\"readline\").createInterface({ input: process.stdin, output: process.stdout })\n        setTimeout(() => process.kill(process.pid, \"SIGKILL\"), 500)\n        new Promise((r) => rl.question(\"Secret? \", r))\n    }"),
     ];
-    let home = home_with(&[("v2.toml", "[lang.sh]\nrun = \"sh {file}\"\ncall_timeout = 0.5\n")]);
+    let home = home_with(&[("v2.toml", "[lang.sh]\nrun = \"sh {file}\"\ncall_timeout = 0.5\n[lang.py]\ncall_timeout = 0.5\n")]);
     for (name, error, ask) in asks {
         std::fs::write(home.0.join(format!("{name}.v2")), format!("try {{\n    {ask}\n}} catch e {{\n    print(e.type)\n}}\nprint(\"v2\", input(\"Name? \"))\n")).unwrap();
         for (kind, mut cmd) in built_kinds(&home, name) {
@@ -4039,7 +4151,9 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
         assert_eq!(shown, want.escape_debug().to_string(), "{case}");
         assert_eq!(pty.flags(), before, "{case}: the terminal's settings weren't put back: {shown}");
     }
-    // At readline's prompt Ctrl+Z is a key, for which Node stops its own process: that is V2, with its workers.
+    // At readline's prompt Ctrl+Z is a key, for which Node stops its own process: that is V2, with its workers. And what dies in
+    // raw mode, or ends by Ctrl+C, in a V2 that began in the background leaves the terminal as it was when V2 got it, not as the
+    // line editor's.
     needs!("js");
     let ask = r#"
 print("got", @js {
@@ -4049,23 +4163,75 @@ print("got", @js {
 })
 "#;
     std::fs::write(home.0.join("readline.v2"), ask).unwrap();
-    let mut pty = Pty::open(80, 24);
-    let mut cmd = Command::new("python3");
-    cmd.args(["shell.py", "ctrl_z", BIN, "readline.v2"]).current_dir(&home.0).env("HOME", &home.0);
-    pty.attach(&mut cmd);
-    let mut child = cmd.spawn().expect("start python3");
-    drop(cmd);
-    let mut seen = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let steps = [("Name: ", "\x1a"), ("stopped by SIGTSTP, echo=True icanon=True\r\nfg\r\n", "ada\r"), ("got ada\r\nv2 ended 0, echo=True icanon=True\r\n", "")];
-    for (text, typed) in steps {
-        if !pty.read_until(&mut seen, deadline, |s| find(s, text.as_bytes()).is_some()) {
-            pty.reap(&mut child, &mut seen);
-            panic!("no {text:?}: {}", String::from_utf8_lossy(&seen).escape_debug());
-        }
-        pty.master.write_all(typed.as_bytes()).unwrap();
+    let dies = r#"
+print("go", input())
+try {
+    @js {
+        const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout })
+        rl.on("line", () => process.kill(process.pid, "SIGKILL"))
+        new Promise((r) => rl.question("Name: ", () => process.kill(process.pid, "SIGKILL")))
     }
-    pty.wait(&mut child, &mut seen, deadline);
+} catch e {
+    print(e.type)
+}
+print("v2", input("Again: "))
+"#;
+    std::fs::write(home.0.join("dies.v2"), dies).unwrap();
+    let ends = "lang sh { run: \"sh {file}\" }\nprint(\"go\", input())\n@sh { stty -echo; printf 'Name: ' >&2; sleep 10 }\n";
+    std::fs::write(home.0.join("ends.v2"), ends).unwrap();
+    let ctrl_z = [("Name: ", "\x1a"), ("stopped by SIGTSTP, echo=True icanon=True\r\nfg\r\n", "ada\r"), ("got ada\r\nv2 ended 0, echo=True icanon=True\r\n", "")];
+    let background = [("stopped by SIGTTIN, echo=False icanon=False\r\nfg\r\n", "1\r"), ("Name: ", "ada\r"), ("LangCrashError\r\nAgain: ", "bob\r"), ("bob\r\nv2 bob\r\nv2 ended 0, echo=True icanon=True\r\n", "")];
+    let ctrl_c = [background[0], ("Name: ", "\x03"), ("v2 ended -2, echo=True icanon=True\r\n", "")];
+    for (case, program, steps) in [("ctrl_z", "readline.v2", &ctrl_z[..]), ("background", "dies.v2", &background), ("background", "ends.v2", &ctrl_c)] {
+        let mut pty = Pty::open(80, 24);
+        let mut cmd = Command::new("python3");
+        cmd.args(["shell.py", case, BIN, program]).current_dir(&home.0).env("HOME", &home.0);
+        pty.attach(&mut cmd);
+        let mut child = cmd.spawn().expect("start python3");
+        drop(cmd);
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        for (text, typed) in steps {
+            if !pty.read_until(&mut seen, deadline, |s| find(s, text.as_bytes()).is_some()) {
+                pty.reap(&mut child, &mut seen);
+                panic!("{case}: no {text:?}: {}", String::from_utf8_lossy(&seen).escape_debug());
+            }
+            pty.master.write_all(typed.as_bytes()).unwrap();
+        }
+        pty.wait(&mut child, &mut seen, deadline);
+    }
+}
+
+#[test]
+fn getpass_asks_only_where_standard_input_is_the_terminal() {
+    // DOCS 4.6, INTERNALS 9.9: a worker has no terminal but V2's standard input. With data piped in, Python's getpass would
+    // take the next line of that for the password, which it would show as it is typed: an error says what to do. In a V2
+    // without a terminal, as in CI, it takes the next line with a warning, as in Python.
+    needs!("py");
+    let src = "for i in 0..2 {\n    try {\n        print(\"got\", @py { import getpass; getpass.getpass() })\n    } catch e {\n        print(e.message)\n    }\n}\nprint(\"v2\", input())\n";
+    let home = home_with(&[("ask.v2", src)]);
+    ok(build_in(&home.0, &home.0, &["ask.v2"]));
+    let built = home.0.join("ask").to_string_lossy().into_owned();
+    for program in [&[BIN, "ask.v2"][..], &[&built]] {
+        let piped = || {
+            let mut cmd = program_command(Path::new("sh"), &home.0);
+            cmd.args(["-c", "printf 'one\\ntwo\\n' | \"$0\" \"$@\""]).args(program).current_dir(&home.0);
+            cmd
+        };
+        let (mut pty, mut cmd, mut seen) = (Pty::open(80, 24), piped(), Vec::new());
+        pty.attach(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        let status = pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(60));
+        let says = "getpass can't ask in a block when standard input isn't the terminal: give the data in a file, or the password in an environment variable\n";
+        assert_eq!(text_shown(&seen), format!("{says}{says}v2 one\n"), "{program:?}: {status:?}");
+        let mut cmd = piped();
+        // SAFETY: setsid is async-signal-safe, and touches only the child.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(&mut cmd, || if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+        let (out, err) = ok(finish(&mut cmd));
+        assert_eq!(out, "got one\ngot two\nv2 null\n", "{program:?}");
+        assert!(err.contains("Password input may be echoed"), "{program:?}: {err}");
+    }
 }
 
 #[test]
@@ -6346,6 +6512,73 @@ print(@js {
 }
 
 #[test]
+fn a_program_that_moves_a_files_position_loses_no_line() {
+    // INTERNALS 5.10: what a block starts reads on in a file from behind what V2 and the block hold. Whoever reads the
+    // descriptor itself after that goes on where V2 has given out to, not that much further on, and V2 from behind it.
+    needs!("py");
+    let src = r#"
+lang sh { run: "sh {file}" }
+@py job {
+    import subprocess, sys
+    def one():
+        line = sys.stdin.readline().strip()
+        return [line, subprocess.run(["sh", "-c", "read x; echo $x"], stdout=subprocess.PIPE).stdout > b"\n"]
+    @export one
+}
+import one from job
+let sh = () => @sh { read x; echo "$x" }
+print(input(), one(), sh(), one(), sh(), one(), input(), sh(), input())
+let seen = {}
+let twice = 0
+let line = one()[0] + one()[0]
+while line != null {
+    if line in seen { twice += 1 }
+    seen[line] = true
+    line = input()
+}
+print(twice, "line 1200" in seen)
+"#;
+    let lines: String = (1..=1200).map(|i| format!("line {i}\n")).collect();
+    let home = home_with(&[("moves.v2", src), ("lines.txt", &lines)]);
+    for (kind, mut cmd) in built_kinds(&home, "moves") {
+        let (out, err) = ok(finish_with(&mut cmd, std::fs::File::open(home.0.join("lines.txt")).unwrap().into()));
+        // (V2 gives the first call all that it has read. After that, there is some behind what a block holds.)
+        assert_eq!(out, "line 1 [\"line 2\", false] line 3 [\"line 4\", true] line 5 [\"line 6\", true] line 7 line 8 line 9\n0 true\n", "{kind}: {err}");
+    }
+}
+
+#[test]
+fn what_is_neither_a_file_nor_read_as_a_pipe_is_read_to_its_end() {
+    // INTERNALS 5.10: a pipe's other end (`v2 x.v2 <&1 | cat`) has ended for a block as for V2's own input(), and what can be
+    // sought in without an effect, as a watch for new files, isn't a file, which V2 would read again from there.
+    use std::os::fd::FromRawFd;
+    needs!("py", "js", "lua");
+    let ended = "print(input(), [@py { import sys; sys.stdin.readline() }], @lua { io.read() }, [@js { require(\"fs\").readFileSync(0, \"utf8\") }], input())\n";
+    let names = "@py names {\n    import sys\n    def name(): return sys.stdin.buffer.read(32)[16:].rstrip(b\"\\0\").decode()\n    @export name\n}\nimport name from names\nprint(name(), name(), name())\n";
+    let home = home_with(&[("ended.v2", ended), ("names.v2", names)]);
+    for (kind, mut cmd) in built_kinds(&home, "ended") {
+        let (reader, writer) = std::io::pipe().unwrap();
+        assert_eq!(ok(finish_with(&mut cmd, writer.into())).0, "null [\"\"] null [\"\"] null\n", "{kind}");
+        drop(reader);
+    }
+    for (kind, mut cmd) in built_kinds(&home, "names") {
+        let new = home.0.join(kind.replace(' ', "_"));
+        std::fs::create_dir(&new).unwrap();
+        // SAFETY: a new descriptor, which the file owns, and a path that ends in a null.
+        let watch = unsafe {
+            let fd = libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK);
+            let path = std::ffi::CString::new(new.to_str().unwrap()).unwrap();
+            assert!(fd >= 0 && libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_CREATE) >= 0, "{}", std::io::Error::last_os_error());
+            std::fs::File::from_raw_fd(fd)
+        };
+        for i in 0..5 {
+            std::fs::write(new.join(format!("new{i}")), "").unwrap();
+        }
+        assert_eq!(ok(finish_with(&mut cmd, watch.into())).0, "new0 new1 new2\n", "{kind}");
+    }
+}
+
+#[test]
 fn however_python_reads_its_text_the_rest_is_there() {
     // INTERNALS 9.9, 14.3: Python takes 8 KB of text ahead, whose end cuts a character here, and gives back what no code has
     // read, as the bytes that came: also when a block has said how sys.stdin decodes them, reads the bytes below the text, or
@@ -6391,12 +6624,14 @@ fn however_python_reads_its_text_the_rest_is_there() {
 
 #[test]
 fn a_time_limit_in_python_loses_no_input() {
-    // INTERNALS 14.3: a signal's handler that raises can end a wait for input, and loses nothing that V2 has given meanwhile.
-    // (Lines of 8 bytes, so that no part of one is in what BufferedReader drops itself then.)
+    // INTERNALS 14.3: a signal's handler that raises can end a wait for input, and loses nothing that V2 has given meanwhile,
+    // also when another thread is there, which the signal may come to. (Lines of 8 bytes, so that no part of one is in what
+    // BufferedReader drops itself then.)
     needs!("py");
     let src = r#"
 print(@py {
-    import signal, sys
+    import signal, sys, threading
+    threading.Thread(target=threading.Event().wait, daemon=True).start()
     class Late(Exception): pass
     def late(*_): raise Late
     signal.signal(signal.SIGALRM, late)
@@ -6419,6 +6654,30 @@ print(@py { "goes on" })
     cmd.arg("limit.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = wait_with_timeout(cmd.spawn().unwrap(), b"1234567\n".repeat(400_000), Duration::from_secs(60)).unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "[400000, true] null\ngoes on\n", "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn a_handler_calls_v2_while_python_waits_for_input() {
+    // INTERNALS 14.3: what the block has not read yet stays its own then.
+    needs!("py");
+    let src = "let ticks = 0\nfunc tick() {\n    ticks += 1\n    print(\"tick\", ticks)\n}\n@py(tick) {\n    import os, signal\n    signal.signal(signal.SIGUSR1, lambda *_: tick())\n    print(os.getpid(), flush=True)\n    print(\"got\", input(), input())\n}\nprint(\"v2\", input())\n";
+    let home = home_with(&[("tick.v2", src)]);
+    for (kind, mut cmd) in built_kinds(&home, "tick") {
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (mut stdin, mut out, mut seen) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), String::new());
+        read_to(&mut out, &mut seen, "\n");
+        let worker: u32 = seen.trim().parse().unwrap();
+        for tick in ["tick 1\n", "tick 2\n"] {
+            std::thread::sleep(Duration::from_millis(200));
+            signal(worker, libc::SIGUSR1);
+            read_to(&mut out, &mut seen, tick);
+        }
+        stdin.write_all(b"ada\nbob\ncid\n").unwrap();
+        drop(stdin);
+        out.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, format!("{worker}\ntick 1\ntick 2\ngot ada bob\nv2 cid\n"), "{kind}");
+        assert!(child.wait().unwrap().success(), "{kind}");
+    }
 }
 
 /// Reads `from` into `seen` until `text` is in it, waiting a minute at most.
@@ -6568,23 +6827,27 @@ try {
         assert!(child.wait().unwrap().success());
     }
     // What comes after a wait is timed: one that the block ends itself, one that leaves a readline open that asks for nothing,
-    // and one that an earlier block left.
+    // one that an earlier block left, and one that is given up, as a question or as a listener.
     let ways = [
         ("closed", "", "const rl = open(); rl.on(\"line\", () => {}); setTimeout(() => { rl.close(); console.log(\"closed\"); busy(6000); r() }, 1300)"),
         ("answered", "", "open().question(\"\", () => { console.log(\"answered\"); setTimeout(r, 6000) })"),
         ("left", "@js { new Promise((r) => process.stdin.once(\"data\", () => r())) }\n", "console.log(\"left\"); setTimeout(r, 6000)"),
+        ("question", "", "asks.question(\"\", { signal }).catch(() => { console.log(\"question\"); setTimeout(r, 6000) })"),
+        ("listener", "", "require(\"events\").once(asks, \"line\", { signal }).catch(() => { console.log(\"listener\"); setTimeout(r, 6000) })"),
     ];
     for (says, before, wait) in ways {
         let src = format!(
             "{before}try {{\n    @js {{\n        const open = () => require(\"readline\").createInterface({{ input: process.stdin }})\n\
              \x20       const busy = (ms) => {{ for (const end = Date.now() + ms; Date.now() < end; ) {{}} }}\n\
+             \x20       const asks = require(\"readline/promises\").createInterface({{ input: process.stdin }}), signal = AbortSignal.timeout(300)\n\
              \x20       new Promise((r) => {{ {wait} }})\n    }}\n}} catch e {{\n    print(e.type)\n}}\n"
         );
         std::fs::write(home.0.join("after.v2"), src).unwrap();
         let mut cmd = v2_command(&home.0);
         cmd.arg("after.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
-        child.stdin.as_mut().unwrap().write_all(b"a\n").unwrap();
+        let line: &[u8] = if ["question", "listener"].contains(&says) { b"" } else { b"a\n" };
+        child.stdin.as_mut().unwrap().write_all(line).unwrap();
         read_to(child.stdout.as_mut().unwrap(), &mut String::new(), &format!("{says}\nTimeoutError\n"));
         assert!(child.wait().unwrap().success());
     }

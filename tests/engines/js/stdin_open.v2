@@ -1,0 +1,55 @@
+// requires: js
+// A readline that a script opens once and all its blocks ask (DOCS 4.6, INTERNALS 9.9), in the ways that Node's
+// documentation shows: each block is done when it has what it asked for, and nobody's line is lost.
+@js names {
+    const rl = require("readline").createInterface({ input: process.stdin })
+    @export rl
+}
+import rl from names
+@js(rl) { rl.question("", (name) => console.log("hello", name)) }
+print("v2", input())
+@js(rl) { rl.question("", (name) => console.log("and", name)) }
+print("v2", input())
+@js(rl) { rl.once("line", (l) => console.log("line", l)) }
+print("v2", input())
+// Two at once, then a loop that a `break` ends, then a listener.
+print(@js(rl) {
+    const lines = rl[Symbol.asyncIterator]()
+    Promise.all([lines.next(), lines.next()]).then((two) => two.map((x) => x.value))
+}, input())
+print(@js(rl) {
+    const f = async () => {
+        const got = []
+        for await (const l of rl) { got.push(l); break }
+        const [l] = await require("events").once(rl, "line")
+        return [...got, l]
+    }
+    f()
+}, input())
+@js(rl) { rl.close() }
+
+// A block that removes every listener when it has read enough, also those that aren't its own.
+let four = all => @js(all) {
+    new Promise((r) => process.stdin.on("data", (b) => {
+        process.stdin.removeAllListeners(...(all ? [] : ["data"])).pause().unshift(b.subarray(4))
+        r(String(b.subarray(0, 4)))
+    }))
+}
+print([four(true), four(false), four(true), input()])
+// One that Node wouldn't wait for.
+@js { process.stdin.on("data", (b) => console.log("not", String(b))).unref() }
+print("v2", input())
+@js { process.stdin.removeAllListeners("data") }
+// A stream over the descriptor, which Node 26 closes after it: the file that is opened next isn't standard input.
+print(@js {
+    const { createReadStream, readFileSync } = require("fs")
+    let some = ""
+    new Promise((r) => createReadStream(null, { fd: 0, end: 3 }).on("data", (b) => { some += b }).on("close", () => r([some, String(readFileSync("/dev/null"))])))
+}, input())
+// Up to the end, without a listener for it.
+print(@js {
+    let rest = ""
+    process.stdin.on("data", (b) => { rest += b })
+    const ended = async () => { while (!process.stdin.readableEnded) await new Promise((r) => setTimeout(r, 5)); return rest }
+    ended()
+}, input())

@@ -4,7 +4,7 @@
 //! values in `codec/vep`.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 use std::rc::Rc;
@@ -394,6 +394,7 @@ impl Interp {
         }
         // V2's stdin is the worker's too (9.9), unless V2 is in the terminal's background: a child, in a session of its own,
         // isn't stopped there, and would take what is typed for the shell. py.py puts it at 0 once the protocol is off it.
+        process::remember_terminal();
         let own_stdin = crate::sys::in_foreground(crate::sys::STDIN) != Some(false);
         let copy = (own_stdin && &*key == "py").then(|| crate::sys::STDIN.try_clone_to_owned().ok()).flatten();
         if let Some(stdin) = &copy {
@@ -523,7 +524,9 @@ impl Interp {
         // Its output can end a moment before it does, and only its own exit status says why.
         self.sessions[s].let_end(GRACE);
         process::stop_if_interrupted();
-        if pending.waits {
+        // Something that it started may have changed the terminal too. (In `v2 x.v2 | less` a pager has it now.)
+        if pending.waits || crate::sys::STDOUT.is_terminal() {
+            crate::runtime::builtins::lend_terminal(true);
             crate::runtime::builtins::terminal_back(true);
         }
         let tag = self.tag(s);

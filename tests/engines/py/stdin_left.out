@@ -1,0 +1,11 @@
+["one\n"]
+b"\xef\xbb\xbfid"
+[",name"]
+["two\n", 7]
+[b"abcd", b"efghij"]
+["kl"]
+goes on
+True True
+heard True True
+True True
+TypeError

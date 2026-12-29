@@ -28,6 +28,12 @@ print("v2", [input()])
 let next = () => input()
 print("v2 inside", @lua(next) { {io.read("l"), next(), io.read("l")} })
 try { @lua { io.read("x") } } catch e { print(e.type, e.message) }
+// Closed at the end of its block, standard input stays open, as in Lua. C's own debug.debug() would read past V2.
+print("close", @lua {
+    do local f <close> = io.stdin end
+    return io.read(0)
+})
+try { @lua { debug.debug() } } catch e { print(e.type, e.message) }
 print("a", @lua { {io.read("a"), io.read("a")} })
 print("end", @lua {
     local n = 0

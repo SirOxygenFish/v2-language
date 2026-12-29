@@ -148,6 +148,12 @@ pub fn session_of(pid: pid_t) -> Option<pid_t> {
     checked(unsafe { libc::getsid(pid) }).ok()
 }
 
+/// Whether this process is in the group that leads its session: no shell could continue it once it is stopped.
+pub fn in_leading_group() -> bool {
+    // SAFETY: two queries.
+    unsafe { libc::getpgrp() == libc::getsid(0) }
+}
+
 /// Starts `cmd`'s program as the leader of a session of its own (it has no controlling terminal), which is killed when
 /// this thread ends (8.3). It gets `keep`, at most 8 descriptors, at 3, 4, … in order.
 pub fn spawn_in_session(mut cmd: Command, keep: &[BorrowedFd]) -> io::Result<Child> {
@@ -390,6 +396,13 @@ pub fn read(fd: BorrowedFd, b: &mut [u8]) -> io::Result<usize> {
     // SAFETY: it writes at most `b`'s length, into `b`.
     let n = unsafe { libc::read(fd.as_raw_fd(), b.as_mut_ptr().cast(), b.len()) };
     usize::try_from(n).map_err(|_| io::Error::last_os_error())
+}
+
+/// Whether it can be read, unlike the end of a pipe that is written to.
+pub fn open_for_reading(fd: BorrowedFd) -> bool {
+    // SAFETY: a query.
+    let how = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    how & libc::O_ACCMODE != libc::O_WRONLY
 }
 
 /// How many bytes wait to be read from a pipe.

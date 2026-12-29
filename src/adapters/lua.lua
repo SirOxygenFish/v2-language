@@ -1882,6 +1882,7 @@ end
 local FAKE_METHODS = {}
 local FAKE_MT = {__name = "FILE*", __index = FAKE_METHODS}
 FAKE_MT.__tostring = function(f) return "file (V2 " .. (f.stream or "stdin") .. ")" end
+FAKE_MT.__close = function() end   -- `local f <close> = io.stdin`: Lua leaves it open too
 local FAKE_OUT = setmetatable({stream = "stdout"}, FAKE_MT)
 local FAKE_ERR = setmetatable({stream = "stderr"}, FAKE_MT)
 local FAKE_IN = setmetatable({stream = nil}, FAKE_MT)
@@ -1963,6 +1964,9 @@ end
 os.execute = function(cmd)
   if type(cmd) ~= "string" then return REAL.execute(cmd) end
   return REAL.execute("exec 1>&2" .. CHILD_IN .. FD_CLOSE .. "\n" .. cmd)
+end
+debug.debug = function()   -- C's own: it would read past V2, and take more than its lines
+  error("debug.debug() can't ask in a block: read a line with io.read(), and run it with load()", 2)
 end
 os.exit = function(...)
   local code = ...

@@ -13,5 +13,7 @@ lines L seven
 stdin	eight
 v2 inside ["nine", "ten", "eleven"]
 ForeignError bad argument #1 to 'read' (invalid format)
+close 
+ForeignError debug.debug() can't ask in a block: read a line with io.read(), and run it with load()
 a ["the\nrest\n", ""]
 end [0, true, true, true, true, true] null

@@ -17,11 +17,22 @@ static off_t in_end = -1; /* where a file's position is behind in_buf, when v2_s
 
 ssize_t v2_read_some(int fd, char *to, size_t room);
 
+static int stdin_is_file(void) {
+    struct stat st;
+    return fstat(0, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 /* Before a block or its program may read the descriptor itself: a file's position goes back to what is given out. What is
- * held stays, for when nobody does (stdin.rs). Whether the descriptor gives what comes next. */
+ * held stays, for when nobody does (stdin.rs). Whether the descriptor gives what comes next: not where a program that a
+ * block started has read on from behind what is held, which then isn't what the file has there. */
 int v2_stdin_settle(void) {
-    off_t held = (off_t)(in_len - in_pos);
-    if (held && in_end < 0 && (in_end = lseek(0, -held, SEEK_CUR)) >= 0) in_end += held;
+    off_t held = (off_t)(in_len - in_pos), at;
+    if (held && in_end < 0 && stdin_is_file() && (at = lseek(0, -held, SEEK_CUR)) >= 0) {
+        unsigned char there[512];
+        size_t n = in_len - in_pos < sizeof there ? in_len - in_pos : sizeof there;
+        if (pread(0, there, n, at) == (ssize_t)n && !memcmp(there, in_buf + in_pos, n)) in_end = at + held;
+        else lseek(0, held, SEEK_CUR);
+    }
     return !held || in_end >= 0;
 }
 
@@ -242,11 +253,6 @@ void v2_catch_tstp(void) {
 
 static unsigned nulls_in_a_row;
 static uint64_t lines_read;
-
-static int stdin_is_file(void) {
-    struct stat st;
-    return fstat(0, &st) == 0 && S_ISREG(st.st_mode);
-}
 
 int v2b_input(V *a, int site, V *out) {
     if (a[1].t != T_BOOL) return v2_fail("TypeError", "input() argument 'echo' must be a bool, got %s", v2_type_name(a[1]));

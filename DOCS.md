@@ -1020,7 +1020,10 @@ print(title, columns, len(rows))
 
 Each language does it in its own ways: `sys.stdin`, `input()` and `getpass` in Python,
 `process.stdin`, `readline` and `fs.readFileSync(0)` in JavaScript, `io.read` and `io.lines` in Lua.
-Python's debugger asks there too: put `breakpoint()` in a `@py` block.
+Python's debugger asks there too: put `breakpoint()` in a `@py` block. No block can go back in the
+input: `sys.stdin.seek(0)` is an error, for a file too. At Python's `input()` the arrow keys don't
+edit the line, even after `import readline`. Its `getpass` needs the terminal as standard input: with
+data piped in it is an error, as it would take a line of that for the password.
 A `@js` block that goes on reading after its last line, as with `rl.question("Name? ", f)` or
 `process.stdin.on("data", f)`, is done when it has read what it wants: at `rl.close()`, or at the end
 of the input.

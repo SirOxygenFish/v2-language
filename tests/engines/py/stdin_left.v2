@@ -1,0 +1,34 @@
+// requires: py
+// What Python has read ahead goes back as the bytes that came (INTERNALS 14.3): also a byte-order mark in the middle, as
+// where files are joined, and from a stream that a block has taken apart.
+@py left {
+    import sys
+    def line(): return sys.stdin.readline()
+    def some(n): return sys.stdin.buffer.read(n)
+    def raw(n):
+        global taken
+        taken = sys.stdin.buffer.detach() if n == 4 else taken
+        return taken.read(n)
+    @export { line, some, raw }
+}
+import { line, some, raw } from left
+print([line()])
+print(some(5))
+print([input()])
+print([line(), len(line())])
+print([raw(4), raw(6)])
+print([input()])
+print(@py { "goes on" })
+
+// A block's own signal handlers are what Python says they are, though they wait while V2 gives input (9.9).
+@py {
+    import signal
+    def heard(number, frame): print("heard", number == signal.SIGUSR1, frame is not None)
+    print(signal.signal(signal.SIGUSR1, heard) == signal.SIG_DFL, signal.getsignal(signal.SIGUSR1) is heard)
+    signal.raise_signal(signal.SIGUSR1)
+    print(signal.signal(signal.SIGUSR1, signal.SIG_IGN) is heard, signal.getsignal(signal.SIGUSR1) == signal.SIG_IGN)
+    try:
+        signal.signal(signal.SIGUSR1, "heard")
+    except TypeError as e:
+        print("TypeError")
+}

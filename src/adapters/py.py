@@ -38,6 +38,14 @@ if __name__ == "__main__":
     _show_warning = warnings.showwarning
 
     def show_warning(message, category, filename, lineno, file=None, line=None):
+        if category.__name__ == "GetPassWarning":
+            # getpass has found no terminal, as a worker has none of its own (8.3). Where V2 has one, it would take the next
+            # line of the data that comes instead, and show the password as it is typed.
+            with open("/proc/%d/stat" % os.getppid()) as f:
+                if f.read().rpartition(")")[2].split()[4] != "0":
+                    getattr(sys.modules["getpass"], "__warningregistry__", {}).clear()  # (each warning is shown once)
+                    raise OSError("getpass can't ask in a block when standard input isn't the terminal: give the data in a file, "
+                                  "or the password in an environment variable")
         if isinstance(filename, str) and os.path.normcase(os.path.abspath(filename)) in OWN:
             try:
                 (file if file is not None else sys.stderr).write("%s: %s (in a call from V2)\n" % (category.__name__, message))
@@ -521,7 +529,29 @@ if __name__ == "__main__":
 
     _byte_streams = []
 
-    _signals = signal.valid_signals()
+    # A handler that raises, as for a time limit, would lose what V2 is giving: a block's handlers wait meanwhile. (Not the
+    # signals: those would go to another thread, and their handlers run in this one all the same.)
+    _asking, _handlers = [False], []
+    _set_handler, _get_handler = signal.signal, signal.getsignal
+
+    class Handler:
+        def __init__(self, own):
+            self.own = own
+
+        def __call__(self, *what):
+            if _asking[0]:
+                _handlers.append((self.own, what))
+            else:
+                self.own(*what)
+
+    def own_handler(handler):
+        return handler.own if isinstance(handler, Handler) else handler
+
+    def set_handler(signalnum, handler):
+        return own_handler(_set_handler(signalnum, Handler(handler) if callable(handler) else handler))
+
+    signal.signal = set_handler
+    signal.getsignal = lambda signalnum: own_handler(_get_handler(signalnum))
 
     class Input(io.RawIOBase):
         """What sys.stdin reads: V2's standard input, of which V2's input() and every block take what
@@ -565,14 +595,16 @@ if __name__ == "__main__":
             if threading.get_ident() != DISPATCH:
                 raise OSError("a block reads standard input only in the thread that V2 called it on: read it there, "
                               "and give the other threads what they need")
-            # A handler that raises, as for a time limit, runs after it: what came would be lost with it.
-            was = signal.pthread_sigmask(signal.SIG_BLOCK, _signals)
+            _asking[0] = True
             try:
                 came = host_call(self.target, (what,), {}, "sys.stdin")
                 self.held = came or b""
                 return came is not None
             finally:
-                signal.pthread_sigmask(signal.SIG_SETMASK, was)
+                _asking[0] = False
+                while _handlers:
+                    handler, signalled = _handlers.pop(0)
+                    handler(*signalled)
 
     class Reader(io.BufferedReader):
         """sys.stdin.buffer."""
@@ -613,12 +645,14 @@ if __name__ == "__main__":
 
     def unread():
         """What sys.stdin's streams hold and no code has read, taken from them."""
-        _input.dry = True
-        below = _reader.read()
+        _input.dry, below = True, _input.held
         try:
+            below = _reader.read()
             text = _stdin.read()
-            return (text and text.encode(_stdin.encoding, _stdin.errors).removeprefix(codecs.BOM_UTF8) or b"") + below
-        except ValueError:  # a block has detached it
+            # (Some codecs begin with a mark, which wasn't in the text.)
+            mark = "".encode(_stdin.encoding)
+            return (text and text.encode(_stdin.encoding, _stdin.errors).removeprefix(mark) or b"") + below
+        except ValueError:  # a block has detached one of them
             return below
         finally:
             _input.dry = False
@@ -627,8 +661,11 @@ if __name__ == "__main__":
         """What no code has read goes back to V2, before V2 goes on: it comes next for whoever reads then (9.9)."""
         if not _input.used:
             return
-        _input.used = False
-        rest, _input.held = unread(), b""
+        try:
+            rest = unread()
+        except RuntimeError:  # a signal's handler calls V2 while the block reads: nothing is left over yet
+            return
+        _input.used, _input.held = False, b""
         if rest:
             # The frame being made keeps what it counted and pinned.
             counted, pinned = _counted[:], _pinned[:]
@@ -2375,6 +2412,9 @@ if __name__ == "__main__":
                 if forked[0]:
                     raise
                 e = sys.exc_info()[1]
+                if isinstance(e, KeyboardInterrupt):
+                    # What reads single keys raises it for Ctrl+C, a key there, and a script of Python's ends: V2 stops (6.5).
+                    os.kill(os.getppid(), signal.SIGINT)
                 rollback_counts()
                 try:
                     reply = {"t": "err", "id": rid, "error": serialize(e)}

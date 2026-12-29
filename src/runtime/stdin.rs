@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{self, BufRead, ErrorKind, PipeReader, PipeWriter, Read, Seek, SeekFrom};
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::FileExt;
 use std::process::ChildStdin;
 use std::sync::OnceLock;
 use std::thread::JoinHandle;
@@ -150,7 +151,8 @@ fn some(wait: bool) -> io::Result<Option<Vec<u8>>> {
     let most = HELD.with_borrow_mut(Held::next);
     let mut got = take(most);
     if got.is_empty() {
-        if !wait && sys::poll(sys::STDIN, libc::POLLIN, 0)? == 0 {
+        // (Never anything on a pipe's other end, `<&1`: `read` says that it is the end.)
+        if !wait && sys::poll(sys::STDIN, libc::POLLIN, 0)? == 0 && sys::open_for_reading(sys::STDIN) {
             return Ok(None);
         }
         got.resize(CHUNK, 0);
@@ -171,23 +173,35 @@ pub fn file() -> Option<&'static File> {
 }
 
 /// Before a worker or a program may read the descriptor itself (9.9): a file's position goes back to where V2 has given it
-/// out to. What is held stays, for when nobody does. Whether the descriptor gives what comes next.
+/// out to. What is held stays, for when nobody does. Whether the descriptor gives what comes next: not where a program that
+/// a block started has read on from behind what is held, which then isn't what the file has there.
 pub fn settle() -> bool {
     carried::stdin_settle().unwrap_or_else(|| {
         HELD.with_borrow_mut(|h| {
-            let held = h.buf.len() - h.at;
-            if held > 0 && h.end.is_none() {
-                let back = file().and_then(|mut f| f.seek(SeekFrom::Current(-(held as i64))).ok());
-                h.end = back.map(|at| at + held as u64);
+            let held = &h.buf[h.at..];
+            if !held.is_empty() && h.end.is_none() {
+                h.end = file().and_then(|f| seek_back(f, held));
             }
-            held == 0 || h.end.is_some()
+            h.at == h.buf.len() || h.end.is_some()
         })
     })
+}
+
+/// The position of `f` goes back to where `held` was read, if it is there: where it was before.
+fn seek_back(mut f: &File, held: &[u8]) -> Option<u64> {
+    let at = f.seek(SeekFrom::Current(-(held.len() as i64))).ok()?;
+    let mut there = vec![0; held.len().min(512)];
+    if f.read_exact_at(&mut there, at).is_ok() && held.starts_with(&there) {
+        return Some(at + held.len() as u64);
+    }
+    let _ = f.seek(SeekFrom::Current(held.len() as i64));
+    None
 }
 
 /// What a program that a block starts gets as its stdin (17.3): V2's own; a pipe for a `Relay` when V2 holds some of it,
 /// which this takes; and none in the terminal's background, as a worker (9.9).
 pub fn for_program() -> (Pipe, Vec<u8>) {
+    process::remember_terminal();
     let settled = settle();
     if sys::in_foreground(sys::STDIN) == Some(false) {
         (Pipe::Null, Vec::new())

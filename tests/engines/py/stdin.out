@@ -10,7 +10,6 @@ b'crlf four\r\n' b'bytes \xff\xfe\n'
 'not \udce9 UTF-8\n'
 fileinput fileinput
 
-s3cret
 v2 last
 a block reads standard input only in the thread that V2 called it on: read it there, and give the other threads what they need
 ["the\n", "rest\n"]

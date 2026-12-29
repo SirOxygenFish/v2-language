@@ -109,10 +109,13 @@ fn die(w: &Watch) -> ! {
 static TERMINAL: OnceLock<Vec<(BorrowedFd<'static>, libc::termios)>> = OnceLock::new();
 
 /// At startup: remember the terminal's settings (echo, line input), which the interrupt path
-/// puts back (6.5).
-fn remember_terminal() {
+/// puts back (6.5). In its background they are the line editor's of the shell: then as v2 starts
+/// something in the foreground.
+pub fn remember_terminal() {
     let terminals = [sys::STDIN, sys::STDOUT, sys::STDERR].into_iter().filter(|fd| fd.is_terminal());
-    let _ = TERMINAL.set(terminals.filter_map(|fd| Some((fd, sys::terminal_settings(fd)?))).collect());
+    if TERMINAL.get().is_none() && !terminals.clone().any(|fd| sys::in_foreground(fd) == Some(false)) {
+        let _ = TERMINAL.set(terminals.filter_map(|fd| Some((fd, sys::terminal_settings(fd)?))).collect());
+    }
 }
 
 /// The settings that the terminal on stdin had when v2 started; `None`: it is none.
@@ -430,8 +433,12 @@ fn wake() {
 /// Ctrl+Z: every child's group stops, then v2 itself, as a shell's job would; when the job goes
 /// on (fg, bg, SIGCONT), so do they, and the calls' clocks skip the time stopped (6.5, 8.5). A copy
 /// gets Ctrl+Z too, not SIGSTOP: it stops what it started, then itself. Around the stop,
-/// `input(echo: false)` gives the terminal its echo back (5.10).
+/// `input(echo: false)` gives the terminal its echo back (5.10). Where no shell could continue it, v2 goes on (`stop_here`),
+/// and so do they: Node's readline would forget its question.
 fn suspend(w: &mut Watch) {
+    if sys::in_leading_group() {
+        return;
+    }
     for (_, kill) in &w.children {
         kill.signal_group(libc::SIGSTOP);
     }

@@ -1,6 +1,4 @@
 // requires: py
-// stderr: Warning: Password input may be echoed.
-// stderr: Password:
 // sys.stdin reads V2's standard input as Python reads its own (DOCS 4.6, INTERNALS 9.9): each way to read, bytes that
 // aren't UTF-8, line breaks of Windows; what a block has read ahead and not used is input()'s.
 @py {
@@ -29,8 +27,6 @@ print([input()])
     with fileinput.input(["-"]) as lines:
         print("fileinput", next(lines))
 }
-// Without a terminal getpass says that it can't hide what is typed, and reads a line.
-@py { import getpass; print(getpass.getpass()) }
 print("v2", input())
 // Another thread can't ask V2, which waits for this one.
 @py {
