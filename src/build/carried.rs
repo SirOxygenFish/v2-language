@@ -9,7 +9,7 @@
 //! The C side of all of it is `v2rt/host.c`, with the two structs in `v2rt/v2host.h`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
@@ -386,11 +386,11 @@ const HOST_CALLABLE: u8 = 2;
 const HOST_NATIVE: u8 = 4;
 
 /// For a native call's answer (`X_SAME`): the lists and dicts the compiled code sent, by address
-/// here, with its id for each (each held, so no other takes its address meanwhile), and what C's
-/// values gave those that they went back into.
+/// here, with its id for each (each held, so no other takes its address meanwhile; no hash table, as
+/// `mem::Keep::made`), and what C's values gave those that they went back into.
 #[derive(Default)]
 struct Same {
-    sent: HashMap<usize, (u64, Value)>,
+    sent: BTreeMap<usize, (u64, Value)>,
     written: IndexMap<usize, Given>,
 }
 
@@ -594,7 +594,7 @@ struct Dec<'a> {
     open: HashMap<u64, Value>,
     sm: &'a SourceMap,
     /// Each list and dict made here, by address, with the compiled code's id for it; held.
-    made: HashMap<usize, (u64, Value)>,
+    made: BTreeMap<usize, (u64, Value)>,
 }
 
 impl Dec<'_> {
@@ -730,8 +730,8 @@ fn decode(sm: &SourceMap, b: &[u8]) -> Value {
 }
 
 /// A value, with the compiled code's id of each list and dict in it, by its address here.
-fn decode_made(sm: &SourceMap, b: &[u8]) -> (Value, HashMap<usize, (u64, Value)>) {
-    let mut dec = Dec { r: Reader(b), open: HashMap::new(), sm, made: HashMap::new() };
+fn decode_made(sm: &SourceMap, b: &[u8]) -> (Value, BTreeMap<usize, (u64, Value)>) {
+    let mut dec = Dec { r: Reader(b), open: HashMap::new(), sm, made: BTreeMap::new() };
     let v = dec.value();
     (v, dec.made)
 }

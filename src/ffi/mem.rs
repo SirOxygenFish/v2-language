@@ -3,7 +3,7 @@
 //! the declaration says, unchecked.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{c_void, CStr, CString};
 use std::rc::Rc;
 
@@ -26,8 +26,9 @@ pub(crate) struct Keep {
     /// The argument being converted.
     pub arg: usize,
     /// The lists and dicts copied in, and inside them the bytes and the texts that a pointer wouldn't give back, by the
-    /// address of their copy: what a pointer to one reads back as (16.8).
-    made: HashMap<usize, Made>,
+    /// address of their copy: what a pointer to one reads back as (16.8). (No hash table: a write past the end of a copy,
+    /// which is beside this in memory, could leave one where a search never ends.)
+    made: BTreeMap<usize, Made>,
     /// The lists and dicts that are being copied in, by their address, outermost first.
     open: Vec<usize>,
 }

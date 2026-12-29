@@ -974,7 +974,7 @@ impl Interp {
         };
         let there = || cache::held(&root, &k, &name).is_some();
         // The copies of `parallel` get to a block together: one builds it, the others wait for that (5.15).
-        let _turn = (crate::runtime::parallel::in_copy() && !there()).then(|| std::fs::File::open(&root).and_then(|f| f.lock().map(|()| f)));
+        let _turn = (crate::runtime::parallel::in_copy() && !there()).then(|| turn(&k)).flatten();
         if there() {
             return made(false, exports);
         }
@@ -1590,7 +1590,8 @@ impl Interp {
         self.out.flush_pending();
         crate::ffi::call::mark_due(None);
         // Go's runtime threads take the loading thread's signal mask (15.8).
-        let loaded = if group.is_some() { crate::engines::process::with_interrupts_blocked(|| crate::ffi::lib::load_path(path)) } else { crate::ffi::lib::load_path(path) };
+        let load = || crate::ffi::lib::load_path(path);
+        let loaded = if group.is_some() { crate::engines::process::with_interrupts_blocked(load) } else { crate::ffi::crash::loading(self, b.tag.span, load) };
         let lib = loaded.map_err(|text| {
             let damaged = ["invalid ELF header", "file too short", "cannot read file data"].iter().any(|m| text.contains(m));
             // (Without a run folder a built program's library doesn't see those beside the program: `carried::beside_libraries`.)
@@ -1649,6 +1650,19 @@ impl Interp {
             })
             .collect())
     }
+}
+
+/// The first copy of the program (5.15) that builds the block with this key holds it until it has; the others wait for that
+/// here, then go on together, as what failed once needn't fail for one after the other.
+fn turn(key: &str) -> Option<std::fs::File> {
+    let mine = std::fs::File::create(crate::config::rundir::run_dir().ok()?.join(format!("turn-{key}"))).ok()?;
+    if mine.try_lock().is_ok() {
+        return Some(mine);
+    }
+    while mine.lock().is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted) {
+        crate::engines::process::stop_if_interrupted();
+    }
+    None
 }
 
 /// The run's Go library (15.4): built once, at the first need, from every Go block with `@export`

@@ -2172,8 +2172,8 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   process: native code is not sandboxed. V2 prints it as an uncaught `ForeignError` with the function
   V2 had called, its line and what happened, and the process ends by the signal (exit status 139 in a
   shell for a bad pointer); only a `try` around `parallel` catches it (below). A crash on a thread that
-  the native code started ends the process without that report. Native code that calls `exit()` ends V2
-  too.
+  the native code started ends the process without that report (in a copy, `parallel`'s error is then an
+  `Error` that names the item and the signal). Native code that calls `exit()` ends V2 too.
 - Exported functions run inside the V2 process, so `call_timeout` doesn't apply to them
   ([14](#14-project-file-v2toml)), and they share standard input with V2's `input()` — don't read
   stdin from them.
@@ -2234,13 +2234,13 @@ its result comes back, and it must be data.
   run. The first crash ends the whole `parallel`: to keep the results of other items, call
   `parallel([x], f)` for each, as above.
 - `f` gets one item. For any other call, write a function around it: `parallel([0], _ => add(a, b))[0]`.
-- Not every such mistake crashes. A write past the end of a list can go unnoticed, or leave the copy
-  running for ever.
+- Not every such mistake crashes. A write past the end of a list can go unnoticed or, rarely, leave the
+  copy running for ever.
 - A library that has started threads (OpenMP, a thread pool) can wait for ever in a copy, which has none
   of them. Call it in copies only, never in the program itself.
 - `@go` functions don't run in a copy. A Go panic in the call itself (a nil pointer, an index out of
-  range) is an error that `try` catches anyway; one in a goroutine of its own, a stack overflow or
-  concurrent writes to a map end the program.
+  range) is an error that `try` catches anyway; one in a goroutine of its own, a crash in cgo code, a
+  stack overflow or concurrent writes to a map end the program.
 
 ---
 

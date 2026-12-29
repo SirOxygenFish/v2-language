@@ -60,7 +60,8 @@ impl Interp {
     fn bind_extern(&mut self, x: &Extern) -> Exec<(Vec<Rc<NativeFn>>, Constants)> {
         let script = &self.sm.file(x.lib.span.file).path;
         let dir = script.parent().unwrap_or(script).to_path_buf();
-        let lib = super::lib::load(&x.lib.text, &dir).map_err(|e| self.raise(flow("LibraryError", e.message).hint(e.hint), x.lib.span))?;
+        let lib = super::crash::loading(self, x.lib.span, || super::lib::load(&x.lib.text, &dir));
+        let lib = lib.map_err(|e| self.raise(flow("LibraryError", e.message).hint(e.hint), x.lib.span))?;
         let (header, own, constants) = if x.preproc.is_empty() {
             (Vec::new(), x.decls.iter().cloned().zip(x.decl_spans.iter().copied()).collect(), x.constants.clone())
         } else {

@@ -2816,6 +2816,96 @@ fn the_copies_of_parallel_build_a_block_once() {
     assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
 }
 
+/// 5.15: a copy waits for a build of its own program's, until that is over: not for another program's, not only until a
+/// signal comes, and not for each other copy's when the block doesn't compile.
+#[test]
+fn a_copy_waits_for_the_build_of_its_own_program() {
+    use std::os::unix::process::CommandExt;
+    needs!("c");
+    // `$GO`: a file that the compiler waits for, or `together`: all but the first wait for one more, 10 s at most.
+    let cc = "case \" $* \" in *' -shared '*)
+    echo built >> \"$BUILDS\"
+    n=$(wc -l < \"$BUILDS\")
+    if [ \"$GO\" = together ]; then
+        i=0
+        [ $n = 1 ] && sleep 0.5
+        while [ $n -gt 1 ] && [ $(wc -l < \"$BUILDS\") -lt 3 ]; do
+            i=$((i + 1)); [ $i = 500 ] && { echo alone >> \"$BUILDS\"; break; }
+            sleep 0.02
+        done
+    else
+        while [ ! -e \"$GO\" ]; do sleep 0.02; done
+    fi;;
+esac
+exec cc \"$@\"
+";
+    let block = |name: &str, body: &str| format!("@c {name} {{\n    int {name}(int n) {{ return {body}; }}\n    @export {{ {name} }}\n}}\nimport {{ {name} }} from {name}\n");
+    let home = home_with(&[
+        ("cc.sh", cc),
+        ("slow.v2", &(block("twice", "n * 2") + "print(parallel(range(6), n => twice(n), workers: 6))\n")),
+        ("other.v2", &(block("thrice", "n * 3") + "print(parallel(range(3), n => thrice(n), workers: 3))\n")),
+        ("bad.v2", &(block("wrong", "m * 4") + "print(parallel(range(6), n => { try { return wrong(n) } catch e { return e.type } }, workers: 6))\n")),
+    ]);
+    write_files(&home.0, &[("v2.toml", &format!("[lang.c]\nprogram = [\"sh\", \"{}\"]\n", home.0.join("cc.sh").display()))]);
+    let run = |name: &str, go: &str| {
+        let mut cmd = v2_command(&home.0);
+        cmd.arg(format!("{name}.v2")).current_dir(&home.0).env("BUILDS", home.0.join(name)).env("GO", go).process_group(0);
+        start(&mut cmd)
+    };
+    let builds = |name: &str| std::fs::read_to_string(home.0.join(name)).unwrap_or_default();
+    let ends = |child: Child, want: &str| {
+        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), want), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    let (go, there) = (home.0.join("go"), home.0.join("cc.sh"));
+    let slow = run("slow", go.to_str().unwrap());
+    let v2 = slow.id();
+    assert!(wait_until(60, || !builds("slow").is_empty()));
+    ends(run("other", there.to_str().unwrap()), "[0, 3, 6]\n");
+    let copies = children(v2);
+    signal(v2, libc::SIGTSTP);
+    assert!(wait_until(10, || stopped(v2) && copies.iter().all(|&c| stopped(c))), "not all stopped");
+    signal(v2, libc::SIGCONT);
+    assert!(wait_until(10, || !stopped(v2) && copies.iter().all(|&c| !stopped(c))), "not all go on");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(&go, "").unwrap();
+    ends(slow, "[0, 2, 4, 6, 8, 10]\n");
+    assert_eq!(builds("slow"), "built\n");
+    ends(run("bad", "together"), "[\"BuildError\", \"BuildError\", \"BuildError\", \"BuildError\", \"BuildError\", \"BuildError\"]\n");
+    assert!(!builds("bad").contains("alone"), "{}", builds("bad"));
+}
+
+/// 5.15: what a thread of the native code's prints while a copy sends an item's result isn't lost: it comes with the next.
+#[test]
+fn what_a_thread_prints_in_a_copy_all_arrives() {
+    needs!("c");
+    let home = home_with(&[(
+        "app.v2",
+        "@c logger {
+    #include <pthread.h>
+    #include <stdio.h>
+    #include <unistd.h>
+    static volatile int n, on = 1;
+    static pthread_t t;
+    static void *logs(void *p) { while (on) { dprintf(1, \"line %d\\n\", n++); usleep(200); } return p; }
+    int start(void) { return pthread_create(&t, 0, logs, 0); }
+    int stop(void) { on = 0; pthread_join(t, 0); return n; }
+    @export { start, stop }
+}
+import { start, stop } from logger
+let results = parallel(range(30), i => {
+    if i == 0 { start() }
+    return i == 29 ? stop() : \"x\" * 1000000
+}, workers: 1)
+print(results[29], \"lines\")
+",
+    )]);
+    let (code, stdout, stderr) = run_in_home(&home.0, &["app.v2"], &[]);
+    let count = stdout.lines().count() - 1;
+    let want: String = (0..count).map(|i| format!("line {i}\n")).chain([format!("{count} lines\n")]).collect();
+    assert!(code == Some(0) && count > 10 && stdout == want, "{count} lines arrived, and at the end: {:?} {stderr}", stdout.lines().last());
+}
+
 /// 5.15, 6.5 (9.8's untested paths): Ctrl+Z (SIGTSTP) stops parallel's copies with v2, and
 /// SIGCONT goes on with all of them: the results are a loop's.
 #[test]
@@ -4385,6 +4475,70 @@ try {
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
     let want = format!("{0}\n{0}\nForeignError SIGSEGV deref() crashed: it read through a null pointer\n", "x".repeat(300_000));
     assert!(out.status.success() && out.stdout == want.as_bytes() && out.stderr.is_empty(), "{:?} {} {}", out.status, out.stdout.len(), String::from_utf8_lossy(&out.stderr));
+}
+
+/// 5.15, 16.7, 16.8: a C loop past a list's end writes over what V2 uses next, and its copy still ends: V2 doesn't search for ever
+/// in what isn't whole any more, nor does its report, which has an error's words and no panic's.
+#[test]
+fn a_loop_past_a_lists_end_in_a_copy_ends() {
+    needs!("c");
+    let home = home_with(&[(
+        "app.v2",
+        "@c fill {
+    #include <stdint.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <string.h>
+    void count(int *xs, int n) { for (int i = 0; i < n; i++) xs[i] = i; }
+    // The block's own place in V2's memory (file 0, its first line, how many it has) names a file that V2 doesn't have then,
+    // and the heap's next block has no size, which free() finds with the heap's lock held.
+    void spoils(unsigned char *xs, int n) {
+        char line[512]; unsigned long lo = 0, hi = 0; int found = 0; void *q[40];
+        FILE *maps = fopen(\"/proc/self/maps\", \"r\");
+        while (fgets(line, sizeof line, maps)) if (strstr(line, \"[heap]\")) sscanf(line, \"%lx-%lx\", &lo, &hi);
+        fclose(maps);
+        for (uint32_t *p = (uint32_t *)lo; p + 3 < (uint32_t *)hi; p++) if (!p[0] && p[1] == 2 && p[2] == 19) { p[0] = 49928; found = 1; }
+        printf(\"found %d\\n\", found); fflush(stdout);
+        for (int i = 0; i < 40; i++) q[i] = malloc(n);
+        for (int i = 0; i < 40; i++) free(q[i]);
+        *(size_t *)(xs + n) = 0;
+    }
+    @export { count, spoils }
+}
+import { count, spoils } from fill
+func safely(f, size, n) {
+    let xs = range(size).map(i => i % 256)
+    try {
+        parallel([n], n => f(xs, n))
+        print(\"nothing\")
+    } catch e { print(e.type, e.foreign_type, e.message) }
+}
+if args()[0] == \"spoils\" { safely(spoils, 200, 200) } else {
+    for n in [400, 1000, 5000, 20000] { safely(count, 100, n) }
+}
+",
+    )]);
+    ok(run_in_home(&home.0, &["build", "app.v2"], &[]));
+    let run = |program: &str, arg: &str| {
+        let mut cmd = if program == "app" { program_command(&home.0.join("app"), &home.0) } else { v2_command(&home.0) };
+        if program == "app.v2" {
+            cmd.arg(program);
+        }
+        // (Under a limit the C library has one heap for all threads: the one that `spoils` looks through.)
+        let cmd = with_limit(cmd.arg(arg).current_dir(&home.0), libc::RLIMIT_AS, 6 << 30);
+        let out = wait_with_timeout(start(cmd), Vec::new(), Duration::from_secs(60)).unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for program in ["app.v2", "app"] {
+        let (code, stdout, stderr) = run(program, "count");
+        // (Where the memory lies decides who comes across the damage, if anyone does.)
+        let ends = |l: &str| l == "nothing" || l.starts_with("ForeignError SIG") || l.contains("ended without its result");
+        assert!(code == Some(0) && stdout.lines().count() == 4 && stdout.lines().all(ends), "{program}: {code:?}\n{stdout}{stderr}");
+    }
+    let (code, stdout, stderr) = run("app.v2", "spoils");
+    let want = "found 1\nForeignError SIGABRT V2 found the heap damaged during the call of spoils() (a write past the end of a list or an array, there or in an earlier call?)\n";
+    assert_eq!((code, &*stdout), (Some(0), want), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
 /// 16.7: where Go's runtime ends the process itself (its fatal errors are no panics), the report calls nothing of Go's:

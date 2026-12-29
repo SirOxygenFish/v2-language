@@ -129,7 +129,9 @@ fn main() {
     // A panic anywhere is a V2 bug: one line on stderr, exit 101 (6.5). The write can't fail
     // into a second panic.
     std::panic::set_hook(Box::new(|info| {
-        let _ = writeln!(std::io::stderr().lock(), "v2: internal error: {}", panic_message(info));
+        if !ffi::crash::reporting() {
+            let _ = writeln!(std::io::stderr().lock(), "v2: internal error: {}", panic_message(info));
+        }
     }));
 
     let command = match carried.map(Command::Carried).map_or_else(|| cli::parse(&args), Ok) {

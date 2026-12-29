@@ -430,6 +430,12 @@ pub fn memory_file(name: &CStr) -> io::Result<File> {
     unsafe { Ok(File::from_raw_fd(checked(libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC))?)) }
 }
 
+/// The first `len` bytes of a memory file take no memory any more (they read as zeros); what follows stays where it is.
+pub fn free_start(file: impl AsFd, len: u64) -> io::Result<()> {
+    // SAFETY: a call on an open file.
+    checked(unsafe { libc::fallocate(file.as_fd().as_raw_fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, 0, len as libc::off_t) }).map(drop)
+}
+
 /// Whether this process may do `how` (`X_OK`; `F_OK`: it exists) with a file.
 pub fn access(path: &CStr, how: c_int) -> bool {
     // SAFETY: `path` is NUL-terminated.

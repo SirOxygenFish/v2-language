@@ -1,7 +1,8 @@
 // requires: c cpp rust zig
 // timeout: 120
 // DOCS 11.7: native code that crashes in a copy of the program ends that copy only: parallel() raises what the uncaught
-// report would say, with what the item printed before. Nothing here was called before, so the copy loads it.
+// report would say, with what the item printed before. A block whose functions are only called (`add`, `ready`) is loaded by
+// the copy.
 @c bad {
     #include <stdlib.h>
     int deref(int x) { int *p = 0; return *p + x; }
@@ -23,11 +24,18 @@
     fn add(a: i8, b: i8) i8 { return a + b; }
     @export { add }
 }
+@c starter {
+    #include <stdio.h>
+    __attribute__((constructor)) static void starts(void) { printf("starting\n"); *(volatile int *)0 = 1; }
+    int ready(int x) { return x; }
+    @export { ready }
+}
 extern "c" as c { unsigned long strlen(const char *s); }
 import { deref, give_up, twice } from bad
 import { thrown } from thrower
 import { boom, wild } from quitter
 import { add } from checker
+import { ready } from starter
 
 func safely(f, x) {
     try {
@@ -44,6 +52,8 @@ print(safely(boom, 1), safely(boom, 2)[0])
 print(safely(wild, 16)[0])
 print(safely(thrown, 1)[0])
 print(safely(s => c.strlen(s), "four"), safely(s => c.strlen(s), null)[0])
+// A library's own code, which runs as it loads.
+print(safely(x => ready(x), 1)[0])
 // The output of the items before stays, and that of the one that crashed.
 try {
     parallel(range(6), x => {

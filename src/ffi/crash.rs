@@ -20,7 +20,8 @@ use crate::runtime::value::Value;
 use crate::syntax::span::Span;
 use crate::sys::{self, Action};
 
-/// A native call: the interpreter, the function (null for `p[i]` and its like), the place, and whose code runs.
+/// A native call: the interpreter, the function (null for a library that loads, `p[i]` and its like), the place, and whose
+/// code runs.
 pub(crate) struct Call {
     it: *mut Interp,
     f: *const NativeFn,
@@ -34,6 +35,8 @@ pub(crate) enum Stage {
     V2,
     /// The function's.
     Native,
+    /// The library's own, as it loads (a C++ static's constructor).
+    Loads,
     /// V2's, which reads what the function gave it, a result or a callback's arguments, and frees its own copies
     /// of what it gave the function, which that may have written past.
     Reads,
@@ -69,9 +72,18 @@ impl Drop for Running<'_> {
 
 /// `access` reads or writes through a pointer, for V2 code at `at`.
 pub(crate) fn through_pointer<T>(it: *mut Interp, at: Span, access: impl FnOnce() -> T) -> T {
+    without_function(it, at, Stage::Pointer, access)
+}
+
+/// `load` loads a library, for V2 code at `at`.
+pub(crate) fn loading<T>(it: *mut Interp, at: Span, load: impl FnOnce() -> T) -> T {
+    without_function(it, at, Stage::Loads, load)
+}
+
+fn without_function<T>(it: *mut Interp, at: Span, stage: Stage, code: impl FnOnce() -> T) -> T {
     let call = Call::new(it, null(), at);
     let _running = call.enter();
-    during(Stage::Pointer, access)
+    during(stage, code)
 }
 
 /// `code` is that part of the innermost native call; after it V2 reads what the call gave back.
@@ -184,6 +196,12 @@ pub(crate) fn watch() {
 
 /// The signal that is being reported.
 static ENDING: AtomicI32 = AtomicI32::new(0);
+
+/// Whether a crash is being reported: a panic then comes from what the crash damaged, and the report's line stands for it.
+pub(crate) fn reporting() -> bool {
+    ENDING.load(SeqCst) != 0
+}
+
 /// A line, made without the heap, that stands for the report until it is out (in a copy, `parallel::crashed`'s).
 static LINE: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 static LINE_LEN: AtomicUsize = AtomicUsize::new(0);
@@ -216,7 +234,7 @@ unsafe extern "C" fn on_crash(sig: libc::c_int, info: *mut libc::siginfo_t, cont
         Stage::V2 => false,
         Stage::Reads => !sent || damaged,
         Stage::Pointer => !sent,
-        Stage::Native | Stage::Frees => true,
+        Stage::Native | Stage::Loads | Stage::Frees => true,
     };
     // SAFETY: the signal came inside that call, on this thread.
     let call = unsafe { running() }.filter(|call| native(call));
@@ -256,37 +274,42 @@ fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_
         true => hold(&mut plain, format_args!("{kind}: native code crashed")),
         false => hold(&mut plain, format_args!("v2: native code crashed ({kind})\n")),
     }
-    // SAFETY: as in `report`.
-    let (it, f) = unsafe { (&*call.it, call.f.as_ref()) };
-    // (In a damaged heap the block's place may be a line that the file doesn't have.)
-    let place = f.and_then(|f| f.compiled.as_ref()).map(|c| it.place_in_block(c, 0)).filter(|p| it.sm.span_at(p.0, p.1, p.2).is_some());
-    let (file, line, col) = place.unwrap_or((call.at.file, call.at.line, call.at.col));
-    let name = f.map_or("", |f| &f.sig.name);
-    let whole = !name.bytes().any(|b| b < b' ');
-    let (name, brackets) = if whole { (name, "()") } else { ("the function", "") };
-    let stage = match call.stage.get() {
-        // The text it freed is V2's copy of a std::string, or of a text of Rust, Zig or Go.
-        Stage::Frees if f.is_some_and(|f| f.sig.ret_spelling.contains("std::string") || f.compiled.as_ref().is_some_and(|c| !matches!(c.tag, "c" | "cpp"))) => Stage::Reads,
-        stage => stage,
-    };
-    let what = What { name, brackets, stage, sig, about };
-    match copy {
-        true => hold(&mut full, format_args!("{kind}: {what}")),
-        false => hold(&mut full, format_args!("{}:{line}:{col}: ForeignError: {kind}: {what}\n", it.sm.file(file).display)),
-    }
-    if !whole {
-        return give_up(sig);
-    }
-    // Or the heap, or come with a lock of the C library held: a second, then `give_up`.
-    // (Before the handler, which a timer of the native code's may have a signal waiting for.)
+    // Or the heap, or come with a lock of the C library held, which anything from here on may wait for: a second, then
+    // `give_up`. (Before the handler, which a timer of the native code's may have a signal waiting for.)
     let left = sys::alarm(1);
     // SAFETY: async-signal-safe.
     let theirs = unsafe { sys::handle(libc::SIGALRM, give_up) };
     // (The signal mask is the crash's again after the handler.)
     sys::unblock(&[libc::SIGALRM]);
-    let mut e = ErrorValue::new("ForeignError", what.to_string());
-    e.foreign_type = Some(kind.into());
     let all = || {
+        // SAFETY: as in `report`.
+        let (it, f) = unsafe { (&*call.it, call.f.as_ref()) };
+        // (In a damaged heap the block's place may be a file that V2 doesn't have, or a line that the file doesn't.)
+        let block = f.and_then(|f| f.compiled.as_ref()).filter(|c| (c.origin.file.0 as usize) < it.sm.files().len());
+        let place = block.map(|c| it.place_in_block(c, 0)).filter(|p| it.sm.span_at(p.0, p.1, p.2).is_some());
+        let (file, line, col) = place.unwrap_or((call.at.file, call.at.line, call.at.col));
+        let name = f.map_or("", |f| &f.sig.name);
+        let whole = !name.bytes().any(|b| b < b' ');
+        let (name, brackets) = match call.stage.get() {
+            Stage::Loads => ("the library's start-up code", ""),
+            _ if whole => (name, "()"),
+            _ => ("the function", ""),
+        };
+        let stage = match call.stage.get() {
+            // The text it freed is V2's copy of a std::string, or of a text of Rust, Zig or Go.
+            Stage::Frees if f.is_some_and(|f| f.sig.ret_spelling.contains("std::string") || f.compiled.as_ref().is_some_and(|c| !matches!(c.tag, "c" | "cpp"))) => Stage::Reads,
+            stage => stage,
+        };
+        let what = What { name, brackets, stage, sig, about };
+        match copy {
+            true => hold(&mut full, format_args!("{kind}: {what}")),
+            false => hold(&mut full, format_args!("{}:{line}:{col}: ForeignError: {kind}: {what}\n", it.sm.file(file).display)),
+        }
+        if !whole {
+            give_up(sig);
+        }
+        let mut e = ErrorValue::new("ForeignError", what.to_string());
+        e.foreign_type = Some(kind.into());
         // C got 0 for what a callback raised (16.9), and may have used that.
         if let Some(Flow::Error(raised)) = super::callback::take_pending() {
             e.cause = Value::Error(raised);

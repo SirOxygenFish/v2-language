@@ -295,13 +295,14 @@ mod copies {
     /// before it is killed, as the interrupt path waits for its children (6.5).
     const STOP_WAIT: Duration = Duration::from_millis(500);
 
-    /// In a copy: the write end of the pipe to the run it belongs to, the item it is at, and the files that take its stdout
-    /// and stderr (`None`: the same one).
+    /// In a copy: the write end of the pipe to the run it belongs to, the item it is at, the files that take its stdout
+    /// and stderr (`None`: the same one), and how much of each the run has.
     struct Own {
         pipe: PipeWriter,
         item: u32,
         out: File,
         err: Option<File>,
+        sent: [u64; 2],
     }
 
     /// A copy this one makes closes this one's (it would hold the pipe open past this copy's end).
@@ -625,8 +626,9 @@ mod copies {
     /// which a crash may have damaged.)
     fn say(kind: u8, body: &[u8]) {
         let mut own = own();
-        let Some(Own { pipe, item, out, err }) = own.as_mut() else { sys::hard_exit(1) };
-        let printed = [Some(&*out), err.as_ref()].map(|f| f.map_or(0, |mut f| f.seek(SeekFrom::End(0)).unwrap_or(0)));
+        let Some(Own { pipe, item, out, err, sent }) = own.as_mut() else { sys::hard_exit(1) };
+        let ends = [Some(&*out), err.as_ref()].map(|f| f.map_or(0, |mut f| f.seek(SeekFrom::End(0)).unwrap_or(0)));
+        let printed = [0, 1].map(|i| ends[i].saturating_sub(sent[i]));
         // A small body goes with its head, in one write.
         let mut head = [0; 512];
         head[..4].copy_from_slice(&item.to_le_bytes());
@@ -637,27 +639,29 @@ mod copies {
         let (first, rest) = body.split_at(body.len().min(head.len() - HEAD));
         head[HEAD..][..first.len()].copy_from_slice(first);
         let mut told = pipe.write_all(&head[..HEAD + first.len()]).and_then(|()| pipe.write_all(rest));
-        for (f, len) in [Some(&*out), err.as_ref()].into_iter().zip(printed) {
-            if let Some(f) = f.filter(|_| len > 0) {
-                told = told.and_then(|()| pour(f, len, pipe));
+        for (i, f) in [Some(&*out), err.as_ref()].into_iter().enumerate() {
+            if let Some(f) = f.filter(|_| printed[i] > 0) {
+                told = told.and_then(|()| pour(f, sent[i], ends[i], pipe));
             }
         }
+        *sent = ends;
         if told.is_err() {
             sys::hard_exit(1);
         }
     }
 
-    /// The `len` bytes that `f` holds (a copy's stdout or stderr) go to the run, and `f` is empty.
-    fn pour(mut f: &File, len: u64, pipe: &mut PipeWriter) -> std::io::Result<()> {
-        let (mut chunk, mut at) = ([0; 1 << 14], 0);
-        while at < len {
-            let n = chunk.len().min((len - at) as usize);
+    /// What `f` (a copy's stdout or stderr) holds from `at` to `end` goes to the run. The file isn't emptied: a thread or a
+    /// child of the native code's may be writing there, which goes with the next item.
+    fn pour(f: &File, mut at: u64, end: u64, pipe: &mut PipeWriter) -> std::io::Result<()> {
+        let mut chunk = [0; 1 << 14];
+        while at < end {
+            let n = chunk.len().min((end - at) as usize);
             f.read_exact_at(&mut chunk[..n], at)?;
             pipe.write_all(&chunk[..n])?;
             at += n as u64;
         }
-        f.set_len(0)?;
-        f.rewind()
+        let _ = sys::free_start(f, end);
+        Ok(())
     }
 
     /// Native code ends this copy (16.7), and its item raised `error`, as `error_bytes` has it.
@@ -710,7 +714,7 @@ mod copies {
         let (Ok(out), Ok(err)) = (sys::memory_file(c"v2-out"), (!same).then(|| sys::memory_file(c"v2-err")).transpose()) else { sys::hard_exit(1) };
         let _ = sys::redirect(sys::STDOUT, &out);
         let _ = sys::redirect(sys::STDERR, err.as_ref().unwrap_or(&out));
-        *own() = Some(Own { pipe, item: 0, out, err });
+        *own() = Some(Own { pipe, item: 0, out, err, sent: [0; 2] });
         // (Not sooner: a stop puts back the settings of the terminal it finds.)
         watch.in_copy();
         let n = items.len() as u64;
