@@ -3890,6 +3890,7 @@ fn a_block_that_asks_in_the_background_waits_for_the_foreground() {
     @export { ask, busy }
 }
 import { ask, busy } from asker
+busy(0) // (Its worker is there: one that starts in the background doesn't get the terminal.)
 write_file("runs", "")
 while !exists("bg") { busy(20) }
 for i in 1..5 { busy(50) }
