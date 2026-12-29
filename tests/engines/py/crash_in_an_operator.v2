@@ -1,0 +1,15 @@
+// requires: py
+// What the worker did when it died is named as V2 writes it (INTERNALS 8.6, 11.7).
+@py {
+    import os
+    class Ends:
+        def __neg__(self):
+            os._exit(3)
+    @export Ends
+}
+import Ends from @py
+try {
+    print(-Ends())
+} catch e {
+    print(e.type, e.message.split(") exited")[-1])
+}

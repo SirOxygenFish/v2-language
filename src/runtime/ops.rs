@@ -229,7 +229,8 @@ pub fn is_handle(v: &Value) -> bool {
 }
 
 /// The operand of `a op b` whose language works that out, where `binop` fails (11.7): an object that can have operators of
-/// its own, the left one first. That language never gets a null, nor for `==` what can't equal its objects.
+/// its own, the left one first. That language gets a null only to look for it (`in`), and for `==` nothing that can't equal
+/// its objects.
 pub fn asked<'a>(op: BinOp, a: &'a Value, b: &'a Value) -> Option<&'a HandleRef> {
     let own = |v: &'a Value| match v {
         Value::Handle(h) if h.has_operators() => Some(&**h),
@@ -245,7 +246,7 @@ pub fn asked<'a>(op: BinOp, a: &'a Value, b: &'a Value) -> Option<&'a HandleRef>
         Value::Func(_) | Value::Error(_) => equality,
         Value::Handle(x) => equality && x.session != h.session,
         // Python's `"Hello %s" % name` (`unsupported`).
-        Value::Str(_) => op == BinOp::Rem && !is_handle(a),
+        Value::Str(_) => op == BinOp::Rem && !is_handle(a) && &*h.tag == "py",
         _ => false,
     };
     (!ours(a) && !ours(b)).then_some(h)

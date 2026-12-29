@@ -334,8 +334,8 @@ print(summary([1, 2, 3]))
 - Operators on a Python or Lua object are its own: `price * 3`, `day + timedelta(days: 1)`, `-v`,
   `a < b`, `d == 0`, `x in pyset` (Lua has no `in`). `a += b` stores a new object. A comparison
   gives one bool, so filter a numpy array or a pandas table in a block or with `df.query("x > 3")`.
-  JS objects have no operators (`TypeError`), and `==` means the same object. In a V2 list or dict
-  an object equals only itself.
+  JS objects have no operators (`d + 1` is a `TypeError`), and `==` means the same object. In a V2
+  list or dict an object equals only itself.
 - A handle works only in its own language (passing it to another is a `ConvertError`), except a
   callable handle, which the other language gets as a function.
 

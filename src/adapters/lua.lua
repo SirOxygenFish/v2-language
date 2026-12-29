@@ -117,7 +117,7 @@ local OPERATORS = {
   ["/"] = function(...) return (...) / select(2, ...) end,
   ["%"] = function(...) return (...) % select(2, ...) end,
   ["**"] = function(...) return (...) ^ select(2, ...) end,
-  neg = function(...) return -(...) end,
+  ["unary -"] = function(...) return -(...) end,
   ["=="] = function(...) return (...) == select(2, ...) end,
   ["!="] = function(...) return (...) ~= select(2, ...) end,
   ["<"] = function(...) return (...) < select(2, ...) end,

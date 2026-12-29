@@ -188,9 +188,12 @@ try {
             return self.f(o) is not None
         def __neg__(self):
             return self.f(0)
-    @export Call
+    class Log:
+        def __add__(self, o):
+            raise ValueError(f"the unit {o!r} is ambiguous")
+    @export { Call, Log }
 }
-import Call from @py
+import { Call, Log } from @py
 let rows = []
 func fill() {
     for r in 0..3 { rows.push(["a" * 9 + str(r), "b" * 9 + str(r)]) }
@@ -228,4 +231,36 @@ print(v + gone + v)
 v = "w" * 9
 v += gone
 print(v)
+let grid = [[1, 2], [3, 4]]
+let swap = Call(x => {
+    grid[0] = null
+    grid[0] = [10, 20]
+    return x
+})
+grid[0][1] += swap + 5
+print(grid)
+let nums = [1, 2]
+let fresh = Call(x => {
+    nums = null
+    nums = [10, 20]
+    return x
+})
+nums.push(fresh + 5)
+nums[1] += fresh + 5
+print(nums, nums.index_of(fresh + 20))
+
+// Items of any type against an object in a variable.
+func among(x, xs) {
+    let n = [0, 0]
+    for i in 0..len(xs) {
+        if xs[i] == x { n[0] += 1 }
+        if x != xs[i] { n[1] += 1 }
+    }
+    return n
+}
+print(among(Is(5), [1, 5, "5", 5.0, null, Is(5)]), among(5, [Is(5), Is(6)]))
+
+// The advice on joining text is for types that don't go together, and the one on comparing items for a comparison.
+print(err(() => Log() + "m"))
+print(err(() => Many() in deque([Many()])))
 print(deeper(day))

@@ -8,6 +8,8 @@ ForeignError: attempt to perform arithmetic on a table value | null
 ForeignError: attempt to perform arithmetic on a table value | null
 ForeignError: attempt to compare number with nil | null
 ForeignError: attempt to compare two table values | null
-ForeignError: no sums today | to join text, use "...${x}" or str(x)
+to join text, use "...${x}" or str(x)
+ForeignError: no sums today | null
+50% left
 TypeError: 'in' needs a list, dict, str or bytes on the right, got handle — do it inside a block of its language, as in @lua(h) { h[x] ~= nil }, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text) | null
 TypeError: unsupported operand types for +: 'handle' and 'null' | one side is null: a function without return gives null, and so does input() when the input has ended

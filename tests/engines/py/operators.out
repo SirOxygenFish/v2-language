@@ -43,3 +43,8 @@ IndexError null: list index 2 out of range (length 0) | null 0
 {"a": null}
 vvvvvvvvv?gone
 wwwwwwwww?
+[[10, 20], [3, 4]]
+[10, 20] 1
+[3, 3] [1, 1]
+ForeignError ValueError: the unit 'm' is ambiguous | null
+ForeignError ValueError: The truth value of an array with more than one element is ambiguous. Use a.any() or a.all() | null

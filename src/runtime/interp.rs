@@ -1091,11 +1091,15 @@ impl Interp {
             return self.handle_operator(h, BinOp::In.text(), args, at).map(|v| Value::Bool(!v.truthy()));
         }
         let joins = op == BinOp::Add && args.iter().any(|v| matches!(v, Value::Str(_)));
+        let compares = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
         self.handle_operator(h, op.text(), args, at).map_err(|f| {
             let hint = match &f {
-                _ if joins => Some("to join text, use \"...${x}\" or str(x)".to_string()),
+                // The two types don't go together for its language: Python's TypeError, Lua's "attempt to add a 'string' with a 'table'".
+                Flow::Error(e) if joins && (e.foreign_type.as_deref() == Some("TypeError") || e.message.starts_with("attempt to ")) => {
+                    Some("to join text, use \"...${x}\" or str(x)".to_string())
+                }
                 // An array of numpy's or a table of pandas' compares item by item.
-                Flow::Error(e) if e.message.contains("is ambiguous") => {
+                Flow::Error(e) if compares && e.message.contains("is ambiguous") => {
                     Some(format!("a comparison gives one true or false in V2: to compare item by item, use a block, as in @py(h) {{ h {} 1 }}", op.text()))
                 }
                 _ => None,
@@ -1107,7 +1111,7 @@ impl Interp {
     /// `-v` the same way, for which `ops::neg` gave the error `f`.
     pub(crate) fn ask_neg(&mut self, v: &Value, at: Span, f: Flow) -> Exec<Value> {
         match v {
-            Value::Handle(h) if h.has_operators() => self.handle_operator(h, "neg", vec![v.clone()], at),
+            Value::Handle(h) if h.has_operators() => self.handle_operator(h, "unary -", vec![v.clone()], at),
             _ => Err(f),
         }
     }

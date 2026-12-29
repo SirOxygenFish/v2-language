@@ -411,7 +411,7 @@ VEP/1 is frozen: any change but a new member that may be ignored (9.1) is a VEP/
 - `imports` entries are `{"as","unit","name"}` (plus `route` for a block unit): that same-session unit's own object once it has loaded (13.7); or `{"as","route"}`: a stub for a host route (13.6).
 - The reply carries `value`, `exports` (`{"name","kind","value"?}`; `kind` `"func"` or `"value"`, `value` only for constants, copied at load) and `missing` (names not defined; the host raises `ImportError`). A module's reply may add `names` and `hint` (malformed ones count as absent). A foreign syntax error is `ForeignError` with `foreign_type: "SyntaxError"`.
 - The host never sends `module` without the `modules` cap.
-- The Python and Lua adapters have one unit from their start, `operators`: V2's operators as functions named by their signs (11.7).
+- The Python and Lua adapters have one unit from their start, `operators`: V2's operators as functions named by their signs, and `unary -` (11.7).
 
 ### 9.5 `call` and `op`
 
@@ -536,9 +536,9 @@ Foreign callables returned as values are `callable` handles. To `eq` (5.2) handl
 `ops::binop` and `ops::neg` know V2's own values, and fail on a handle. Only then, on that cold path, the interpreter looks whether another language can say what comes of it (`ops::asked`: the left operand's if that is a Python or Lua object, else the right's; of `in`, Python's object on the right): `Interp::ask_operator` and `ask_neg` `call` the function of the operator's name in the unit `operators` of its adapter (9.4), with the operands as arguments. So an operator on V2's own values costs nothing more. The adapters' comparisons and `in` give a bool, and `not in` is `in` turned round. V2 answers by itself, without asking:
 
 - `==` and `!=` of the same object, and of one with `null`, a function, an error or a handle of another session;
-- anything else with a `null`: the TypeError says where that came from (5.3); and Python's `"%s" % h`, how V2 writes it.
+- anything else with a `null`, but not `null in h`: the TypeError says where that came from (5.3); and Python's `"%s" % h`, how V2 writes it.
 
-`eq` never asks, so in a list or a dict (also for `in`, `index_of`, `count`) an object is equal to itself only. A failed `+` with a text on one side has the hint how text is joined, and a comparison whose answer is `ambiguous`, as numpy's and pandas' are, a block that compares item by item.
+`eq` never asks, so in a list or a dict (also for `in` and `index_of`) an object is equal to itself only. A `+` with a text on one side that the language refuses for its types (Python's TypeError, Lua's `attempt to …`) has the hint how text is joined, and a comparison whose answer is `ambiguous`, as numpy's and pandas' are, a block that compares item by item.
 
 Operators on the other languages' handles, slices, dict keys and `to_json` are a TypeError (`handle_hint`). A non-callable handle sent to another session: `ConvertError: this handle belongs to language 'py' and can't be passed to 'js' — convert it with to_data(h) first`; to native code too. After its session died, `LangCrashError`.
 

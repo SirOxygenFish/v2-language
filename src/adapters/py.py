@@ -1616,7 +1616,7 @@ if __name__ == "__main__":
         "/": lambda a, b: a / b,
         "%": lambda a, b: a % b,
         "**": lambda a, b: a ** b,
-        "neg": lambda a: -a,
+        "unary -": lambda a: -a,
         "==": lambda a, b: bool(a == b),
         "!=": lambda a, b: bool(a != b),
         "<": lambda a, b: bool(a < b),

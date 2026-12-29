@@ -23,7 +23,7 @@
     Vec.__le = function(a, b) a, b = both(a, b) return a.x <= b.x and "yes" end
     function log() local n = #asked asked = {} return n end
     function plain() return setmetatable({}, {}) end
-    function fails() return setmetatable({}, {__add = function() error("no sums today", 0) end}) end
+    function fails() return setmetatable({}, {__add = function() error("no sums today", 0) end, __mod = function(a) return a .. " left" end}) end
     @export { vec, log, plain, fails }
 }
 import { vec, log, plain, fails } from vecs
@@ -56,6 +56,8 @@ print(err(() => plain() + 1))
 print(err(() => -plain()))
 print(err(() => a < "x"))
 print(err(() => plain() < plain()))
+print(err(() => "x" + plain()).split(" | ")[1])
 print(err(() => fails() + "x"))
+print("50%" % fails())
 print(err(() => 1 in a))
 print(err(() => a + null))

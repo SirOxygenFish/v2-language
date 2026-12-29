@@ -1769,6 +1769,7 @@ print(date(2026, 3, 1) - timedelta(days: 1))  // 2026-02-28
   `a > 1` is its `ValueError`: do that in a block, `@py(df) { df[df["revenue"] > 100] }`, or with a
   method, `df.query("revenue > 100")`.
 - `a += b` is `a = a + b`: `a` gets a new object, and the old one stays as it was.
+- To put a Python object into text, write `"${h}"`: `"%s" % h` is a `TypeError`.
 - An object is always equal to itself, and never to `null`, a function or another language's object.
   In a list or dict (`x in xs`, `xs == ys`, `xs.index_of(x)`) it is equal only to itself.
 
@@ -1792,10 +1793,10 @@ bits) is a `ConvertError` whose message shows a block that makes plain data of i
 
 **Handle rules:**
 
-- JavaScript has no operators for its objects, so on those `+`, `<`, `in` and the others are a
-  `TypeError`, as is slicing (`h[1:3]`) on any handle, and `==` checks whether two are the same
-  object. Do the work inside a block — `@js(d) { d.getTime() + 1000 }` — call a method, or convert
-  with `to_data(h)`.
+- JavaScript has no operators for its objects: `d + 1`, `d < d2` and `x in d` are a `TypeError`, as
+  is slicing (`h[1:3]`) on any handle, and `d == d2` checks whether they are the same object. Do the
+  work inside a block — `@js(d) { d.getTime() + 1000 }` — call a method, or convert with
+  `to_data(h)`.
 - A handle belongs to its language. Passing a Python handle to a JavaScript function is a
   `ConvertError`: convert it with `to_data(h)` first, or in a block (`@py(h) { h.isoformat() }`). A
   callable handle (a function, method, class or callable object) is the exception: the other
