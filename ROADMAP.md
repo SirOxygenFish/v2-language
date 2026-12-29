@@ -8,10 +8,10 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | None: Phases 0 to 15 are done |
+| **Current phase** | None: Phases 0 to 16 are done |
 | **Next task** | Undecided: what 0.4.0 takes from "Open" and "Plans" |
 | **Released** | v0.3.1 (2026-12-28: Phase 15). v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
-| **Last update** | 2026-12-28 |
+| **Last update** | 2026-12-29 |
 
 ## What V2 is made of
 
@@ -368,6 +368,30 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
       4 and a second error (`cccb44e`), and a missing `{` inside a call was told at the call's end
       (`08fded7`).
 
+## Phase 16: what a reader of the repository pointed out (done 2026-12-29)
+
+A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
+
+- [x] **16.1** One name is imported and exported without braces, `import mean from py.statistics` and
+      `@export mean`, in V2 and in every block language; quotes only for names V2 can't write.
+- [x] **16.2** `examples/` has eleven V2 programs, each with what it prints; it held two Rust files, tools
+      of the tests.
+- [x] **16.3** DOCS answers two questions: how V2 tells its own lines in a block from the language's (4.1),
+      and why a dict's keys print in quotes (3.2).
+- [x] **16.4** Less `unsafe` in the Rust code: the system calls behind safe functions in one file
+      (`src/sys.rs`), whole parts of the code without any, the allocator's down to what it needs, and
+      a reason next to each that stays. What V2 does and how fast it is stay the same.
+- [x] **16.5** Blocks read standard input: `input()` and every block language take turns on the same one,
+      a terminal, a pipe or a file, each from where the one before stopped.
+- [x] **16.6** The recursion limit is a setting, `recursion_limit` in `v2.toml` (10,000 calls without it),
+      in a run and in a built program.
+- [x] **16.7** Native code that crashes in a copy of the program that `parallel` made is a `ForeignError`
+      that `try` catches, and the report of a crash says so.
+- [x] **16.8** Readers who hadn't written these changes tried to break each of them: 166 findings, of
+      which 151 held; what held is fixed with tests, but for a few that are kept and logged with their
+      reasons. Some were older than the phase: a time limit in Python that ended a call to a V2
+      function killed Python, and a signal's handler that only printed could hang the program.
+
 ## Open
 
 - **5.1's collector counts values, not memory**, and knows a handle it has counted by its address.
@@ -400,6 +424,8 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
     `int(x)` of a null; a function's own `{`, missing after `=>` in a call, told at the call's end;
   - `if a && x => 1 {`, which is always true, is no error (`if x => 1 {` is);
   - an async `process.on("exit", …)` handler that fails leaves exit code 0 (Node's is 1);
+  - a hook of Lua's `debug.sethook` that raises, as a limit of instructions does, ends Lua when it
+    comes while the block prints or calls V2;
   - a panic in a file of an own crate is told at the block's first line;
   - `extern` can't read a callback that the newest man pages write `typeof(…) *` (`qsort`, `bsearch`,
     `pthread_create`: 24 of the 1,637 prototypes in sections 2 and 3), nor the
@@ -409,7 +435,8 @@ nothing a program prints changed (`bench/diff.py` against the binary from before
     a cut-short header that `extern` keeps;
   - `umask 0777` leaves V2's temporary folder behind, and `~/.v2` with no rights;
   - on PyPy a wrong name imported from a module that is built in gets a false hint.
-- **Undecided:** folding the walker into the VM.
+- **Undecided:** folding the walker into the VM; operators of V2's on another language's objects
+  (`Decimal + Decimal`, which today is an error that points to a block or a method).
 
 ## Plans
 
