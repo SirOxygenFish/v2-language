@@ -592,11 +592,9 @@ function forPrompts() {
     // (The second is called for a question that is given up.)
     const its = both[name];
     both[name] = function () {
-      if (name === 'prompt' && prompts.has(this) && stack.length) {
-        // What is typed at once when it shows would be shown twice, by the terminal and by readline.
-        if (this.paused) this.resume(); // (as it does itself)
-        rawMode(true);
-      }
+      // What is typed at once when it shows would be shown twice, by the terminal and by readline. (rawMode() asks who
+      // listens, which may come after the prompt.)
+      if (name === 'prompt' && prompts.has(this) && stack.length && stdinStream.isRaw) stdinStream._handle?.setRawMode(true);
       its.apply(this, arguments);
       if (prompts.has(this)) look();
     };

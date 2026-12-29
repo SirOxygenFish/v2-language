@@ -3761,7 +3761,10 @@ fn readlines_raw_mode_is_only_javascripts() {
     const rl = require("readline/promises").createInterface({ input: process.stdin, output: process.stdout })
     const ask = (q) => {
         if (/[02468]\?/.test(q)) rl.pause()
-        return rl.question(q)
+        if (!/[147]\?/.test(q)) return rl.question(q)
+        rl.setPrompt(q)
+        rl.prompt()
+        return new Promise((r) => rl.once("line", r))
     }
     const between = async (f) => [await rl.question("Three? "), f(), await rl.question("Five? ")]
     @export { ask, between }
