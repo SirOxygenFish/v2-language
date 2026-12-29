@@ -3264,9 +3264,10 @@ fn ctrl_c_leaves_a_pagers_terminal_mode_alone() {
     // DOCS 19.1, INTERNALS 6.5 (round 22, the review of L5): in `v2 x.v2 | less` Ctrl+C reaches the
     // whole pipeline, and the pager, still running, has the terminal in a mode of its own (no echo,
     // no line input): v2, whose stdout is the pipe, leaves it as it is and shows no cursor. The
-    // pager here is a Python reader of v2's output that sets that mode once v2 has started.
-    needs!("py");
-    let home = home_with(&[("loop.v2", "let i = 0\nwhile true {\n    print(i)\n    i += 1\n    sleep(0.1)\n}\n")]);
+    // pager here is a Python reader of v2's output that sets that mode once v2 has started, and a block has had raw mode (9.9).
+    needs!("py", "js");
+    let loops = |ends: &str| format!("let i = @js {{ process.stdin.setRawMode(true); process.stdin.{ends}; 0 }}\nwhile true {{\n    print(i)\n    i += 1\n    sleep(0.1)\n}}\n");
+    let home = home_with(&[("off.v2", &loops("setRawMode(false)")), ("closed.v2", &loops("destroy()"))]);
     let pager = r#"import os, signal, subprocess, sys, termios
 signal.signal(signal.SIGINT, lambda *a: None)  # as less, which handles Ctrl+C itself
 v2 = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE)
@@ -3283,26 +3284,28 @@ os.write(1, ("mode echo=%s icanon=%s v2=%s\n" % (bool(a[3] & termios.ECHO), bool
 termios.tcsetattr(0, termios.TCSANOW, saved)
 "#;
     std::fs::write(home.0.join("pager.py"), pager).unwrap();
-    let mut pty = Pty::open(80, 24);
-    let mut cmd = Command::new("python3");
-    cmd.args(["pager.py", BIN, "loop.v2"]).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
-    pty.attach(&mut cmd);
-    let mut child = cmd.spawn().expect("start python3");
-    drop(cmd);
-    let mut seen = Vec::new();
-    if !pty.read_until(&mut seen, Instant::now() + Duration::from_secs(30), |s| find(s, b"ready").is_some()) {
-        pty.reap(&mut child, &mut seen);
-        panic!("the pager never got ready: {}", String::from_utf8_lossy(&seen).escape_debug());
+    for file in ["off.v2", "closed.v2"] {
+        let mut pty = Pty::open(80, 24);
+        let mut cmd = Command::new("python3");
+        cmd.args(["pager.py", BIN, file]).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
+        pty.attach(&mut cmd);
+        let mut child = cmd.spawn().expect("start python3");
+        drop(cmd);
+        let mut seen = Vec::new();
+        if !pty.read_until(&mut seen, Instant::now() + Duration::from_secs(30), |s| find(s, b"ready").is_some()) {
+            pty.reap(&mut child, &mut seen);
+            panic!("the pager never got ready: {}", String::from_utf8_lossy(&seen).escape_debug());
+        }
+        // Ctrl+C, typed: to the pager and v2 alike.
+        pty.master.write_all(b"\x03").unwrap();
+        if pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(10)).is_none() {
+            panic!("the pager didn't end after v2 did: {}", String::from_utf8_lossy(&seen).escape_debug());
+        }
+        pty.read_until(&mut seen, Instant::now() + Duration::from_secs(2), |s| find(s, b"v2=").is_some_and(|i| s[i..].contains(&b'\n')));
+        let shown = String::from_utf8_lossy(&seen).escape_debug().to_string();
+        assert!(shown.contains("mode echo=False icanon=False v2=-2"), "{file}: {shown}");
+        assert!(find(&seen, b"\x1b[?25h").is_none(), "v2 wrote to the pager's terminal: {file}: {shown}");
     }
-    // Ctrl+C, typed: to the pager and v2 alike.
-    pty.master.write_all(b"\x03").unwrap();
-    if pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(10)).is_none() {
-        panic!("the pager didn't end after v2 did: {}", String::from_utf8_lossy(&seen).escape_debug());
-    }
-    pty.read_until(&mut seen, Instant::now() + Duration::from_secs(2), |s| find(s, b"v2=").is_some_and(|i| s[i..].contains(&b'\n')));
-    let shown = String::from_utf8_lossy(&seen).escape_debug().to_string();
-    assert!(shown.contains("mode echo=False icanon=False v2=-2"), "{shown}");
-    assert!(find(&seen, b"\x1b[?25h").is_none(), "v2 wrote to the pager's terminal: {shown}");
 }
 
 /// 5.15: a copy that `parallel` stops as it starts, its stdout still the program's, doesn't put the terminal back.
@@ -3986,14 +3989,14 @@ print("ended", os.waitstatus_to_exitcode(status))
 }
 
 #[test]
-fn a_program_that_fg_brings_back_finds_and_leaves_the_terminal_as_the_shell_sets_it() {
-    // INTERNALS 6.5, 9.9: V2 keeps the terminal's settings before JavaScript first changes them, also where its worker began in
-    // the background and nothing has asked before `fg`. What such a worker found there, the line editor's, isn't put back at its
-    // end, also with input from a file, and where `fg` comes while Node starts. And raw mode that Ctrl+Z took is on again when
-    // the block asks after `fg`, but not where a block has left it on and nothing reads.
+fn raw_mode_leaves_the_terminal_as_the_shell_has_set_it() {
+    // INTERNALS 6.5, 9.9: however a program with raw mode ends, wherever its output goes, and whatever the shell does with it
+    // meanwhile. The shell here is a script that puts nothing back, as ash; it has its line editor's settings while a job is
+    // in the background.
     needs!("js");
     let begun = "@js { 1 }\nwrite_file(\"runs\", \"\")\nwhile !exists(\"fg\") { sleep(0.02) }\n";
-    let rl = r#"const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout })"#;
+    let rl = r#"const rl = require("readline").createInterface({ input: process.stdin, output: process.stderr, terminal: true })"#;
+    // The worker begins in the background, and nothing has asked before `fg`.
     let asks = format!(
         r#"{begun}print("got", @js {{
     {rl}
@@ -4001,6 +4004,7 @@ fn a_program_that_fg_brings_back_finds_and_leaves_the_terminal_as_the_shell_sets
 }})
 "#
     );
+    // It is killed before it has asked; the output is a file's.
     let limit = format!(
         r#"{begun}try {{
     @js {{
@@ -4008,11 +4012,22 @@ fn a_program_that_fg_brings_back_finds_and_leaves_the_terminal_as_the_shell_sets
         while (true);
     }}
 }} catch e {{
-    print(e.type, input("Name? "))
+    write_file("/dev/stderr", "Name? ")
+    print(e.type, input())
 }}
 "#
     );
+    // Its input is a file's, and `fg` comes while Node starts.
     let reads = "print(@js { require(\"fs\").readFileSync(0, \"utf8\").trim() })\n";
+    // Nothing can stop it in the background, and what is typed there is the shell's.
+    let behind = format!(
+        r#"{begun}print("got", @js {{
+    process.stderr.write("Name? ")
+    new Promise((r) => process.stdin.once("data", (d) => r(String(d))).once("error", (e) => r(e.message)))
+}})
+"#
+    );
+    // Ctrl+Z comes once raw mode is on and before the question.
     let stopped = format!(
         r#"@js {{ 1 }}
 print("got", @js {{
@@ -4024,57 +4039,107 @@ print("got", @js {{
 }})
 "#
     );
-    let left = r#"@js { process.stdin.setRawMode(true); 1 }
-write_file("runs", "")
-while !exists("fg") { sleep(0.02) }
-@js {
-    new Promise((r) => setTimeout(() => { process.stdout.write("Name? "); setTimeout(r, 300) }, 20))
+    // A block that has set it ends in the background: there is none after `fg`, nor after another Ctrl+Z, while nothing reads,
+    // and there is when the next block sets it.
+    let left = r#"@js {
+    process.stdin.setRawMode(true)
+    const fs = require("fs")
+    fs.writeFileSync("runs", "")
+    while (!fs.existsSync("bg"));
+    1
 }
+write_file("ended", "")
+while !exists("fg") { sleep(0.02) }
+print(@js {
+    const set = () => {
+        process.stdin.setRawMode(true)
+        return require("child_process").execSync("stty -a", { stdio: ["inherit", "pipe", "inherit"] }).includes("-icanon")
+    }
+    new Promise((r) => setTimeout(() => { process.stderr.write("Name? "); setTimeout(() => r(set()), 300) }, 20))
+})
 print("got", input())
 "#;
-    // `shell.py HOW PROGRAM...`: `PROGRAM &` or, with a HOW of "stop", Ctrl+Z; then fg.
+    // It is set between two blocks, when V2 reads.
+    let between = "@js { setImmediate(() => process.stdin.setRawMode(true)); 1 }\nsleep(0.2)\nprint(\"got\", input(\"Name? \"))\n";
+    // The key Ctrl+C at a menu, as in `x=$(v2 menu.v2)`; and output whose reader has gone.
+    let key = |then: &str| format!("@js {{\n    process.stdin.setRawMode(true)\n    process.stderr.write(\"Name? \")\n    new Promise((r) => process.stdin.once(\"data\", () => {{ {then} }}))\n}}\n");
+    let (menu, gone) = (key("process.exit(130)"), key("console.log(\"x\"); setTimeout(r, 5000)"));
+    // `shell.py HOW PROGRAM...`: `PROGRAM &` and `fg`, with a HOW of "&"; else in front.
     let shell = r#"import os, signal, sys, termios, time
 signal.signal(signal.SIGTTOU, signal.SIG_IGN)
 own = termios.tcgetattr(0)
 editor = termios.tcgetattr(0)
 editor[3] &= ~(termios.ECHO | termios.ICANON)
-how, program = sys.argv[1], sys.argv[2:]
-if how != "stop":
-    termios.tcsetattr(0, termios.TCSANOW, editor)
+how, program = sys.argv[1].split(), sys.argv[2:]
+def terminal(settings, group):
+    termios.tcsetattr(0, termios.TCSANOW, settings)
+    os.tcsetpgrp(0, group)
+if "&" in how:
+    terminal(editor, os.getpgrp())
 pid = os.fork()
 if pid == 0:
     os.setpgid(0, 0)
-    if how == "stop":
+    if "&" not in how:
         os.tcsetpgrp(0, os.getpid())
-    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
-    if how == "file":
+    for s in (signal.SIGTTOU, signal.SIGTTIN):
+        signal.signal(s, signal.SIG_IGN if "unstoppable" in how else signal.SIG_DFL)
+    if "<" in how:
         os.dup2(os.open("in.txt", os.O_RDONLY), 0)
+    if ">" in how:
+        os.dup2(os.open("out.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC), 1)
+    if "|" in how:
+        os.dup2(os.pipe()[1], 1)
     os.execv(program[0], program)
-while not os.path.exists("runs") and os.waitpid(pid, os.WNOHANG)[0] == 0:
-    time.sleep(0.001)
-if how == "stop":
+def comes(file):
+    while not os.path.exists(file) and os.waitpid(pid, os.WNOHANG)[0] == 0:
+        time.sleep(0.001)
+def stop():
     os.killpg(pid, signal.SIGTSTP)
     os.waitpid(pid, os.WUNTRACED)
-termios.tcsetattr(0, termios.TCSANOW, own)
-os.tcsetpgrp(0, pid)
-os.killpg(pid, signal.SIGCONT)
+    terminal(editor, os.getpgrp())
+def fg():
+    terminal(own, pid)
+    os.killpg(pid, signal.SIGCONT)
+if "&" in how or "stop" in how:
+    comes("runs")
+if "stop" in how:
+    stop()
+if "bg" in how:
+    os.killpg(pid, signal.SIGCONT)
+    open("bg", "w").close()
+    comes("ended")
+    fg()
+    stop()
+if "stop" in how or "&" in how and "unstoppable" not in how:
+    fg()
 open("fg", "w").close()
 _, status = os.waitpid(pid, 0)
 os.tcsetpgrp(0, os.getpgrp())
+if "unstoppable" in how:
+    print("typed", os.read(0, 99))
+    terminal(own, os.getpgrp())
+if ">" in how:
+    print(open("out.txt").read(), end="")
 print("ended", os.waitstatus_to_exitcode(status))
 "#;
     let home = home_with(&[
-        ("asks.v2", &asks), ("limit.v2", &limit), ("reads.v2", reads), ("stopped.v2", &stopped), ("left.v2", left), ("in.txt", "a file\n"),
+        ("asks.v2", &asks), ("limit.v2", &limit), ("reads.v2", reads), ("behind.v2", &behind), ("stopped.v2", &stopped), ("left.v2", left),
+        ("between.v2", between), ("menu.v2", &menu), ("gone.v2", &gone), ("in.txt", "a file\n"), ("shell.py", shell),
         ("starts.js", "const fs = require(\"fs\")\nfs.writeFileSync(\"runs\", \"\")\nwhile (!fs.existsSync(\"fg\"));\n"),
-        ("v2.toml", "[lang.js]\ncall_timeout = 2\n"), ("shell.py", shell),
     ]);
+    // Whether raw mode is on at the prompt, and what is typed there.
     for (name, how, raw, typed, want) in [
-        ("asks", "&", true, "\x03", "Name? ended -2\n"),
-        ("limit", "&", false, "ada\n", "Name? ada\nTimeoutError ada\nended 0\n"),
-        ("reads", "file", false, "", "a file\nended 0\n"),
-        ("stopped", "stop", true, "ada\r", "Name? ada\ngot ada\nended 0\n"),
-        ("left", "stop", false, "ada\r", "Name? ada\ngot ada\nended 0\n"),
+        ("asks", "&", Some(true), "\x03", "Name? ended -2\n"),
+        ("limit", "& >", Some(false), "ada\n", "Name? ada\nTimeoutError ada\nended 0\n"),
+        ("reads", "& <", None, "", "a file\nended 0\n"),
+        ("behind", "& unstoppable", None, "ada\n", "Name? got cannot read from stdin: Input/output error\ntyped b'ada\\n'\nended 0\n"),
+        ("stopped", "stop", Some(true), "ada\r", "Name? ada\ngot ada\nended 0\n"),
+        ("left", "stop bg", Some(false), "ada\r", "Name? ada\ntrue\ngot ada\nended 0\n"),
+        ("between", "", Some(false), "ada\r", "Name? ada\ngot ada\nended 0\n"),
+        ("menu", ">", Some(true), "\x03", "Name? ended -2\n"),
+        ("gone", "|", Some(true), "a", "Name? ended 141\n"),
     ] {
+        std::fs::write(home.0.join("v2.toml"), if name == "limit" { "[lang.js]\ncall_timeout = 2\n" } else { "" }).unwrap();
         ok(build_in(&home.0, &home.0, &[&format!("{name}.v2")]));
         for program in [vec![BIN.to_string(), format!("{name}.v2")], vec![home.0.join(name).to_string_lossy().into_owned()]] {
             let mut pty = Pty::open(80, 24);
@@ -4091,12 +4156,13 @@ print("ended", os.waitstatus_to_exitcode(status))
             if !typed.is_empty() {
                 pty.read_until(&mut seen, deadline, |s| find(s, b"Name? ").is_some());
                 let is_raw = || pty.flags()[3] & libc::ICANON == 0;
-                assert!(if raw { wait_until(5, is_raw) } else { !is_raw() }, "{program:?}: raw mode isn't {raw}: {}", text_shown(&seen));
+                let right = raw.is_none_or(|raw| if raw { wait_until(5, is_raw) } else { !is_raw() });
+                assert!(right, "{program:?}: raw mode isn't {raw:?}: {}", text_shown(&seen));
                 pty.master.write_all(typed.as_bytes()).unwrap();
             }
             let status = pty.wait(&mut child, &mut seen, deadline);
             pty.drain(&mut seen);
-            for file in ["runs", "fg"] {
+            for file in ["runs", "bg", "ended", "fg"] {
                 std::fs::remove_file(home.0.join(file)).ok();
             }
             assert_eq!(text_shown(&seen), want, "{program:?}: {status:?}");

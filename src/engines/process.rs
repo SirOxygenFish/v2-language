@@ -73,7 +73,7 @@ pub fn exit_now(code: i32) -> ! {
     for (_, kill) in &w.children {
         kill.kill_tree();
     }
-    if TERMINAL_CHANGED.load(Ordering::SeqCst) {
+    if terminal_changed() {
         restore_terminal();
     } else {
         cursor_back();
@@ -128,15 +128,22 @@ pub(crate) fn terminal_at_start() -> Option<libc::termios> {
 /// them back whatever stdout is (6.5).
 pub(crate) static TERMINAL_CHANGED: AtomicBool = AtomicBool::new(false);
 
+/// Set while a JavaScript block has the terminal in raw mode, as its worker tells (`stdin::FOR_BLOCKS`).
+pub(crate) static RAW_MODE: AtomicBool = AtomicBool::new(false);
+
+fn terminal_changed() -> bool {
+    TERMINAL_CHANGED.load(Ordering::SeqCst) || RAW_MODE.load(Ordering::SeqCst)
+}
+
 /// On the interrupt path: a block stopped on the spot never ran the code that undoes what it did to
 /// the terminal (echo turned off, a live display's hidden cursor), so the terminal gets back
 /// the settings it had when v2 started (only while v2 is its foreground job: a background one would
 /// change the settings of the shell that now reads it), and the cursor is shown (`show_cursor`).
 /// Only when v2's stdout is a terminal, as v2 is then what the screen shows (in `v2 x.v2 | less`
 /// the pager has put the terminal in a mode of its own, and Ctrl+C reaches it too), or when
-/// `TERMINAL_CHANGED` is set (6.5).
+/// `TERMINAL_CHANGED` or `RAW_MODE` is set (6.5).
 fn restore_terminal() {
-    if terminal_size(sys::STDOUT).is_none() && !TERMINAL_CHANGED.load(Ordering::SeqCst) {
+    if terminal_size(sys::STDOUT).is_none() && !terminal_changed() {
         return;
     }
     if let Some(saved) = TERMINAL.get() {

@@ -8,6 +8,7 @@ use std::io::{self, BufRead, ErrorKind, PipeReader, PipeWriter, Read, Seek, Seek
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::FileExt;
 use std::process::ChildStdin;
+use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::thread::JoinHandle;
 
@@ -278,13 +279,18 @@ pub fn wait_over() {
 }
 
 /// What an adapter gets in `init` as `stdin` (9.3): `"some"` gives what comes next, as bytes, empty at the end; `"ready"`
-/// the same, or null when there is nothing yet; and bytes that it gives back come next again.
+/// the same, or null when there is nothing yet; bytes that it gives back come next again; and js says with true that it is to
+/// set raw mode, with false that it has ended it.
 pub static FOR_BLOCKS: BuiltinDef = BuiltinDef {
     name: "stdin",
     params: &[ParamSpec::req("what")],
     f: |it, args, _| {
+        process::remember_terminal();
+        if let Value::Bool(raw) = args[0] {
+            process::RAW_MODE.store(raw, Ordering::SeqCst);
+            return Ok(Value::Null);
+        }
         WAITS.set(Some(false));
-        process::remember_terminal(); // (js asks before it changes the settings)
         let wait = match &args[0] {
             Value::Bytes(back) => {
                 give(back);
@@ -296,6 +302,8 @@ pub static FOR_BLOCKS: BuiltinDef = BuiltinDef {
             _ => return fail("ValueError", "stdin() takes \"some\", \"ready\" or the bytes to give back".to_string()),
         };
         wait_for_foreground(); // (the worker, in a session of its own, wouldn't be stopped for reading)
+        // Still behind, where SIGTTOU is ignored or no shell is left: V2's own read fails there or stops it, as any program's.
+        let wait = wait || sys::in_foreground(sys::STDIN) == Some(false);
         lend_terminal(true);
         // A prompt that the block printed shows first.
         it.out.flush_or_stop();

@@ -529,7 +529,8 @@ impl Interp {
         self.sessions[s].let_end(GRACE);
         process::stop_if_interrupted();
         // Something that it started may have changed the terminal too. (In `v2 x.v2 | less` a pager has it now.)
-        if pending.waits || crate::sys::STDOUT.is_terminal() {
+        let raw = process::RAW_MODE.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if raw || pending.waits || crate::sys::STDOUT.is_terminal() {
             crate::runtime::builtins::lend_terminal(true);
             crate::runtime::builtins::terminal_back(true);
         }

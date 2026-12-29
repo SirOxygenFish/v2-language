@@ -434,9 +434,8 @@ let stopWaiting = () => {};
 let ticking = false; // a `feed` is on its way that stopWaiting doesn't call off
 let turns = 0;
 let told = false; // V2 knows that this waits, and doesn't time it (8.5)
-let known = false; // V2 has been asked, so it has seen the terminal's settings (6.5)
 let raw = false; // raw mode is on
-let stale = false; // it was, before the shell had the terminal
+let stale = false; // Node takes it for on, and the terminal is as the shell has set it since
 let ended = false; // the request that runs has come to the end of the input
 let ctrlC = false; // the last key: a process.exit() after it is meant to stop V2
 let broken = false; // Ctrl+C has closed a readline while others listen for keys: they say what follows, else V2 stops
@@ -465,9 +464,10 @@ function readLess() {
 
 function ask(what) {
   told = false;
-  known = true;
   return stdinFn ? hostCall(stdinFn, [what], 'stdin') : NONE;
 }
+// Before raw mode goes on and once it is off: V2 puts the terminal back however this worker or V2 ends (6.5).
+const tell = (on) => stdinFn && hostCall(stdinFn, [on], 'stdin');
 
 function more() {
   // Whether there is some to use, waiting for it: not at the end of the input.
@@ -712,12 +712,21 @@ function inputStream() {
     const set = r._handle.setRawMode;
     raw = stale = false;
     r._handle.setRawMode = (on) => {
-      if (inBackground()) return 0;
-      if (on && !known && stack.length) ask(NONE); // V2 keeps how the terminal is, to put it back
-      if (stale) set.call(r._handle, (stale = false)); // Node changes nothing twice
       const was = raw;
-      const done = set.call(r._handle, (raw = !!on));
+      const theirs = inBackground(); // the terminal is the shell's
+      // Between two requests it is V2's. It goes on once JavaScript reads, then.
+      if (on && (theirs || !stack.length)) return 0;
+      if (on && !was) tell(true);
+      raw = on;
+      if (theirs) {
+        stale ||= was;
+        if (was) tell(false);
+        return 0;
+      }
+      if (stale) set.call(r._handle, (stale = false)); // Node changes nothing twice
+      const done = set.call(r._handle, on);
       if (was && !on && stack.length) {
+        tell(false);
         // What came in raw mode is there at once now, and its Enter is a \r, which ends no line for others.
         const b = ask('ready') ?? ask(NONE);
         if (b?.length) held = Buffer.concat([held, b]);
@@ -785,6 +794,7 @@ const rawMode = (on) => stdinStream?.isRaw && stdinStream._handle?.setRawMode(on
 
 function giveBack() {
   rawMode(false);
+  if (raw) tell((raw = false)); // its stream was closed, which ended it
   const rest = [];
   const r = stdinStream;
   if (r !== null && r.readableLength > 0) {
@@ -1049,7 +1059,8 @@ process.exit = function (code) {
 process.on('SIGINT', interrupt);
 process.on('SIGCONT', () => {
   // After Ctrl+Z the terminal is as the shell has set it.
-  if ((stale = raw)) rawMode(true);
+  stale ||= raw;
+  if (raw) rawMode(true);
 });
 // Ctrl+Z at readline's prompt is a key there (raw mode), and it stops its own process: that is V2, which stops its workers
 // and goes on with them.
