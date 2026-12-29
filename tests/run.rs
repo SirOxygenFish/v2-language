@@ -3989,8 +3989,8 @@ print("ended", os.waitstatus_to_exitcode(status))
 fn a_program_that_fg_brings_back_finds_and_leaves_the_terminal_as_the_shell_sets_it() {
     // INTERNALS 6.5, 9.9: V2 keeps the terminal's settings before JavaScript first changes them, also where its worker began in
     // the background and nothing has asked before `fg`. What such a worker found there, the line editor's, isn't put back at its
-    // end, also with input from a file. And raw mode that Ctrl+Z took is on again when the block asks after `fg`, but not where a
-    // block has left it on and nothing reads.
+    // end, also with input from a file, and where `fg` comes while Node starts. And raw mode that Ctrl+Z took is on again when
+    // the block asks after `fg`, but not where a block has left it on and nothing reads.
     needs!("js");
     let begun = "@js { 1 }\nwrite_file(\"runs\", \"\")\nwhile !exists(\"fg\") { sleep(0.02) }\n";
     let rl = r#"const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout })"#;
@@ -4012,7 +4012,7 @@ fn a_program_that_fg_brings_back_finds_and_leaves_the_terminal_as_the_shell_sets
 }}
 "#
     );
-    let reads = format!("print(@js {{ require(\"fs\").readFileSync(0, \"utf8\").trim() }})\n{begun}");
+    let reads = "print(@js { require(\"fs\").readFileSync(0, \"utf8\").trim() })\n";
     let stopped = format!(
         r#"@js {{ 1 }}
 print("got", @js {{
@@ -4064,7 +4064,8 @@ os.tcsetpgrp(0, os.getpgrp())
 print("ended", os.waitstatus_to_exitcode(status))
 "#;
     let home = home_with(&[
-        ("asks.v2", &asks), ("limit.v2", &limit), ("reads.v2", &reads), ("stopped.v2", &stopped), ("left.v2", left), ("in.txt", "a file\n"),
+        ("asks.v2", &asks), ("limit.v2", &limit), ("reads.v2", reads), ("stopped.v2", &stopped), ("left.v2", left), ("in.txt", "a file\n"),
+        ("starts.js", "const fs = require(\"fs\")\nfs.writeFileSync(\"runs\", \"\")\nwhile (!fs.existsSync(\"fg\"));\n"),
         ("v2.toml", "[lang.js]\ncall_timeout = 2\n"), ("shell.py", shell),
     ]);
     for (name, how, raw, typed, want) in [
@@ -4080,6 +4081,9 @@ print("ended", os.waitstatus_to_exitcode(status))
             let before = pty.flags();
             let mut cmd = Command::new("python3");
             cmd.args(["shell.py", how]).args(&program).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
+            if name == "reads" {
+                cmd.env("NODE_OPTIONS", "--require ./starts.js"); // (once Node has looked at the terminal, before js.js)
+            }
             pty.attach(&mut cmd);
             let mut child = cmd.spawn().unwrap();
             drop(cmd);

@@ -97,7 +97,7 @@ function leave() {
     try {
       drainOut(true);
       // Node sets the terminal as it was at Node's start: not where that is, or was, the shell's (it leaves out what is closed).
-      if (behind || begunBehind() || inBackground()) for (const fd of new Set([0, 1, 2, stdinStream?._handle?.fd ?? 0])) rawCloseSync(fd);
+      if (begunBehind || inBackground()) for (const fd of new Set([0, 1, 2, stdinStream?._handle?.fd ?? 0])) rawCloseSync(fd);
     } catch {}
     end(code);
   };
@@ -533,14 +533,15 @@ function feed(atEnd) {
   }
 }
 
-// Whether V2 was in the terminal's background as this worker began: it has the null device as fd 0 then, for what a block
-// starts (9.9).
-const begunBehind = () => !rawIsatty(0) && fs.fstatSync(0).isCharacterDevice();
+// V2 was in the terminal's background as it started this worker: fd 0 is the null device then, for what a block starts, where V2
+// reads the terminal (9.9).
+const begunBehind = process.env.V2_BACKGROUND === '1';
+delete process.env.V2_BACKGROUND;
 
 function openInput() {
   // What V2 reads, by an open of its own, which doesn't block, so V2's stays as it is.
   const { O_RDONLY, O_NONBLOCK, O_NOCTTY } = fs.constants;
-  return fs.openSync(`/proc/${begunBehind() ? process.ppid : 'self'}/fd/0`, O_RDONLY | O_NONBLOCK | O_NOCTTY);
+  return fs.openSync(`/proc/${begunBehind ? process.ppid : 'self'}/fd/0`, O_RDONLY | O_NONBLOCK | O_NOCTTY);
 }
 
 function wait() {
@@ -1014,8 +1015,6 @@ for (const [name, at] of [['spawn', 2], ['spawnSync', 2], ['execFile', 2], ['exe
 // the one at the worker's start.
 const terminals = { stdout: null, stderr: null };
 const rawIsatty = tty.isatty;
-// V2 is in the terminal's background as this worker begins (which `begunBehind` doesn't see where its input is a file).
-const behind = rawIsatty(2) && inBackground();
 tty.isatty = function isatty(fd) {
   if (fd === 1 || fd === 2) return terminals[fd === 1 ? 'stdout' : 'stderr'] !== null;
   return rawIsatty(fd);

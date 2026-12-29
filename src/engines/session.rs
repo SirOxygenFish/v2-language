@@ -401,6 +401,10 @@ impl Interp {
             keep.push(stdin.as_fd());
             env.push(("V2_STDIN_FD".into(), "3".into()));
         }
+        // Before Node starts, which keeps the terminal's settings then, to set them at its end.
+        if &*key == "js" && (!own_stdin || crate::sys::in_foreground(crate::sys::STDERR) == Some(false)) {
+            env.push(("V2_BACKGROUND".into(), "1".into()));
+        }
         crate::build::packed::starting(&key, &argv[0], &mut env);
         let (stdin, stdout) = match fds {
             Some(_) => (if own_stdin { Pipe::Inherit } else { Pipe::Null }, Pipe::Stderr),
