@@ -416,11 +416,13 @@ Rules worth knowing:
   `"a${1}"` or `"a" + str(1)`.
 - `"ab" * 3` is `"ababab"`; `[0] * 3` is `[0, 0, 0]`.
 - `==` compares values deeply (`[1, [2]] == [1, [2]]` is `true`). `1 == 1.0` is `true`. Values of
-  different types are simply not equal. Two handles are equal when they point at the same foreign
-  object, and two functions or two errors when they are the same one.
+  different types are simply not equal. Two functions or two errors are equal when they are the
+  same one.
 - `<`, `>` and friends work on numbers and on strings. Comparing anything else is a `TypeError`.
   Strings compare by Unicode code point, so `"Z" < "a" < "Ä"`: to sort without regard to case,
   use `xs.sort(key: s => s.lower())`.
+- An object from Python or Lua has its own operators, as in `Decimal("1.10") + 1`
+  ([9.2](#92-handles-everything-else)).
 - Comparisons don't chain: `a < b < c` and `a == b == c` are a `SyntaxError`; write
   `a < b && b < c`.
 - `x in list` checks elements, `k in dict` checks keys (`false` when `k` isn't a string),
@@ -1469,7 +1471,7 @@ print(chunk([1, 2, 3, 4, 5], 2))    // [[1, 2], [3, 4], [5]]
 import py.numpy as np
 let a = np.array([1, 2, 3])
 print(a.mean())                        // 2.0
-print(to_data(np.multiply(a, 2)))    // [2, 4, 6] — use functions, not operators, on handles
+print(to_data(a * 2))                  // [2, 4, 6] — numpy's own * (9.2)
 ```
 
 **Files of your own.** A `helpers.py` next to the `.v2` file, or in the project root, is `py.helpers`,
@@ -1739,12 +1741,36 @@ What you can do with a handle:
 | call it                | `h(3)`                     |
 | index                  | `h["col"]`, `h[0]`, `h[k] = v` |
 | length                 | `len(h)`                   |
+| operators (Python, Lua) | `h + 1`, `2 * h`, `-h`, `h < x`, `h == x`, `x in h`, `h += 1` |
 | iterate                | `for x in h { }`, `for i, x in h { }` |
 | print / `str(h)`       | the foreign text form      |
 | convert to data        | `to_data(h)`               |
 
 A list or dict read through a handle is a copy: `c.plugins.push(x)` changes the copy, not the
 object's list. Set it whole, `c.plugins = c.plugins + [x]`, or call a method of the object.
+
+**Operators on a Python or Lua object** are its own. `+`, `-`, `*`, `/`, `%`, `**`, `<`, `<=`, `>`,
+`>=`, `==`, `!=` and Python's `in` do what they do in its language, on whichever side it is:
+
+```v2
+import { Decimal } from py.decimal
+import { date, timedelta } from py.datetime
+
+let price = Decimal("19.90")
+print(price * 3 + 1)                          // 60.70
+print(price > 10, price == Decimal("19.9"))   // true true
+print(date(2026, 3, 1) - timedelta(days: 1))  // 2026-02-28
+```
+
+- Each one calls the object's language ([8.4](#84-rules)), so a long calculation belongs in a block.
+  The other side crosses as an argument does (9.1); with an object on each side, the left one's
+  language is called.
+- A comparison gives `true` or `false`. A numpy array or a pandas table compares item by item, so
+  `a > 1` is its `ValueError`: do that in a block, `@py(df) { df[df["revenue"] > 100] }`, or with a
+  method, `df.query("revenue > 100")`.
+- `a += b` is `a = a + b`: `a` gets a new object, and the old one stays as it was.
+- An object is always equal to itself, and never to `null`, a function or another language's object.
+  In a list or dict (`x in xs`, `xs == ys`, `xs.index_of(x)`) it is equal only to itself.
 
 Iterating a Python mapping, a JS `Map` or a Lua table that isn't a list works like a dict:
 `for k in h` gives keys, `for k, v in h` keys and values. With two variables, so does a Python
@@ -1766,9 +1792,9 @@ bits) is a `ConvertError` whose message shows a block that makes plain data of i
 
 **Handle rules:**
 
-- Arithmetic and comparison operators (`+`, `*`, `<`, …), `in` and slicing don't apply to handles
-  (`TypeError`); `==` only checks whether two handles are the same object. Do the work inside a
-  block — `@py(df) { df["revenue"] * 1.2 }` — call a function (`np.multiply(a, 2)`), or convert
+- JavaScript has no operators for its objects, so on those `+`, `<`, `in` and the others are a
+  `TypeError`, as is slicing (`h[1:3]`) on any handle, and `==` checks whether two are the same
+  object. Do the work inside a block — `@js(d) { d.getTime() + 1000 }` — call a method, or convert
   with `to_data(h)`.
 - A handle belongs to its language. Passing a Python handle to a JavaScript function is a
   `ConvertError`: convert it with `to_data(h)` first, or in a block (`@py(h) { h.isoformat() }`). A
@@ -3154,11 +3180,10 @@ else.
   v0.1.0-alpha.2 was the last build for Windows and macOS.
 - **Values cross between languages as copies or as handles** ([chapter
   9](#9-values-across-the-boundary)): one value can be at most 64 MiB, and nest at most 256 deep.
-  V2's integers are 64-bit: a bigger Python integer or JavaScript `BigInt` arrives as a handle, so
-  do big number math inside the block. In JavaScript, a V2 integer from ±2⁵³ on is a `BigInt`
-  (`x + 1` fails there: write `x + 1n`), and a whole number comes back as an integer (`2.0` as `2`).
-  A handle is never equal to a number or a string, so a `Decimal` from a database is never `== 0`:
-  compare in its block, `@py(amount) { amount == 0 }`.
+  V2's integers are 64-bit: a bigger Python integer arrives as a handle, which V2's operators work
+  on, and a bigger JavaScript `BigInt` as one that they don't, so do that math inside the block. In
+  JavaScript, a V2 integer from ±2⁵³ on is a `BigInt` (`x + 1` fails there: write `x + 1n`), and a
+  whole number comes back as an integer (`2.0` as `2`).
 - **A V2 function given to Python or JavaScript** can be called only while V2 is in a call to that
   language, on its main thread, and **JavaScript's event loop runs only then too**: a server, timer
   or socket in a `@js` block waits in between ([8.4](#84-rules)). What a Python thread prints in

@@ -440,8 +440,9 @@ pub(super) struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    /// `imports`: the file each import statement finds, by its own file and place.
-    pub(super) fn new(files: &[(FileId, &'a [Stmt])], imports: &HashMap<(u32, u32), u32>) -> Plan<'a> {
+    /// `imports`: the file each import statement finds, by its own file and place. `asks`: an operator may ask an object's
+    /// language (11.7).
+    pub(super) fn new(files: &[(FileId, &'a [Stmt])], imports: &HashMap<(u32, u32), u32>, asks: bool) -> Plan<'a> {
         let mut p = Plan::default();
         for &(file, program) in files {
             p.ix.file(file, program);
@@ -449,7 +450,7 @@ impl<'a> Plan<'a> {
         if p.ix.broken {
             return Plan::default();
         }
-        p.types = Types::new(&p.ix, files, imports);
+        p.types = Types::new(&p.ix, files, imports, asks);
         // Debug builds' `V2_TEST_NO_TYPED` (22.2): the general code alone, to compare with.
         if cfg!(debug_assertions) && std::env::var_os("V2_TEST_NO_TYPED").is_some() {
             return p;

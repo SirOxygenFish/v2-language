@@ -327,10 +327,15 @@ print(summary([1, 2, 3]))
   block makes to a copied list don't reach V2's list: return the new value.
 - Everything else arrives as a **handle**: attributes (`h.x`, `h.x = 1`), method calls with named
   arguments for Python (`h.m(1, key: 2)`), calls `h(3)`, indexing `h[k]`, `len(h)`, `for x in h`,
-  `print`/`str(h)` (the foreign text form). No operators on handles (`TypeError`); `==` means the
-  same object. `to_data(h)` makes plain data (sets become lists, objects use `to_dict()` or
-  `tolist()`), or raises `ConvertError` with a hint naming a block that can. A list or dict read
-  through a handle is a copy: not `c.plugins.push(x)` but `c.plugins = c.plugins + [x]`.
+  `print`/`str(h)` (the foreign text form). `to_data(h)` makes plain data (sets become lists,
+  objects use `to_dict()` or `tolist()`), or raises `ConvertError` with a hint naming a block that
+  can. A list or dict read through a handle is a copy: not `c.plugins.push(x)` but
+  `c.plugins = c.plugins + [x]`.
+- Operators on a Python or Lua object are its own: `price * 3`, `day + timedelta(days: 1)`, `-v`,
+  `a < b`, `d == 0`, `x in pyset` (Lua has no `in`). `a += b` stores a new object. A comparison
+  gives one bool, so filter a numpy array or a pandas table in a block or with `df.query("x > 3")`.
+  JS objects have no operators (`TypeError`), and `==` means the same object. In a V2 list or dict
+  an object equals only itself.
 - A handle works only in its own language (passing it to another is a `ConvertError`), except a
   callable handle, which the other language gets as a function.
 
@@ -340,7 +345,7 @@ let d = dt.date(2024, 3, 9)
 print(d.year, d.isoformat(), type(d))
 print(d.replace(day: 30))
 let s = @py { {3, 1, 2} }                  // a set isn't plain data: a handle
-print(len(s), 2 in to_data(s))
+print(len(s), 2 in s, d + dt.timedelta(days: 1) > d)
 ```
 
 ## Errors across languages

@@ -1,0 +1,21 @@
+// requires: py js
+// A program without Python code of its own gets Python's class from a JavaScript block that imports it: what the build
+// proves about V2's operators must allow for such an object too (INTERNALS 11.7, 23.2).
+@js {
+    @import { Decimal } from py.decimal
+    @export give
+    function give() { return Decimal }
+}
+import give from @js
+let D = give()
+let x = D("1.5")
+func both(a) {
+    let y = a + 1
+    let z = [y * 2, -y]
+    return z
+}
+let out = null
+for i in 0..300 {
+    out = both(x)
+}
+print(out, x == 1.5, type(out[1]))

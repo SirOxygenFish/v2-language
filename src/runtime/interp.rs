@@ -1063,21 +1063,53 @@ impl Interp {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed(f, target, value, (&old, &rhs), op_span))?;
+        let new = ops::binop(op, &old, &rhs).or_else(|f| self.compound_failed(f, target, value, (&old, &rhs), (op, op_span)))?;
         self.store(n, *loc, new, env)
     }
 
-    /// The error `f` of `old op rhs` in `target op= value`, at the operator, with where a null came from, as
-    /// `binary_values` has it.
+    /// `old op rhs` in `target op= value`, for which `ops::binop` gave the error `f`: `ask_operator`'s, or an error at the
+    /// operator, with where a null came from, as `binary_values` has it.
     #[cold]
     #[inline(never)]
-    fn compound_failed(&self, f: Flow, target: &Target, value: &Expr, (old, rhs): (&Value, &Value), at: Span) -> Flow {
+    fn compound_failed(&mut self, f: Flow, target: &Target, value: &Expr, (old, rhs): (&Value, &Value), (op, at): (BinOp, Span)) -> Exec<Value> {
         let hint = match (old, rhs) {
             (Value::Null, _) => Some(target_null_hint(&self.sm, target)),
             (_, Value::Null) => Some(self.null_hint(value)),
             _ => None,
         };
-        self.raise(f.hint(hint), at)
+        self.ask_operator(op, old, rhs, at, f).map_err(|f| self.raise(f.hint(hint), at))
+    }
+
+    /// `a op b`, for which `ops::binop` gave the error `f`: what the language of one of them says, when that has it
+    /// (11.7), else `f`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn ask_operator(&mut self, op: BinOp, a: &Value, b: &Value, at: Span, f: Flow) -> Exec<Value> {
+        let Some(h) = ops::asked(op, a, b) else { return Err(f) };
+        let args = vec![a.clone(), b.clone()];
+        if op == BinOp::NotIn {
+            return self.handle_operator(h, BinOp::In.text(), args, at).map(|v| Value::Bool(!v.truthy()));
+        }
+        let joins = op == BinOp::Add && args.iter().any(|v| matches!(v, Value::Str(_)));
+        self.handle_operator(h, op.text(), args, at).map_err(|f| {
+            let hint = match &f {
+                _ if joins => Some("to join text, use \"...${x}\" or str(x)".to_string()),
+                // An array of numpy's or a table of pandas' compares item by item.
+                Flow::Error(e) if e.message.contains("is ambiguous") => {
+                    Some(format!("a comparison gives one true or false in V2: to compare item by item, use a block, as in @py(h) {{ h {} 1 }}", op.text()))
+                }
+                _ => None,
+            };
+            f.hint(hint)
+        })
+    }
+
+    /// `-v` the same way, for which `ops::neg` gave the error `f`.
+    pub(crate) fn ask_neg(&mut self, v: &Value, at: Span, f: Flow) -> Exec<Value> {
+        match v {
+            Value::Handle(h) if h.has_operators() => self.handle_operator(h, "neg", vec![v.clone()], at),
+            _ => Err(f),
+        }
     }
 
     /// Store `new` in the variable `n` (5.6).
@@ -1156,7 +1188,7 @@ impl Interp {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed(f, target, value, (&old, &rhs), op_span))?;
+        let new = ops::binop(op, &old, &rhs).or_else(|f| self.compound_failed(f, target, value, (&old, &rhs), (op, op_span)))?;
         drop(old);
         drop(rhs);
         self.set_member_step(o, name, new)
@@ -1186,7 +1218,7 @@ impl Interp {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed(f, target, value, (&old, &rhs), op_span))?;
+        let new = ops::binop(op, &old, &rhs).or_else(|f| self.compound_failed(f, target, value, (&old, &rhs), (op, op_span)))?;
         drop(old);
         drop(rhs);
         self.set_index_step(o, k, new, *bracket)
@@ -1529,7 +1561,7 @@ impl Interp {
     /// `binary` for anything but the int fast path: kept out of it, so its frame stays small.
     #[inline(never)]
     fn binary_values(&mut self, op: BinOp, span: Span, a: &Expr, b: &Expr, x: Value, y: Value) -> Exec<Value> {
-        let r = ops::binop(op, &x, &y);
+        let r = ops::binop(op, &x, &y).or_else(|f| self.ask_operator(op, &x, &y, span, f));
         // `doppelt(4) + 1` with a doppelt that has no return: where the null came from.
         if let (Err(Flow::Error(err)), true) = (&r, matches!(x, Value::Null) || matches!(y, Value::Null)) {
             let _ = err.hint.set(self.null_hint(if matches!(x, Value::Null) { a } else { b }).into());
@@ -1564,14 +1596,15 @@ impl Interp {
         null_hint(&self.sm, e)
     }
 
-    /// The error `f` of `e`, a unary minus, with where a null came from (5.3). Its operand, `v`, goes after.
+    /// `e`, the unary minus of `v`, for which `ops::neg` gave the error `f`: `ask_neg`'s, or an error with where a null came
+    /// from (5.3). `v` goes after.
     #[cold]
     #[inline(never)]
-    fn neg_failed(&self, f: Flow, e: &Expr, v: Value) -> Flow {
+    fn neg_failed(&mut self, f: Flow, e: &Expr, v: Value) -> Exec<Value> {
         let ExprKind::Unary(_, span, x) = &e.kind else { unreachable!("a unary minus") };
         // (Nothing for an item or a member: `x` is the only operand, and the error says that it is null.)
         let hint = if matches!(v, Value::Null) { null_source(&self.sm, x) } else { None };
-        self.raise(f.hint(hint), *span)
+        self.ask_neg(&v, *span, f).map_err(|f| self.raise(f.hint(hint), *span))
     }
 
     #[inline(never)]
@@ -1615,7 +1648,7 @@ impl Interp {
                 let v = self.eval(x, env)?;
                 match op {
                     UnOp::Not => Value::Bool(!v.truthy()),
-                    UnOp::Neg => ops::neg(&v).map_err(|f| self.neg_failed(f, e, v))?,
+                    UnOp::Neg => ops::neg(&v).or_else(|f| self.neg_failed(f, e, v))?,
                 }
             }
             ExprKind::Binary(op, span, a, b) => self.binary(*op, *span, a, b, env)?,

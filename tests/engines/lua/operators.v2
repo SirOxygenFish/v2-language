@@ -1,0 +1,61 @@
+// requires: lua
+// V2's operators on an object of Lua's do what its metatable says (DOCS 9.2, INTERNALS 11.7).
+@lua vecs {
+    local asked = {}
+    Vec = {__name = "vec"}
+    local function new(x, y) return setmetatable({x = x, y = y}, Vec) end
+    vec = new
+    local function both(a, b)
+        if type(a) == "number" then a = new(a, a) end
+        if type(b) == "number" then b = new(b, b) end
+        return a, b
+    end
+    Vec.__tostring = function(v) return "(" .. v.x .. ", " .. v.y .. ")" end
+    Vec.__add = function(a, b) a, b = both(a, b) return new(a.x + b.x, a.y + b.y) end
+    Vec.__sub = function(a, b) a, b = both(a, b) return new(a.x - b.x, a.y - b.y) end
+    Vec.__mul = function(a, b) a, b = both(a, b) return a.x * b.x + a.y * b.y end
+    Vec.__div = function(a, b) a, b = both(a, b) return new(a.x / b.x, a.y / b.y) end
+    Vec.__mod = function(a, b) a, b = both(a, b) return new(a.x % b.x, a.y % b.y) end
+    Vec.__pow = function(a, b) return "to the " .. b end
+    Vec.__unm = function(v) return new(-v.x, -v.y) end
+    Vec.__eq = function(a, b) asked[#asked + 1] = "eq" return a.x == b.x and a.y == b.y end
+    Vec.__lt = function(a, b) a, b = both(a, b) return a.x < b.x end
+    Vec.__le = function(a, b) a, b = both(a, b) return a.x <= b.x and "yes" end
+    function log() local n = #asked asked = {} return n end
+    function plain() return setmetatable({}, {}) end
+    function fails() return setmetatable({}, {__add = function() error("no sums today", 0) end}) end
+    @export { vec, log, plain, fails }
+}
+import { vec, log, plain, fails } from vecs
+func err(f) {
+    try {
+        return f()
+    } catch e {
+        return "${e.type}: ${e.message} | ${e.hint}"
+    }
+}
+let a = vec(3, 4)
+let b = vec(1, 2)
+print(a + b, a - b, a * b, a / b, a % b, a ** 2, -a)
+print(a + 1, 10 - a, 2 * a, 6 / b, 7 % b)
+print(a < b, a > b, a <= b, a >= b, a < 5, 5 < a, 3 <= a)
+print(a == b, a == vec(3, 4), a != b, a != vec(3, 4), log())
+// It isn't asked whether it is itself or null; a value of V2's is never equal to a table.
+print(a == a, a == null, a == 1, "x" != a, [a] == [vec(3, 4)], a in [a], log())
+// op= stores a new object; here in a loop that becomes machine code.
+let sum = vec(0, 0)
+let first = sum
+let d = {v: a}
+for i in 0..300 {
+    sum += b
+    if sum > a { d.v = d.v - b }
+}
+print(sum, first, d.v)
+// What Lua refuses is its error; it has no `in`, so that is V2's.
+print(err(() => plain() + 1))
+print(err(() => -plain()))
+print(err(() => a < "x"))
+print(err(() => plain() < plain()))
+print(err(() => fails() + "x"))
+print(err(() => 1 in a))
+print(err(() => a + null))

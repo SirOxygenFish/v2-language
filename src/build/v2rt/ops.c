@@ -28,13 +28,16 @@ static inline __attribute__((always_inline)) int same_at(const V *a, const V *b)
     return a->o == b->o ? 1 : -1;
 }
 
-int v2_same_at(const V *a, const V *b) { return same_at(a, b); }
+int v2_same_at(const V *a, const V *b) {
+    int same = same_at(a, b);
+    return same || !(V2_HANDLE(*a) || V2_HANDLE(*b)) ? same : -1; /* (v2_binop asks its language) */
+}
 
 static int eq_objs(V a, V b, int depth, int *out);
 
 /* (By pointers: a value written for one and read back whole at once would wait for it.) */
 static int eq_at(const V *a, const V *b, int depth, int *out) {
-    *out = v2_same_at(a, b);
+    *out = same_at(a, b);
     return *out < 0 && eq_objs(*a, *b, depth, out);
 }
 
@@ -132,10 +135,6 @@ int v2_order(V a, V b, const char *op, int *out) {
     } else if (a.t == T_STR && b.t == T_STR) {
         int c = v2_order_text((Str *)a.o, (Str *)b.o);
         *out = (c > 0) - (c < 0);
-    } else if (V2_HANDLE(a) || V2_HANDLE(b)) {
-        char example[32];
-        snprintf(example, sizeof example, "h %s x", op);
-        return v2_operand_fail(a, b, example, "cannot compare %s and %s with '%s'", v2_type_name(a), v2_type_name(b), op);
     } else {
         const char *hint = text_and_number(a, b) ? " — to compare text such as input() gives with a number, convert it: int(x) or float(x)" : "";
         return v2_fail("TypeError", "cannot compare %s and %s with '%s'%s", v2_type_name(a), v2_type_name(b), op, hint);
@@ -160,13 +159,7 @@ static int numeral(V v) {
 static int unsupported(const char *op, V a, V b) {
     const char *extra = "";
     int seq_a = a.t == T_STR || a.t == T_LIST || a.t == T_BYTES, seq_b = b.t == T_STR || b.t == T_LIST || b.t == T_BYTES;
-    int filled = *op == '%' && a.t == T_STR && memchr(((Str *)a.o)->p, '%', ((Str *)a.o)->len);
-    if (!filled && (V2_HANDLE(a) || V2_HANDLE(b))) {
-        char example[32];
-        snprintf(example, sizeof example, "h %s 1", op);
-        return v2_operand_fail(a, b, example, "unsupported operand types for %s: '%s' and '%s'", op, v2_type_name(a), v2_type_name(b));
-    }
-    if (filled) { /* Python's `"Hello %s" % name`, whatever is on the right */
+    if (*op == '%' && a.t == T_STR && memchr(((Str *)a.o)->p, '%', ((Str *)a.o)->len)) { /* Python's `"Hello %s" % name` */
         extra = " — to put a value into text, write \"Hello ${name}\"";
     } else if (a.t == T_NULL || b.t == T_NULL) {
         /* where the null came from is the caller's to say */
@@ -399,9 +392,15 @@ static int binop(int op, V a, V b, V *r) {
     return 0;
 }
 
+/* Whether the runtime with the objects of other languages does `a op b` (11.7): one of the two is such an object, but not
+ * one that is looked for in a list or a dict. */
+static inline int carried(int op, const V *a, const V *b) {
+    return V2_HANDLE(*b) || (V2_HANDLE(*a) && !((op == OP_IN || op == OP_NOTIN) && (b->t == T_LIST || b->t == T_DICT)));
+}
+
 int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out) {
     V r;
-    if (binop(op, *a, *b, &r)) {
+    if (carried(op, a, b) ? v2_carried_builtin(OPS[op], (V[]){*a, *b}, 2, site, &r) : binop(op, *a, *b, &r)) {
         /* `doppelt(4) + 1` with a doppelt that has no return: where the null came from (5.3) */
         if (a->t == T_NULL || b->t == T_NULL) {
             int left = a->t == T_NULL, h = left ? ha : hb;
@@ -448,8 +447,15 @@ int v2_neg(V *a, int site, V *out) {
         v2_put(out, v2_float(-a->f));
         return 0;
     }
-    if (V2_HANDLE(*a)) v2_handle_fail(*a, "-h", "-h", "-h", "bad operand type for unary -: '%s'", v2_type_name(*a));
-    else v2_fail("TypeError", "bad operand type for unary -: '%s'%s", v2_type_name(*a), a->t == T_STR ? COUNT_TEXT : "");
+    if (V2_HANDLE(*a)) {
+        V r;
+        int failed = v2_carried_builtin("-", a, 1, site, &r);
+        v2_rel(a);
+        if (failed) return v2_raise(site);
+        v2_put(out, r);
+        return 0;
+    }
+    v2_fail("TypeError", "bad operand type for unary -: '%s'%s", v2_type_name(*a), a->t == T_STR ? COUNT_TEXT : "");
     int h = a->t == T_NULL ? v2_prog->sites[site].hb : 0;
     if (h) v2_set_hint(v2_prog->hints[h - 1]);
     v2_rel(a);
@@ -509,7 +515,6 @@ static int contains(V y, V x, int *out) {
         return 0;
     }
     case T_STR:
-        if (V2_HANDLE(x)) return v2_handle_fail(x, "h in text", "text.includes(h)", "text:find(h, 1, true) ~= nil", "'in' on a str needs a str, got %s", v2_type_name(x));
         return v2_fail("TypeError", "'in' on a str needs a str, got %s", v2_type_name(x));
     case T_BYTES: {
         Bytes *b = (Bytes *)y.o;
@@ -522,10 +527,8 @@ static int contains(V y, V x, int *out) {
             *out = x.i >= 0 && x.i <= 255 && b->len && memchr(b->p, (int)x.i, b->len) != NULL;
             return 0;
         }
-        if (V2_HANDLE(x)) return v2_handle_fail(x, "h in data", "data.includes(h)", "data:find(h, 1, true) ~= nil", "'in' on bytes needs bytes or an int, got %s", v2_type_name(x));
         return v2_fail("TypeError", "'in' on bytes needs bytes or an int, got %s", v2_type_name(x));
     }
     }
-    if (V2_HANDLE(y)) return v2_handle_fail(y, "x in h", "h.includes(x)", "h[x] ~= nil", "'in' needs a list, dict, str or bytes on the right, got handle");
     return v2_fail("TypeError", "'in' needs a list, dict, str or bytes on the right, got %s", v2_type_name(y));
 }

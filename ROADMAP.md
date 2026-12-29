@@ -8,8 +8,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | None: Phases 0 to 16 are done |
-| **Next task** | Undecided: what the next version takes from "Open" and "Plans" |
+| **Current phase** | 17, what Phase 16 left |
+| **Next task** | 17.3: v0.3.3 |
 | **Released** | v0.3.2 (2026-12-29: Phase 16). v0.3.1 (2026-12-28: Phase 15). v0.3.0 (2026-12-28: Phases 13 and 14). v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-29 |
 
@@ -397,6 +397,16 @@ A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
       in Python hid the input's end, and a program could turn off the terminal's echo before V2 had
       noted that it was on.
 
+## Phase 17: what Phase 16 left (0.3.3)
+
+- [x] **17.1** A JavaScript prompt works in a program that starts in the background and is brought to
+      the front with `fg`: what was typed showed twice, and the shell was left without echo.
+- [x] **17.2** V2's operators work on Python's and Lua's objects, as those languages define them:
+      `Decimal("1.10") + 1`, `day + timedelta(days: 1)`, `path / "notes.txt"`, `a < b`, `x in pyset`.
+      V2 asks the object's language only where an operator has no meaning of its own, so code on V2's
+      values runs as before.
+- [ ] **17.3** v0.3.3.
+
 ## Open
 
 - **5.1's collector counts values, not memory**, and knows a handle it has counted by its address.
@@ -441,8 +451,7 @@ A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
   - `umask 0777` leaves V2's temporary folder behind, and `~/.v2` with no rights;
   - on PyPy a wrong name imported from a module that is built in gets a false hint, and a time limit whose handler raises can
     lose a piece of the input: PyPy runs handlers between any two steps.
-- **Undecided:** folding the walker into the VM; operators of V2's on another language's objects
-  (`Decimal + Decimal`, which today is an error that points to a block or a method).
+- **Undecided:** folding the walker into the VM.
 
 ## Plans
 

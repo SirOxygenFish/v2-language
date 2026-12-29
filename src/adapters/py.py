@@ -1608,7 +1608,24 @@ if __name__ == "__main__":
     # Requests
 
     _root = [None]
-    units = {}  # wire unit id -> (namespace, {name: kind}); modules: (module, None) (14.2)
+    # V2's operators on an object of Python's (11.7): a comparison is true or false in V2.
+    OPERATORS = types.SimpleNamespace(**{
+        "+": lambda a, b: a + b,
+        "-": lambda a, b: a - b,
+        "*": lambda a, b: a * b,
+        "/": lambda a, b: a / b,
+        "%": lambda a, b: a % b,
+        "**": lambda a, b: a ** b,
+        "neg": lambda a: -a,
+        "==": lambda a, b: bool(a == b),
+        "!=": lambda a, b: bool(a != b),
+        "<": lambda a, b: bool(a < b),
+        "<=": lambda a, b: bool(a <= b),
+        ">": lambda a, b: bool(a > b),
+        ">=": lambda a, b: bool(a >= b),
+        "in": lambda a, b: a in b,
+    })
+    units = {"operators": (OPERATORS, {})}  # wire unit id -> (namespace, {name: kind}); modules: (module, None) (14.2)
 
     def lead_dirs(path):
         d, root = os.path.dirname(path), _root[0]

@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use super::error::{fail, type_error, value_error, Exec};
 use super::value::{self, Dict, Func, List, Value};
+use crate::engines::handles::HandleRef;
 use crate::syntax::ast::BinOp;
 
 /// Past this many nested containers `==` and `str()` stop (5.2).
@@ -204,10 +205,13 @@ pub fn handle_hint(v: &Value, py: &str, js: &str, lua: &str) -> String {
 }
 
 /// The hint for an operator with a handle operand: for an integer too big for V2's 64-bit int (a
-/// Python `int`, a JavaScript `bigint`), `to_data` can't help, so the work stays in the block (9.1).
+/// Python `int`, a JavaScript `bigint`), `to_data` can't help, so the work stays in the block (9.1). Nothing with a
+/// `null`, which no block helps either.
 fn operand_hint(a: &Value, b: &Value, example: &str) -> String {
     let big = |v: &Value| matches!(v, Value::Handle(h) if h.big_int());
-    if big(a) || big(b) {
+    if matches!(a, Value::Null) || matches!(b, Value::Null) {
+        String::new()
+    } else if big(a) || big(b) {
         " — this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block".into()
     } else {
         handle_hint(if is_handle(a) { a } else { b }, example, example, example)
@@ -222,6 +226,29 @@ fn text_and_number(a: &Value, b: &Value) -> bool {
 
 pub fn is_handle(v: &Value) -> bool {
     matches!(v, Value::Handle(_))
+}
+
+/// The operand of `a op b` whose language works that out, where `binop` fails (11.7): an object that can have operators of
+/// its own, the left one first. That language never gets a null, nor for `==` what can't equal its objects.
+pub fn asked<'a>(op: BinOp, a: &'a Value, b: &'a Value) -> Option<&'a HandleRef> {
+    let own = |v: &'a Value| match v {
+        Value::Handle(h) if h.has_operators() => Some(&**h),
+        _ => None,
+    };
+    if matches!(op, BinOp::In | BinOp::NotIn) {
+        return own(b).filter(|h| &*h.tag == "py"); // Lua has no `in`
+    }
+    let h = own(a).or_else(|| own(b))?;
+    let equality = matches!(op, BinOp::Eq | BinOp::Ne);
+    let ours = |v: &Value| match v {
+        Value::Null => true,
+        Value::Func(_) | Value::Error(_) => equality,
+        Value::Handle(x) => equality && x.session != h.session,
+        // Python's `"Hello %s" % name` (`unsupported`).
+        Value::Str(_) => op == BinOp::Rem && !is_handle(a),
+        _ => false,
+    };
+    (!ours(a) && !ours(b)).then_some(h)
 }
 
 /// `count` copies of a sequence of `len` items: the size is checked and the buffer reserved
@@ -308,7 +335,8 @@ fn int_pow(base: i64, exp: i64) -> Exec<Value> {
     }
 }
 
-/// `a op b` for every binary operator except `&&`, `||` and `??` (5.3).
+/// `a op b` for every binary operator except `&&`, `||` and `??` (5.3). An error where another language works it out
+/// (`asked`), which `Interp::ask_operator` then does.
 pub fn binop(op: BinOp, a: &Value, b: &Value) -> Exec<Value> {
     use Value::{Bytes, Float, Int, List, Str};
     Ok(match op {
@@ -356,8 +384,10 @@ pub fn binop(op: BinOp, a: &Value, b: &Value) -> Exec<Value> {
                 (x, y) => Float(x.powf(y)),
             },
         },
-        BinOp::Eq => Value::Bool(eq(a, b)?),
-        BinOp::Ne => Value::Bool(!eq(a, b)?),
+        BinOp::Eq | BinOp::Ne => match eq(a, b)? {
+            false if asked(op, a, b).is_some() => return unsupported(op.text(), a, b),
+            same => Value::Bool(same == (op == BinOp::Eq)),
+        },
         BinOp::Lt => Value::Bool(order(a, b, "<")? == Some(Ordering::Less)),
         BinOp::Gt => Value::Bool(order(a, b, ">")? == Some(Ordering::Greater)),
         BinOp::Le => Value::Bool(matches!(order(a, b, "<=")?, Some(Ordering::Less | Ordering::Equal))),

@@ -47,5 +47,5 @@ for i in 0..2 {
         print(e.type, "|", e.message)
     }
 }
-// The adapter keeps no unit for a definition that failed to load (12.2, 12.3).
-print(@py { len(__import__("sys").modules["__main__"].units) })
+// The adapter keeps no unit for a definition that failed to load (12.2, 12.3): it has only V2's operators (11.7).
+print(@py { list(__import__("sys").modules["__main__"].units) })

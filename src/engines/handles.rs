@@ -76,6 +76,11 @@ impl HandleRef {
         matches!(&*self.type_name, "int" | "bigint")
     }
 
+    /// Whether V2's operators do on it what its own language's do (11.7).
+    pub fn has_operators(&self) -> bool {
+        has_operators(&self.tag)
+    }
+
     pub fn new(session: usize, tag: Rc<str>, id: u64, type_name: Rc<str>, releases: ReleaseQueue) -> HandleRef {
         HandleRef { session, tag, id, type_name, callable: false, releases: Some(releases), pointee: None }
     }
@@ -113,6 +118,11 @@ impl HandleRef {
     pub fn same(&self, other: &HandleRef) -> bool {
         self.session == other.session && self.id == other.id
     }
+}
+
+/// Whether the objects of the language `tag` can have operators of their own, which V2's then use (11.7).
+pub fn has_operators(tag: &str) -> bool {
+    matches!(tag, "py" | "lua")
 }
 
 impl Drop for HandleRef {
@@ -316,6 +326,13 @@ impl Interp {
             None => format!("a call to {}", h.text()),
         };
         self.foreign_call(h.session, target, pos, named, &what, at)
+    }
+
+    /// V2's operator `name` on `args`, one of them `h` (11.7): the function of that name in the unit that `h`'s adapter
+    /// has for them from its start.
+    pub fn handle_operator(&mut self, h: &HandleRef, name: &str, args: Vec<Value>, at: Span) -> Exec<Value> {
+        let what = format!("'{name}' on {}", h.text());
+        self.foreign_call(h.session, json!({"unit": "operators", "name": name}), args, Vec::new(), &what, at)
     }
 
     /// A `call` frame to session `s` (9.5): a handle or a Proxy (13.4). Named args need the

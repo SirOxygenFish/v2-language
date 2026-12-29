@@ -62,7 +62,7 @@ print(take())
 func negated() {
     if true {
         let z = make("z")
-        let y = -make("neg")
+        let y = -[make("neg")]
     }
 }
 try {
@@ -78,7 +78,7 @@ func inner(h) {
 }
 func middle() {
     let held = make("middle")
-    return inner(make("arg"))
+    return inner([make("arg")])
 }
 try {
     middle()

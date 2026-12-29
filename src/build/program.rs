@@ -22,6 +22,7 @@ mod texts;
 
 use super::packed::Ask;
 use super::typed::{infer, int_lit, sign, Held};
+use crate::engines::handles::has_operators;
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::interp::{index_null_hint, lines_of, loop_null_hint, null_hint, null_source, pairs_texts, target_null_hint};
@@ -29,6 +30,7 @@ use crate::runtime::methods::{MethodDef, BYTES_METHODS, DICT_METHODS, LIST_METHO
 use crate::runtime::value::Value;
 use crate::syntax::ast::*;
 use crate::runtime::module::Parsed;
+use crate::syntax::scan::canonical_tag;
 use crate::syntax::span::{shown_path, shown_text, FileId, LoadError, SourceMap, Span};
 
 /// The runtime, written out with the generated code.
@@ -138,7 +140,8 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
         },
         _ => None,
     });
-    gen.typed = super::typed::Plan::new(&programs, &finds.collect());
+    gen.asks = programs.iter().any(|(_, p)| has_asked(p));
+    gen.typed = super::typed::Plan::new(&programs, &finds.collect(), gen.asks);
     let c = gen.program(file, &program);
     let nfiles = gen.files.len();
     // Next to the script as it was named (a link's own folder, not its target's: DOCS 15.1).
@@ -616,6 +619,21 @@ pub(super) fn has_block(program: &[Stmt]) -> bool {
     stmt || expr
 }
 
+/// Whether a program has code of a language whose objects V2's operators ask (11.7). (A block of another one can import
+/// such code and give V2 a function of it.)
+fn has_asked(program: &[Stmt]) -> bool {
+    let own = |tag: &Name| has_operators(canonical_tag(&tag.text));
+    let import = |i: &EngineImport| matches!(&i.selector, Selector::Module { lang, .. } if own(lang));
+    let block = |b: &EngineBlock| own(&b.tag) || b.directives.imports.iter().any(import);
+    let (mut stmt, mut expr) = (false, false);
+    walk_stmts(program, &mut |s| stmt |= match &s.kind {
+        StmtKind::Block(b) => block(b),
+        StmtKind::EngineImport(i) => import(i),
+        _ => false,
+    }, &mut |e| expr |= matches!(&e.kind, ExprKind::Block(b) if block(b)));
+    stmt || expr
+}
+
 /// Whether a function's scopes can be C variables (23.2): no function made in them uses their names
 /// (`Names::hollow`), and nothing in it imports or holds a block. (Its defaults are evaluated in the
 /// binder's frame.)
@@ -996,6 +1014,8 @@ struct Gen<'a> {
     max_calls: usize,
     /// The program carries the runtime (23.6): it has blocks, and its code is a shared object.
     carried: bool,
+    /// It has code of a language whose objects V2's operators ask (`asked`).
+    asks: bool,
     /// The most stack a call of each function's general code takes (`fx<n>`, by the
     /// `FuncDecl`'s address): typed code's stack guard (`v2_typed_room`).
     frames: HashMap<usize, usize>,
@@ -1036,6 +1056,7 @@ impl<'a> Gen<'a> {
             absolute_dirs: false,
             max_calls: 0,
             carried: false,
+            asks: false,
             frames: HashMap::new(),
         }
     }
@@ -2679,8 +2700,8 @@ impl<'a> Gen<'a> {
         let flat = |x: &Expr| self.flat(x);
         match &e.kind {
             ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Name(..) => true,
-            ExprKind::Unary(UnOp::Neg, _, x) => self.still(x),
-            ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, _, a, b) => self.still(a) && self.still(b),
+            ExprKind::Unary(UnOp::Neg, _, x) => !self.asked(x) && self.still(x),
+            ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, _, a, b) => !self.asked(a) && !self.asked(b) && self.still(a) && self.still(b),
             ExprKind::Unary(_, _, x) => own(x) && self.still(x),
             ExprKind::Binary(_, _, a, b) => flat(a) && flat(b) && self.still(a) && self.still(b),
             ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => own(a) && self.still(a) && self.still(b),
@@ -2694,6 +2715,18 @@ impl<'a> Gen<'a> {
             }
             ExprKind::FStr(parts) => parts.iter().all(|p| self.still_piece(p)),
             _ => false,
+        }
+    }
+
+    /// Whether `e` may give an object whose language an operator on it asks (11.7).
+    fn asked(&self, e: &Expr) -> bool {
+        self.asks && self.typed.kinds(e) & infer::FOREIGN != 0
+    }
+
+    /// That `p`, where what `e` gives is, is no such object.
+    fn not_asked(&self, e: &Expr, p: &str, g: &mut Guard) {
+        if self.asked(e) {
+            g.add(format!("{} != T_FOREIGN", field(p, "t")));
         }
     }
 
@@ -2825,10 +2858,12 @@ impl<'a> Gen<'a> {
                 (_, true, true) => Some(format!("({} {c} {})", self.byte_at(a, g)?, self.byte_at(b, g)?)),
                 (_, true, false) if equal && !literal(b) => {
                     let p = self.held(b, g)?;
+                    self.not_asked(b, &p, g);
                     Some(format!("{not}v2_is_byte({p}, {})", self.byte_at(a, g)?))
                 }
                 (_, false, true) if equal => {
                     let p = self.held(a, g)?;
+                    self.not_asked(a, &p, g);
                     Some(format!("{not}v2_is_byte({p}, {})", self.byte_at(b, g)?))
                 }
                 _ => None,
@@ -2836,7 +2871,12 @@ impl<'a> Gen<'a> {
         }
         let p = self.held(a, g)?;
         match &b.kind {
-            _ if equal && literal(b) => Some(format!("{not}{}", self.is_literal(&p, b)?)),
+            _ if equal && literal(b) => {
+                if !matches!(b.kind, ExprKind::Null) {
+                    self.not_asked(a, &p, g);
+                }
+                Some(format!("{not}{}", self.is_literal(&p, b)?))
+            }
             ExprKind::Str(text) => {
                 let s = self.s(text);
                 g.add(format!("{} == T_STR", field(&p, "t")));

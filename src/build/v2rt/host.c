@@ -630,8 +630,8 @@ int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names
     return failed;
 }
 
-/* has_lang(name) (7.3): the runtime's own builtin answers (23.6), as `call` with id 0 names it.
- * The argument is borrowed, as a builtin's are. */
+/* has_lang(name) (7.3): the runtime's own builtin answers (23.6), as `call` with id 0 names it. So does it the operators
+ * on its objects (ops.c). The argument is borrowed, as a builtin's are. */
 int v2_carried_builtin(const char *name, V *a, int n, int site, V *out) {
     Buf b = {0};
     Objs open = {0};
@@ -785,8 +785,7 @@ int v2_foreign_next(V *x, Iter *it, int two, V *a, V *b) {
     }
 }
 
-/* -- TypeErrors about handles (11.7; ops.rs handle_hint and operand_hint, builtins.rs
- *    number_error and str_arg) ------------------------------------------------------------------ */
+/* -- TypeErrors about handles (11.7; ops.rs handle_hint, builtins.rs number_error and str_arg) ---- */
 
 /* handles.rs native_ops */
 const char *v2_native_ops(V v) {
@@ -827,17 +826,6 @@ int v2_handle_fail(V h, const char *py, const char *js, const char *lua, const c
     message(&b, fmt, ap);
     va_end(ap);
     handle_hint(&b, h, py, js, lua);
-    return v2_fail_str("TypeError", v2_buf_take(&b));
-}
-
-int v2_operand_fail(V a, V b2, const char *example, const char *fmt, ...) {
-    Buf b = {0};
-    va_list ap;
-    va_start(ap, fmt);
-    message(&b, fmt, ap);
-    va_end(ap);
-    if (big(a) || big(b2)) v2_buf_str(&b, " — this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block");
-    else handle_hint(&b, V2_HANDLE(a) ? a : b2, example, example, example);
     return v2_fail_str("TypeError", v2_buf_take(&b));
 }
 

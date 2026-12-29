@@ -1,0 +1,13 @@
+(4, 6) (2, 2) 11 (3.0, 2.0) (0, 0) to the 2 (-3, -4)
+(4, 5) (7, 6) 14 (6.0, 3.0) (0, 1)
+false true false true true false true
+false true true false 4
+true false false true false true 0
+(300, 600) (0, 0) (-294, -590)
+ForeignError: attempt to perform arithmetic on a table value | null
+ForeignError: attempt to perform arithmetic on a table value | null
+ForeignError: attempt to compare number with nil | null
+ForeignError: attempt to compare two table values | null
+ForeignError: no sums today | to join text, use "...${x}" or str(x)
+TypeError: 'in' needs a list, dict, str or bytes on the right, got handle — do it inside a block of its language, as in @lua(h) { h[x] ~= nil }, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text) | null
+TypeError: unsupported operand types for +: 'handle' and 'null' | one side is null: a function without return gives null, and so does input() when the input has ended

@@ -322,6 +322,34 @@ pub enum BinOp {
     NotIn,
 }
 
+impl BinOp {
+    /// As it is written.
+    const TEXTS: [(BinOp, &'static str); 14] = [
+        (BinOp::Add, "+"),
+        (BinOp::Sub, "-"),
+        (BinOp::Mul, "*"),
+        (BinOp::Div, "/"),
+        (BinOp::Rem, "%"),
+        (BinOp::Pow, "**"),
+        (BinOp::Eq, "=="),
+        (BinOp::Ne, "!="),
+        (BinOp::Lt, "<"),
+        (BinOp::Gt, ">"),
+        (BinOp::Le, "<="),
+        (BinOp::Ge, ">="),
+        (BinOp::In, "in"),
+        (BinOp::NotIn, "not in"),
+    ];
+
+    pub fn text(self) -> &'static str {
+        BinOp::TEXTS.iter().find(|(op, _)| *op == self).expect("every operator").1
+    }
+
+    pub fn of_text(text: &str) -> Option<BinOp> {
+        BinOp::TEXTS.iter().find(|(_, t)| *t == text).map(|(op, _)| *op)
+    }
+}
+
 /// Identifies a block for the whole run: file and byte offset of its `@` (6.2).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct UnitId {

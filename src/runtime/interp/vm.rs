@@ -609,7 +609,7 @@ macro_rules! op_arms {
             Op::Neg { dst, a, site } => {
                 let x = $s.get($code, $base, a);
                 // Where it fails, the operand goes in `neg_failed`, before the error leaves any scope (the walker's `?`).
-                let v = check!(site, ops::neg(&x).map_err(|f| $s.neg_failed(f, $code.sites[site as usize].node.expr(), x)));
+                let v = check!(site, ops::neg(&x).or_else(|f| $s.neg_failed(f, $code.sites[site as usize].node.expr(), x)));
                 $s.put($base + dst as usize, v);
             }
             Op::Not { dst, a } => {
@@ -3324,7 +3324,7 @@ impl Interp {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed_at(code, site, f, &old, &rhs))?;
+        let new = ops::binop(op, &old, &rhs).or_else(|f| self.compound_failed_at(code, site, f, &old, &rhs))?;
         env::write(captured, hops as u32, index as u32, new).or_else(|e| self.write_named(code, base, site, captured, n, e))
     }
 
@@ -3347,7 +3347,7 @@ impl Interp {
             Ok(()) => return Ok(()),
             Err(old) => old,
         };
-        let new = ops::binop(op, &old, &rhs).map_err(|f| self.compound_failed_at(code, site, f, &old, &rhs))?;
+        let new = ops::binop(op, &old, &rhs).or_else(|f| self.compound_failed_at(code, site, f, &old, &rhs))?;
         let prev = self.reg(base + r as usize).replace(new);
         drop(prev);
         Ok(())
@@ -3356,8 +3356,8 @@ impl Interp {
     /// `compound_failed` for the statement of `site`.
     #[cold]
     #[inline(never)]
-    fn compound_failed_at(&self, code: &Code, site: u32, f: Flow, old: &Value, rhs: &Value) -> Flow {
-        let StmtKind::Assign { target, op: Some((_, op_span)), value } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
-        self.compound_failed(f, target, value, (old, rhs), *op_span)
+    fn compound_failed_at(&mut self, code: &Code, site: u32, f: Flow, old: &Value, rhs: &Value) -> Exec<Value> {
+        let StmtKind::Assign { target, op: Some(op), value } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+        self.compound_failed(f, target, value, (old, rhs), *op)
     }
 }

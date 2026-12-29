@@ -836,7 +836,7 @@ fn cross_language_mistakes_say_what_to_do() {
         ),
         ("nonpm.v2", "import { chunk } from js.no_such_package_xyz\nprint(chunk([1], 1))\n", "  hint: if 'no_such_package_xyz' isn't misspelled, install it with npm install no_such_package_xyz in "),
         ("noexport.v2", "@py tools {\n    def a():\n        return 1\n}\nimport { a } from tools\nprint(a())\n", "ImportError: block 'tools' exports nothing: add @export a inside it\n"),
-        ("big.v2", "let b = @py { 2 ** 100 }\nprint(b + 1)\n", "this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block\n"),
+        ("big.v2", "let b = @js { 2n ** 100n }\nprint(b + 1)\n", "this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block\n"),
         // V2's builtin in a block gets the block's language's way; a name the script declared
         // over a builtin (`env`, 11.4) is the script's variable.
         ("builtin.v2", "print(@py { env(\"HOME\") })\n", "  hint: env is V2's function, which blocks don't see: in Python, write os.environ.get(name)\n"),

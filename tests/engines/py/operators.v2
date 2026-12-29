@@ -1,0 +1,231 @@
+// requires: py
+// exit: 1
+// stderr: operators.v2:167:14: ForeignError: TypeError: unsupported operand type(s) for %: 'datetime.date' and 'int'
+// stderr: at deeper (operators.v2:167)
+// V2's operators on an object of Python's do what Python's do (DOCS 9.2, INTERNALS 11.7).
+import { Decimal } from py.decimal
+import { Path } from py.pathlib
+import { deque } from py.collections
+import { date, timedelta } from py.datetime
+@py {
+    asked = []
+    class Tell:
+        """Its operators say what they were asked."""
+        def __init__(self, name):
+            self.name = name
+        def __str__(self):
+            return self.name
+        def __eq__(self, o):
+            return ask(f"{self} == {o}", type(o) is int and o == 1)
+        def __contains__(self, o):
+            return ask(f"{o} in {self}", type(o) is int and o == 1)
+        def __neg__(self):
+            return f"(-{self})"
+    def ask(what, answer):
+        asked.append(what)
+        return answer
+    for name, sign in {"add": "+", "sub": "-", "mul": "*", "truediv": "/", "mod": "%", "pow": "**"}.items():
+        setattr(Tell, f"__{name}__", lambda a, b, sign=sign: f"({a} {sign} {b})")
+        setattr(Tell, f"__r{name}__", lambda a, b, sign=sign: f"({b} {sign} {a})")
+    for name, sign in {"lt": "<", "le": "<=", "gt": ">", "ge": ">="}.items():
+        setattr(Tell, f"__{name}__", lambda a, b, sign=sign: ask(f"{a} {sign} {b}", "x" if sign == "<" else ""))
+    def log():
+        out = ", ".join(asked)
+        asked.clear()
+        return out
+    class Is:
+        """Equal to one value."""
+        def __init__(self, v):
+            self.v = v
+        def __eq__(self, o):
+            return self.v == (o.v if isinstance(o, Is) else o)
+    class Unsure:
+        def __bool__(self):
+            raise ValueError("The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()")
+    class Many:
+        """Its comparisons give an answer for each item, as a numpy array's do."""
+        def __lt__(self, o):
+            return Unsure()
+        def __eq__(self, o):
+            return Unsure()
+    @export { Tell, log, Is, Many }
+}
+import { Tell, log, Is, Many } from @py
+func err(f) {
+    try {
+        return f()
+    } catch e {
+        return "${e.type} ${e.foreign_type}: ${e.message} | ${e.hint}"
+    }
+}
+
+// Each operator, with the object on either side; a comparison gives a bool.
+let t = Tell("t")
+let u = Tell("u")
+print(t + 1, t - 1, t * 1, t / 1, t % 1, t ** 1, -t)
+print(1 + t, 1 - t, 1 * t, 1 / t, 1 % t, 1 ** t, t + u)
+print("a" + t, [1, true] + t, t * {a: null}, 2.5 - t)
+print(t < 1, t > 1, t <= 1, t >= 1, 1 < t, 1 > t, 1 <= t, 1 >= t)
+print(log())
+print(t == 1, 1 == t, t != 1, 2 != t, t == u, t == "b")
+print(log())
+print(1 in t, 2 in t, 1 not in t, 2 not in t, null in t)
+print(log())
+// It isn't asked whether it is itself, null, or a function; nor by a list or a dict that holds it.
+print(t == t, t != t, t == null, null != t, t == print, [t] == [t], [t] == [1], 1 in [t], t in [1, t], [1, t].index_of(1), {a: t} == {a: 1})
+print("asked: ${log()}")
+
+// Numbers, dates, sets, paths and integers over 64 bits.
+let price = Decimal("1.10")
+print(price * 3, price + price, 10 - price, price / 2, -price, price ** 2, 7 % Decimal("4"))
+print(price == Decimal("1.1"), Decimal("2") == 2, 2 != Decimal("2"), price < 2, price >= Decimal("1.2"))
+let day = date(2024, 2, 29)
+print(day + timedelta(days: 1), day > date(2024, 2, 28), day - date(2024, 2, 1))
+let few = @py { {1, 2} }
+let more = @py { {1, 2, 3} }
+print(to_data(more - few), few < more, few >= more, 3 in more, 3 in few)
+print(Path("/usr") / "lib" / "x.txt", Path("/usr/lib") == Path("/usr") / "lib")
+let big = @py { 2 ** 70 }
+print(big + 1, big - (@py { 2 ** 70 - 5 }), big % 1000, big > 1.5, -big < 0, 1 + big == big + 1)
+
+// op= stores a new object: a name, an outer one, a member, an item, an object's attribute.
+let total = 0
+let bag = {sum: Decimal("1"), xs: [1, Decimal("2")]}
+func add(n) {
+    total += n
+    bag.sum += n
+    bag["sum"] *= 2
+    bag.xs[0] += n
+    bag.xs[-1] -= n
+}
+add(Decimal("0.5"))
+add(1)
+print(total, bag)
+let q = deque([1])
+let before = q
+q += deque([2, 3])
+print(len(q), len(before))
+let box = @py(Decimal) { __import__("types").SimpleNamespace(n=Decimal("1.5")) }
+box.n -= 1
+print(box.n)
+
+// In conditions and in loops that become machine code.
+func steps(limit) {
+    let x = Decimal("0")
+    let n = 0
+    while x < limit {
+        x += Decimal("0.25")
+        n += 1
+    }
+    return n
+}
+print(steps(3), steps(Decimal("100")))
+func turned(k) {
+    let half = Decimal("0.5")
+    let sum = 0
+    for i in 0..k {
+        sum = sum + i * half - i
+    }
+    return sum
+}
+print(turned(300))
+func pick(x) {
+    if x == "a" { return 1 }
+    elif x == "two" { return 2 }
+    elif x == true { return 3 }
+    elif 4 == x { return 4 }
+    return 0
+}
+let picked = [0, 0, 0, 0, 0]
+for i in 0..200 {
+    for x in [Is("a"), Is("two"), Is(true), Is(4), "a"] { picked[pick(x)] += 1 }
+}
+print(picked)
+let word = "abca"
+let a = Is("a")
+let places = []
+for i in 0..len(word) {
+    if word[i] == a { places.push(i) }
+    if a != word[i] { places.push(-i) }
+}
+print(places)
+
+// What Python refuses is its error, at the operator; what V2 refuses is V2's.
+print(err(() => "cost: " + price))
+print(err(() => price + "x"))
+print(err(() => price + 1.5))
+print(err(() => price < "x"))
+print(err(() => -day))
+print(err(() => Many() < 1))
+print(err(() => Many() == 1))
+print(err(() => price + null))
+print(err(() => null < price))
+print(err(() => { let n; n -= price }))
+print(err(() => "%s" % price))
+print(err(() => price in "x"))
+func deeper(x) {
+    return x % 2 == 0
+}
+let shifted = day
+try {
+    shifted += 1
+} catch e {
+    print(e.line, shifted)
+}
+
+// An operator whose code calls V2, which changes what the program is working on.
+@py {
+    class Call:
+        def __init__(self, f):
+            self.f = f
+        def __add__(self, o):
+            return self.f(o)
+        def __radd__(self, o):
+            return self.f(o)
+        def __eq__(self, o):
+            return self.f(o) is None
+        def __lt__(self, o):
+            return self.f(o) is not None
+        def __neg__(self):
+            return self.f(0)
+    @export Call
+}
+import Call from @py
+let rows = []
+func fill() {
+    for r in 0..3 { rows.push(["a" * 9 + str(r), "b" * 9 + str(r)]) }
+}
+func empty(x) {
+    while len(rows) > 0 { rows.pop() }
+    return x
+}
+let c = Call(empty)
+fill()
+let row = rows[2]
+row[0] += c
+print(row, len(rows))
+fill()
+print(rows[1][0] + c + "!", len(rows))
+fill()
+print(c == rows[0][1], c < rows, len(rows))
+fill()
+print(err(() => { rows[1] = [-c] }), len(rows))
+fill()
+print(err(() => { rows[2] += c }), len(rows))
+let names = {a: {b: "x" * 9}}
+let cut = Call(x => {
+    names.a = null
+    return x + "?"
+})
+names["a"]["b"] += cut
+print(names)
+let v = "v" * 9
+let gone = Call(x => {
+    v = "gone"
+    return x + "?"
+})
+print(v + gone + v)
+v = "w" * 9
+v += gone
+print(v)
+print(deeper(day))

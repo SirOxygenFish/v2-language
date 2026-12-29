@@ -1,0 +1,27 @@
+// requires: py js lua
+// V2's operators where two languages meet, and on JavaScript's objects, which have none of their own (DOCS 9.2, INTERNALS 11.7).
+import { Decimal } from py.decimal
+func err(f) {
+    try {
+        return f()
+    } catch e {
+        return "${e.type}: ${e.message}"
+    }
+}
+let price = Decimal("2.50")
+let point = @lua { setmetatable({}, {__add = function(a, b) return "lua adds " .. tostring(b) end, __eq = function() return true end}) }
+let when = @js { new Date(0) }
+let big = @js { 2n ** 70n }
+// The left object's language works it out, and gets the other operand as a call would give it.
+print(point + 1, err(() => point + price))
+print(err(() => price + point))
+print(err(() => price + when))
+// Objects of two languages are never equal, and nobody is asked.
+print(price == point, point == price, price != when, when == point)
+// JavaScript's: V2's own errors, and the same object is equal.
+print(when == when, when == (@js { new Date(0) }), when == 0, null == when)
+print(err(() => when + 1))
+print(err(() => when < when))
+print(err(() => -when))
+print(err(() => 1 in when))
+print(err(() => big + 1))

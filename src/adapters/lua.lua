@@ -109,7 +109,23 @@ end
 
 local STACK = {}        -- "request" / "waiting" entries (INTERNALS 14.2)
 local OPEN = setmetatable({}, {__mode = "k"})   -- coroutine -> its calls into V2 still running
-local UNITS = {}        -- wire unit id -> {env, kinds} (definitions) or {mod, name, kinds} (modules)
+-- V2's operators on a Lua object (INTERNALS 11.7). (A parameter's name would stand in Lua's error.)
+local OPERATORS = {
+  ["+"] = function(...) return (...) + select(2, ...) end,
+  ["-"] = function(...) return (...) - select(2, ...) end,
+  ["*"] = function(...) return (...) * select(2, ...) end,
+  ["/"] = function(...) return (...) / select(2, ...) end,
+  ["%"] = function(...) return (...) % select(2, ...) end,
+  ["**"] = function(...) return (...) ^ select(2, ...) end,
+  neg = function(...) return -(...) end,
+  ["=="] = function(...) return (...) == select(2, ...) end,
+  ["!="] = function(...) return (...) ~= select(2, ...) end,
+  ["<"] = function(...) return (...) < select(2, ...) end,
+  ["<="] = function(...) return (...) <= select(2, ...) end,
+  [">"] = function(...) return (...) > select(2, ...) end,
+  [">="] = function(...) return (...) >= select(2, ...) end,
+}
+local UNITS = {operators = {mod = OPERATORS}}   -- wire unit id -> {env, kinds} (definitions) or {mod, name, kinds} (modules)
 local PENDING = {}      -- unit -> weak env -> {alias -> {stub, name}}: same-session stubs to replace
 local KNOWN_SRC = {}    -- short_src of a block chunk -> .v2 path
 local CHUNKS = setmetatable({}, {__mode = "k"})   -- chunk of a block -> its {line}, and code if it is one expression

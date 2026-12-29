@@ -1,0 +1,10 @@
+lua adds 1 ConvertError: this handle belongs to language 'py' and can't be passed to 'lua' — a decimal.Decimal isn't data: make plain data of it in a block, as in @py(h) { str(h) } (at args[1])
+ConvertError: this handle belongs to language 'lua' and can't be passed to 'py' — convert it with to_data(h) first (at args[1])
+ConvertError: this handle belongs to language 'js' and can't be passed to 'py' — a Date isn't data: make plain data of it in a block, as in @js(h) { h.toISOString() } (at args[1])
+false false true false
+true false false false
+TypeError: unsupported operand types for +: 'handle' and 'int' — do it inside a block of its language, as in @js(h) { h + 1 }, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text)
+TypeError: cannot compare handle and handle with '<' — do it inside a block of its language, as in @js(h) { h < x }, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text)
+TypeError: bad operand type for unary -: 'handle' — do it inside a block of its language, as in @js(h) { -h }, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text)
+TypeError: 'in' needs a list, dict, str or bytes on the right, got handle — do it inside a block of its language, as in @js(h) { h.includes(x) }, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text)
+TypeError: unsupported operand types for +: 'handle' and 'int' — this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block

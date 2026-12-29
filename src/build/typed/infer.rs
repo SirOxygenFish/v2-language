@@ -343,11 +343,12 @@ impl Types {
         self.vars.get(&v).map_or(ALL, |&c| self.g.kinds(c))
     }
 
-    /// `imports`: the file each import statement finds, by its own file and place.
-    pub(super) fn new<'a>(ix: &Index<'a>, files: &[(FileId, &'a [Stmt])], imports: &HashMap<(u32, u32), u32>) -> Types {
+    /// `imports`, `asks`: `Plan::new`'s.
+    pub(super) fn new<'a>(ix: &Index<'a>, files: &[(FileId, &'a [Stmt])], imports: &HashMap<(u32, u32), u32>, asks: bool) -> Types {
         let mut w = Walk {
             ix,
             imports,
+            asks,
             g: Graph { cells: vec![None], shapes: vec![None], ..Graph::default() },
             vars: HashMap::new(),
             known: HashSet::new(),
@@ -398,6 +399,7 @@ impl Types {
 struct Walk<'a, 'i> {
     ix: &'i Index<'a>,
     imports: &'i HashMap<(u32, u32), u32>,
+    asks: bool,
     g: Graph,
     /// Each name's cell, and the names whose declaration says what they hold.
     vars: HashMap<Var, u32>,
@@ -1083,7 +1085,10 @@ impl<'a> Walk<'a, '_> {
                 self.expr(x);
                 Val::of(BOOL)
             }
-            ExprKind::Unary(UnOp::Neg, _, x) => Val::of(self.expr(x).kinds & (INT | FLOAT)),
+            ExprKind::Unary(UnOp::Neg, _, x) => {
+                let kinds = self.expr(x).kinds;
+                if self.asks && kinds & FOREIGN != 0 { Val::any() } else { Val::of(kinds & (INT | FLOAT)) }
+            }
             ExprKind::Binary(op, _, a, b) => {
                 let (x, y) = (self.expr(a), self.expr(b));
                 self.op(*op, &x, &y, b, addr(e))
@@ -1162,12 +1167,19 @@ impl<'a> Walk<'a, '_> {
     /// `a op b`; a list it makes is `at`'s.
     fn op(&mut self, op: BinOp, a: &Val, b: &Val, right: &Expr, at: usize) -> Val {
         const NUMBER: u16 = INT | FLOAT;
+        // (Another language's object: its code gets both, and gives anything but for a comparison.)
+        let asked = self.asks && if matches!(op, BinOp::In | BinOp::NotIn) { b.kinds } else { a.kinds | b.kinds } & FOREIGN != 0;
+        if asked {
+            self.g.give(a);
+            self.g.give(b);
+        }
         let both = |x: u16, y: u16| a.kinds & x != 0 && b.kinds & y != 0;
         let either = |x: u16, y: u16| both(x, y) || both(y, x);
         let ints = if both(INT, INT) { INT } else { 0 };
         let floats = if either(FLOAT, NUMBER) { FLOAT } else { 0 };
         let mut v = Val::of(match op {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::In | BinOp::NotIn => BOOL,
+            _ if asked => return Val::any(),
             BinOp::Div => if both(NUMBER, NUMBER) { FLOAT } else { 0 },
             // (An int to a negative power is a float.)
             BinOp::Pow => ints | floats | if ints != 0 && !matches!(right.kind, ExprKind::Int(n) if n >= 0) { FLOAT } else { 0 },

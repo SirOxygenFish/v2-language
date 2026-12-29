@@ -55,10 +55,7 @@ let hooked = @py {
 print(to_data(hooked[0]), to_data(hooked[1]))
 show(() => to_data(obj))
 print(to_data(5), to_data([1, obj]) == [1, obj])
-// What V2 refuses to do with a handle (11.7).
-show(() => obj + 1)
-show(() => obj < obj)
-show(() => 1 in obj)
+// What V2 refuses to do with a handle (11.7; its operators: operators.v2).
 show(() => obj[0:1])
 show(() => ({[obj]: 1}))
 show(() => to_json([obj]))
@@ -68,7 +65,6 @@ let c = @py { import collections; collections.Counter("aab") }
 c["z"] = 5
 c["a"] += 1
 print(len(c), c["a"], to_data(c))
-show(() => -obj)
 show(() => [obj].sort())
 show(() => min(obj, obj))
 show(() => ({}[obj]))

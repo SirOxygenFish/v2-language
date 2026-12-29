@@ -1,0 +1,45 @@
+(t + 1) (t - 1) (t * 1) (t / 1) (t % 1) (t ** 1) (-t)
+(1 + t) (1 - t) (1 * t) (1 / t) (1 % t) (1 ** t) (t + u)
+(a + t) ([1, True] + t) (t * {'a': None}) (2.5 - t)
+true false false false false true false false
+t < 1, t > 1, t <= 1, t >= 1, t > 1, t < 1, t >= 1, t <= 1
+true true false true false false
+t == 1, t == 1, t == 1, t == 2, t == u, t == b
+true false false true false
+1 in t, 2 in t, 1 in t, 2 in t, None in t
+true false false true false true false false true 0 false
+asked: 
+3.30 2.20 8.90 0.55 -1.10 1.2100 3
+true true false true false
+2024-03-01 true 28 days, 0:00:00
+[3] true false true false
+/usr/lib/x.txt true
+1180591620717411303425 5 424 true true true
+1.5 {"sum": 8.0, "xs": [2.5, 0.5]}
+3 1
+0.5
+12 400
+-22425.0
+[0, 400, 200, 200, 200]
+[0, -1, -2, 3]
+ForeignError TypeError: can only concatenate str (not "decimal.Decimal") to str | to join text, use "...${x}" or str(x)
+ForeignError TypeError: unsupported operand type(s) for +: 'decimal.Decimal' and 'str' | to join text, use "...${x}" or str(x)
+ForeignError TypeError: unsupported operand type(s) for +: 'decimal.Decimal' and 'float' | null
+ForeignError TypeError: '<' not supported between instances of 'decimal.Decimal' and 'str' | null
+ForeignError TypeError: bad operand type for unary -: 'datetime.date' | null
+ForeignError ValueError: The truth value of an array with more than one element is ambiguous. Use a.any() or a.all() | a comparison gives one true or false in V2: to compare item by item, use a block, as in @py(h) { h < 1 }
+ForeignError ValueError: The truth value of an array with more than one element is ambiguous. Use a.any() or a.all() | a comparison gives one true or false in V2: to compare item by item, use a block, as in @py(h) { h == 1 }
+TypeError null: unsupported operand types for +: 'handle' and 'null' | one side is null: a function without return gives null, and so does input() when the input has ended
+TypeError null: cannot compare null and handle with '<' | one side is null: a function without return gives null, and so does input() when the input has ended
+TypeError null: unsupported operand types for -: 'null' and 'handle' | 'n' is null here: a function without return gives null, and so does input() when the input has ended
+TypeError null: unsupported operand types for %: 'str' and 'handle' — to put a value into text, write "Hello ${name}" | null
+TypeError null: 'in' on a str needs a str, got handle — do it inside a block of its language, as in @py(h) { h in text }, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text) | null
+171 2024-02-29
+["aaaaaaaaa2", "bbbbbbbbb2"] 0
+aaaaaaaaa1! 0
+false true 0
+IndexError null: list index 1 out of range (length 0) | null 0
+IndexError null: list index 2 out of range (length 0) | null 0
+{"a": null}
+vvvvvvvvv?gone
+wwwwwwwww?

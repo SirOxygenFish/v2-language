@@ -686,10 +686,10 @@ int v2_order(V a, V b, const char *op, int *out); /* -1, 0, 1, or 2 for unordere
 int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out);
 int v2_neg(V *a, int site, V *out);
 int v2_same_text(V *a, V *b); /* two strings, consumed */
-/* Comparisons of values where they are, both declared. Whether a and b are equal, as v2_eq has it: 1 or 0, -1
- * when that takes a look inside. */
+/* Comparisons of values where they are, both declared. Whether `a == b`: 1 or 0, -1 when that takes a look inside, or
+ * another language's. */
 int v2_same_at(const V *a, const V *b);
-int v2_find_in(const List *l, V x, size_t *at); /* `v2_same_at` of the first item it isn't 0 for, *at; 0 when it is for all */
+int v2_find_in(const List *l, V x, size_t *at); /* whether item *at is x, 1 or -1 as above, the first it isn't 0 for; 0 when it is for all */
 int v2_order_text(const Str *a, const Str *b); /* below 0, 0 or above 0 */
 int v2_is_ascii(const char *s, size_t len);
 static inline int v2_is_text(const V *v, const Str *s) {
@@ -1401,10 +1401,8 @@ void v2_foreign_free(Foreign *f);
 void v2_errx_free(ErrX *x);
 int v2_errx_eq(const ErrX *a, const ErrX *b); /* the same error in the runtime */
 /* A TypeError about the handle h with what 11.7 adds to it: the operation as h's own language
- * writes it (py, js or lua); for an operator's operands a, b the same example for each, or that
- * an integer beyond 64 bits stays in its block (9.1). Each returns 1. */
+ * writes it (py, js or lua). Returns 1. */
 int v2_handle_fail(V h, const char *py, const char *js, const char *lua, const char *fmt, ...);
-int v2_operand_fail(V a, V b, const char *example, const char *fmt, ...);
 /* int(h), float(h), the :.2f format (5.10): the TypeError, and what to write instead. */
 int v2_number_fail(V h, int is_int, const char *fmt, ...);
 /* f(h) where f takes a str: a pathlib.Path or a JS URL, whose text is str(h) (5.10). */

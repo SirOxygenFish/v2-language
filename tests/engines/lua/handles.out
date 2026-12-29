@@ -35,7 +35,7 @@ ForeignError TypeError a Lua function has no fields
 ForeignError TypeError the Lua table has no method 'nothing'
 ForeignError TypeError a Lua FILE* can't be iterated
 ArityError lua functions take positional arguments only (got 'n')
-TypeError unsupported operand types for +: 'handle' and 'int' — do it inside a block of its language, as in @lua(h) { h + 1 }, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text)
+ForeignError attempt to perform arithmetic on a table value
 null handle example.org
 false handle example.org
 locked handle example.org

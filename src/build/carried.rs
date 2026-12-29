@@ -20,9 +20,10 @@ use indexmap::IndexMap;
 use crate::ffi::mem::{Given, WRITTEN};
 use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
+use crate::runtime::ops;
 use crate::runtime::parallel::Reader;
 use crate::runtime::value::{Callable, DictMap, Func, Value};
-use crate::syntax::ast::{EngineBlock, EngineImport};
+use crate::syntax::ast::{BinOp, EngineBlock, EngineImport};
 use crate::syntax::span::{shown_path, FileId, SourceMap, Span};
 
 // -- the file --------------------------------------------------------------------------------------
@@ -945,12 +946,20 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
         let (args, made) = decode_made(&it.sm, unsafe { bytes(args, n) });
         let (pos, named) = call_args(args);
         // Id 0: the builtin `method` names, which needs this runtime's state (`has_lang`; `exec`
-        // and `parallel`, whose program and copies the watchdog stops and ends with the run, 6.5).
+        // and `parallel`, whose program and copies the watchdog stops and ends with the run, 6.5),
+        // or an operator on a handle (11.7).
         if id == 0 {
             // SAFETY: a literal of `v2_carried_builtin`'s callers.
-            let name = unsafe { bytes(method as *const u8, method_len) };
-            let def = crate::runtime::builtins::BUILTINS.iter().find(|d| d.name.as_bytes() == name).expect("a builtin of this runtime");
-            return it.call_value(&Value::func(Callable::Builtin(def)), pos, named, at).map_err(|f| it.raise(f, at));
+            let name = String::from_utf8_lossy(unsafe { bytes(method as *const u8, method_len) });
+            let r = match (BinOp::of_text(&name), &pos[..]) {
+                (Some(op), [a, b]) => ops::binop(op, a, b).or_else(|f| it.ask_operator(op, a, b, at, f)),
+                (Some(_), [a]) => ops::neg(a).or_else(|f| it.ask_neg(a, at, f)),
+                _ => {
+                    let def = crate::runtime::builtins::BUILTINS.iter().find(|d| d.name == name).expect("a builtin of this runtime");
+                    it.call_value(&Value::func(Callable::Builtin(def)), pos, named, at)
+                }
+            };
+            return r.map_err(|f| it.raise(f, at));
         }
         let r = match (kept(id), method.is_null()) {
             (Value::Handle(h), false) => {
@@ -1138,7 +1147,7 @@ unsafe extern "C" fn host_next(id: u64, at: V2At, out: *mut V2Buf) -> c_int {
 
 /// `a == b` of two values that stay here (5.2).
 extern "C" fn host_eq(a: u64, b: u64) -> c_int {
-    let done = std::panic::catch_unwind(|| matches!(crate::runtime::ops::eq(&kept(a), &kept(b)), Ok(true)) as c_int);
+    let done = std::panic::catch_unwind(|| matches!(ops::eq(&kept(a), &kept(b)), Ok(true)) as c_int);
     done.unwrap_or_else(|_| crate::engines::process::exit_now(101))
 }
 

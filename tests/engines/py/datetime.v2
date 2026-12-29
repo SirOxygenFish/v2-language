@@ -1,6 +1,6 @@
 // requires: py
-// R15: a datetime is a handle: attributes, str(), methods with named args, identity, and the
-// operations V2 refuses (DOCS 9.2, INTERNALS 11.3, 11.7, 10.8).
+// R15: a datetime is a handle: attributes, str(), methods with named args, equality, its own
+// operators and errors (DOCS 9.2, INTERNALS 11.3, 11.7, 10.8).
 func show(f) {
     try {
         print(f())
@@ -16,5 +16,8 @@ try {
     print(e.type, "|", e.foreign_type, "|", "day" in e.message)
 }
 print(d.replace(year: 2028))
+let day = @py { import datetime; datetime.timedelta(days=1) }
+let first = d.replace(day: 1)
+print(d + day, d - day * 2, d - first, first < d, d <= first, d == first, d == first + day * 28, d != first + day * 28)
 show(() => d + 1)
 show(() => len(d))

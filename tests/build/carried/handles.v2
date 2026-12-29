@@ -1,7 +1,7 @@
 // requires: py
 // A handle in a built program's compiled code (INTERNALS 11.3-11.7, 23.6): what V2 does with
-// it is done in its language, as in a run, and what V2 refuses is the run's TypeError, with
-// the way to do it in the handle's language.
+// it is done in its language, as in a run, its operators too, and what V2 refuses is the run's
+// TypeError, with the way to do it in the handle's language.
 func show(f) {
     try {
         print(f())
@@ -52,6 +52,7 @@ show(() => -box)
 show(() => box < 2)
 show(() => box[0:2])
 show(() => 1 in box)
+show(() => 9 in box)
 show(() => box in "text")
 show(() => int(box))
 show(() => float(box))
