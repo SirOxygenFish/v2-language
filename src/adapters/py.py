@@ -610,6 +610,7 @@ if __name__ == "__main__":
         name, mode = "<stdin>", "rb"
         target = None  # V2's function that gives it, from init
         held = b""  # what came, and the streams haven't taken yet
+        over = False  # that was the end, and they haven't been told: a handler has raised
         used = False  # since the last give_back
         dry = False  # give_back empties the streams: nothing more comes
 
@@ -632,31 +633,34 @@ if __name__ == "__main__":
         def readinto(self, b):
             """Up to a line's end while there is one: C's readline would lose a line's start when a handler raises as it
             reads on."""
-            while len(self.held) < len(b) and b"\n" not in self.held and not self.dry:
-                self.used, had = True, len(self.held)
+            while not self.over and len(self.held) < len(b) and b"\n" not in self.held and not self.dry:
+                self.used, had, busy, tell = True, len(self.held), _busy[0], None
                 if forked[0] or self.target is None:
                     self.held = self.held or os.read(0, len(b))  # a forked child reads fd 0 itself, as what a block starts does
                     break
-                if not (_input_ready and self.ask("ready")):
-                    if had:
-                        break
-                    what, busy = b"", _busy[0]
-                    try:
-                        if _input_ready:
-                            # Waits here, not in V2: a signal's handler may end the wait (signal.alarm), in input() too.
-                            _busy[0] = 0
-                            run_waiting()
-                            while not _input_ready.poll():  # (PyPy's ends when a handler has run)
-                                pass
-                        what = "some"
-                    finally:
-                        _busy[0] = busy
-                        self.ask(what)  # (nothing given back ends the wait for V2 too)
+                _busy[0] += 1
+                try:
+                    if not (_input_ready and self.ask("ready")):
+                        tell = b""  # (nothing given back ends the wait for V2 too, which times the block again)
+                        if not had:
+                            if _input_ready:
+                                # Waits here, not in V2: a signal's handler may end the wait (signal.alarm), in input() too.
+                                _busy[0] = 0
+                                run_waiting()
+                                while not _input_ready.poll():  # (PyPy's ends when a handler has run)
+                                    pass
+                            tell = "some"
+                finally:
+                    _busy[0] = busy
+                    if tell is not None:
+                        self.ask(tell)
+                    elif _handlers:
+                        run_waiting()
                 if len(self.held) == had:
                     break
             n = min(len(b), len(self.held))
             n = self.held.rfind(b"\n", 0, n) + 1 or n
-            b[:n], self.held = self.held[:n], self.held[n:]
+            b[:n], self.held, self.over = self.held[:n], self.held[n:], False
             return n
 
         def ask(self, what):
@@ -668,6 +672,7 @@ if __name__ == "__main__":
             try:
                 came = host_call(self.target, (what,), {}, "sys.stdin")
                 self.held += came or b""
+                self.over = came == b""
                 return came is not None
             finally:
                 _busy[0] -= 1
@@ -735,7 +740,7 @@ if __name__ == "__main__":
                 rest = unread()
             except RuntimeError:  # a signal's handler calls V2 while the block reads: nothing is left over yet
                 return
-            _input.used, _input.held = False, b""
+            _input.used, _input.held, _input.over = False, b"", False
             if rest:
                 # The frame being made keeps what it counted and pinned.
                 counted, pinned = _counted[:], _pinned[:]

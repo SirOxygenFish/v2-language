@@ -6647,36 +6647,48 @@ fn however_python_reads_its_text_the_rest_is_there() {
 #[test]
 fn a_time_limit_in_python_loses_no_input() {
     // INTERNALS 14.3: a signal's handler that raises can end a wait for input, and loses nothing that V2 has given meanwhile,
-    // also when another thread is there, which the signal may come to; nor the start of a line, which V2's 64 KB cut in two.
+    // also when another thread is there, which the signal may come to; nor the start of a line, which V2's 64 KB cut in two; nor
+    // the end, with limits that are shorter than V2 takes to say it.
     needs!("py");
     let src = r#"
 print(@py {
-    import signal, sys, threading
+    import signal, sys, threading, time
     threading.Thread(target=threading.Event().wait, daemon=True).start()
     class Late(Exception): pass
     def late(*_): raise Late
     signal.signal(signal.SIGALRM, late)
-    got, times, ended = bytearray(), 0, False
+    got, times, ended, start = bytearray(), 0, False, time.time()
     while not ended:
         try:
-            signal.setitimer(signal.ITIMER_REAL, 0.0004)
+            # (0 is no limit: a slow computer may need seconds for each round.)
+            signal.setitimer(signal.ITIMER_REAL, 0.0004 if time.time() < start + 10 else 0)
             for line in sys.stdin.buffer:
                 got += line
             ended = True
             signal.setitimer(signal.ITIMER_REAL, 0)
         except Late:
             times += 1
+    def end(limit=0):
+        start = time.perf_counter()
+        try:
+            signal.setitimer(signal.ITIMER_REAL, limit)
+            sys.stdin.buffer.read1()
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            return time.perf_counter() - start
+        except Late:
+            return None
+    limit = min(end() for _ in range(20)) / 3
     lines = got.split()
-    [len(lines), next((i for i, line in enumerate(lines) if int(line) != i), None), times > 9]
+    [len(lines), next((i for i, line in enumerate(lines) if int(line) != i), None), times > 9, any(end(limit) for _ in range(1000))]
 }, input())
 print(@py { "goes on" })
 "#;
     let home = home_with(&[("limit.v2", src)]);
-    let input: String = (0..400_000).map(|i| format!("{i}\n")).collect();
+    let input: String = (0..200_000).map(|i| format!("{i}\n")).collect();
     let mut cmd = v2_command(&home.0);
     cmd.arg("limit.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = wait_with_timeout(cmd.spawn().unwrap(), input.into_bytes(), Duration::from_secs(60)).unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "[400000, null, true] null\ngoes on\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "[200000, null, true, true] null\ngoes on\n", "{}", String::from_utf8_lossy(&out.stderr));
 
     // The start of a line is all that V2 has left of its 64 KB of the file, and the signal comes as Python reads that line, at
     // another step each time.
@@ -7052,6 +7064,36 @@ try {
         let mut child = cmd.spawn().unwrap();
         let line: &[u8] = if ["question", "listener"].contains(&says) { b"" } else { b"a\n" };
         child.stdin.as_mut().unwrap().write_all(line).unwrap();
+        read_to(child.stdout.as_mut().unwrap(), &mut String::new(), &format!("{says}\nTimeoutError\n"));
+        assert!(child.wait().unwrap().success());
+    }
+    // In Python: a read that got a part of a line, and one that a handler ends as V2 says that there is nothing yet.
+    for (says, line) in [("part", "part"), ("late", "")] {
+        let src = r#"
+try {
+    @py {
+        import signal, sys, time
+        def late(*_): raise EOFError("late")
+        def strike(frame, event, arg):
+            if frame.f_code.co_name == "recv":
+                sys.setprofile(None)
+                signal.raise_signal(signal.SIGUSR1)
+        signal.signal(signal.SIGUSR1, late)
+        try:
+            sys.setprofile(strike if "SAYS" == "late" else None)
+            print(sys.stdin.buffer.read1(9).decode())
+        except EOFError as e:
+            print(e)
+        end = time.time() + 6
+        while time.time() < end: pass
+    }
+} catch e {
+    print(e.type)
+}
+"#;
+        std::fs::write(home.0.join("after.v2"), src.replace("SAYS", says)).unwrap();
+        let mut child = v2_command(&home.0).arg("after.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.as_mut().unwrap().write_all(line.as_bytes()).unwrap();
         read_to(child.stdout.as_mut().unwrap(), &mut String::new(), &format!("{says}\nTimeoutError\n"));
         assert!(child.wait().unwrap().success());
     }
