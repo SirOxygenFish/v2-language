@@ -1591,7 +1591,7 @@ impl Interp {
         crate::ffi::call::mark_due(None);
         // Go's runtime threads take the loading thread's signal mask (15.8).
         let load = || crate::ffi::lib::load_path(path);
-        let loaded = if group.is_some() { crate::engines::process::with_interrupts_blocked(load) } else { crate::ffi::crash::loading(self, b.tag.span, load) };
+        let loaded = if group.is_some() { crate::engines::process::with_interrupts_blocked(load) } else { crate::ffi::crash::loading(self, b.tag.span, tag, load) };
         let lib = loaded.map_err(|text| {
             let damaged = ["invalid ELF header", "file too short", "cannot read file data"].iter().any(|m| text.contains(m));
             // (Without a run folder a built program's library doesn't see those beside the program: `carried::beside_libraries`.)

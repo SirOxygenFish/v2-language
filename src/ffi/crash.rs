@@ -49,6 +49,8 @@ pub(crate) enum Stage {
 thread_local! {
     /// The innermost native call that runs on this thread, null when none does.
     static RUNNING: Cell<*const Call> = const { Cell::new(null()) };
+    /// The language of the library that loads.
+    static LOADS: Cell<&'static str> = const { Cell::new("c") };
 }
 
 /// While it lives, RUNNING is what it was made with.
@@ -75,8 +77,9 @@ pub(crate) fn through_pointer<T>(it: *mut Interp, at: Span, access: impl FnOnce(
     without_function(it, at, Stage::Pointer, access)
 }
 
-/// `load` loads a library, for V2 code at `at`.
-pub(crate) fn loading<T>(it: *mut Interp, at: Span, load: impl FnOnce() -> T) -> T {
+/// `load` loads a library of `lang`'s, for V2 code at `at`.
+pub(crate) fn loading<T>(it: *mut Interp, at: Span, lang: &'static str, load: impl FnOnce() -> T) -> T {
+    LOADS.set(lang);
     without_function(it, at, Stage::Loads, load)
 }
 
@@ -310,6 +313,8 @@ fn tell(call: &Call, sig: i32, about: Option<(&libc::siginfo_t, &libc::ucontext_
         }
         let mut e = ErrorValue::new("ForeignError", what.to_string());
         e.foreign_type = Some(kind.into());
+        let loads = matches!(call.stage.get(), Stage::Loads).then(|| LOADS.get());
+        e.lang = loads.or(f.and_then(|f| f.compiled.as_ref()).map(|c| c.tag)).or(Some("c")).map(Into::into);
         // C got 0 for what a callback raised (16.9), and may have used that.
         if let Some(Flow::Error(raised)) = super::callback::take_pending() {
             e.cause = Value::Error(raised);

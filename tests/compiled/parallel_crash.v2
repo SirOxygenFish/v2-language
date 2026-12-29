@@ -24,7 +24,7 @@
     fn add(a: i8, b: i8) i8 { return a + b; }
     @export { add }
 }
-@c starter {
+@cpp starter {
     #include <stdio.h>
     __attribute__((constructor)) static void starts(void) { printf("starting\n"); *(volatile int *)0 = 1; }
     int ready(int x) { return x; }

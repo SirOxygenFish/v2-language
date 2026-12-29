@@ -1,26 +1,26 @@
-ForeignError null SIGSEGV: deref() crashed: it read through a null pointer (line 8, hint null)
+ForeignError c SIGSEGV: deref() crashed: it read through a null pointer (line 8, hint null)
 ["deref (parallel_crash.v2:8, in @c bad)", "safely (parallel_crash.v2:42)", "parallel_crash.v2:48"]
-ForeignError null SIGABRT: give_up() called abort() (line 9, hint null)
+ForeignError c SIGABRT: give_up() called abort() (line 9, hint null)
 0 give_up (parallel_crash.v2:9, in @c bad)
 ForeignError zig panic: integer overflow (line 24, hint null)
 127 add (parallel_crash.v2:24, in @zig checker)
-ForeignError null SIGABRT: boom() called abort() (line 19, hint null)
+ForeignError rust SIGABRT: boom() called abort() (line 19, hint null)
 1 boom (parallel_crash.v2:19, in @rust quitter)
-ForeignError null SIGSEGV: wild() crashed: it read address 0x10 (through a null pointer?) (line 20, hint null)
+ForeignError rust SIGSEGV: wild() crashed: it read address 0x10 (through a null pointer?) (line 20, hint null)
 wild (parallel_crash.v2:20, in @rust quitter)
 ForeignError cpp std::runtime_error: cpp says no (line 15, hint null)
 thrown (parallel_crash.v2:15, in @cpp thrower)
-ForeignError null SIGSEGV: strlen() crashed: it read through a null pointer (line 54, hint null)
+ForeignError c SIGSEGV: strlen() crashed: it read through a null pointer (line 54, hint null)
 4 func@parallel_crash.v2:54 (parallel_crash.v2:54)
 starting
-ForeignError null SIGSEGV: the library's start-up code crashed: it wrote through a null pointer (line 27, hint null)
+ForeignError cpp SIGSEGV: the library's start-up code crashed: it wrote through a null pointer (line 27, hint null)
 parallel_crash.v2:27
 item 0 gives 0
 item 1 gives 2
 item 2 gives 4
 item 3 gives 6
 then deref() crashed: it read through a null pointer
-ForeignError null SIGSEGV: deref() crashed: it read through a null pointer (line 8, hint null)
-ForeignError null SIGSEGV: deref() crashed: it read through a null pointer (line 8, hint null)
+ForeignError c SIGSEGV: deref() crashed: it read through a null pointer (line 8, hint null)
+ForeignError c SIGSEGV: deref() crashed: it read through a null pointer (line 8, hint null)
 ["caught in 1", "caught in 2"]
 the program goes on: 42
