@@ -14,6 +14,9 @@ v2 after x
 now y 54
 again z
 v2 after z
+at once: w1
+closed: w2
+late: w3
 the end
 closed
 ["last", "lines"] null

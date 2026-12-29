@@ -1030,7 +1030,7 @@ terminal, as in CI, it takes the next line, as in plain Python.)
 
 A `@js` block that goes on reading after its last line, as with `rl.question("Name? ", f)` or
 `process.stdin.on("data", f)`, is done when it has read what it wants: at `rl.close()`, or at the end
-of the input.
+of the input. What such a listener throws is the block's error, for V2's `catch`.
 
 A compiled block that runs as a program ([11.4](#114-compiled-action-blocks-run-a-program)) and a
 `run` language ([13.1](#131-run-execute-a-file)) get what comes next as their standard input. So does
@@ -1176,7 +1176,8 @@ What this means for you:
 - A JS function is called with `new` when it is a `class`, or an old-style constructor whose
   `prototype` has its own properties besides `constructor` (like Node's `EventEmitter`); other
   functions are called plainly.
-- `process.exit()` inside a block throws an error instead of stopping its worker.
+- `process.exit()` inside a block throws an error instead of stopping its worker. After Ctrl+C at a
+  prompt of the block's it stops V2, as Ctrl+C does elsewhere.
 - Each block runs in its own JavaScript realm. `x instanceof Array`, `e instanceof Error` and the like
   hold for what Node, packages and V2 make too, but `x.constructor === Object` doesn't.
 

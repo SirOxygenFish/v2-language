@@ -433,8 +433,11 @@ let ticking = false; // a `feed` is on its way that stopWaiting doesn't call off
 let turns = 0;
 let told = false; // V2 knows that this waits, and doesn't time it (8.5)
 let ended = false; // the request that runs has come to the end of the input
+let ctrlC = false; // the last key: a process.exit() after it is meant to stop V2
 let broken = false; // Ctrl+C has closed a readline while others listen for keys: they say what follows, else V2 stops
 let readsOn = null; // a block that isn't done: how many read before it, and what ends its wait
+let fails = null; // ends the wait for a request's Promise with an error
+let feeding = false; // a reader gets its input, or has thrown at it
 
 // How many read standard input: calls of fs, and process.stdin's readlines, what those are asked, and listeners.
 const reads = () => readers.length + (stdinStream && !unrefd && !stdinStream.destroyed && !stdinStream.readableEnded ? prompts.size + asked() + takers(stdinStream) + enders(stdinStream) : 0);
@@ -513,8 +516,10 @@ function feed(atEnd) {
   else readers.shift();
   dry = !held.length;
   ended ||= dry;
+  feeding = true;
   try {
     reader(failed);
+    feeding = false;
   } finally {
     dry = false;
     readAgain();
@@ -642,7 +647,8 @@ function give(failed) {
     chunk = held.subarray(0, end + 1);
   }
   held = held.subarray(chunk.length);
-  const stopped = r.isTTY && chunk.includes(3) && [...prompts].filter((rl) => !rl.listenerCount('SIGINT'));
+  ctrlC = r.isTTY && chunk.includes(3);
+  const stopped = ctrlC && [...prompts].filter((rl) => !rl.listenerCount('SIGINT'));
   const also = takers(r) > 0;
   try {
     r.push(chunk);
@@ -991,6 +997,7 @@ process.exit = function (code) {
   const err = new Error(`process.exit(${arg}) can't end V2's JavaScript worker; throw an error instead, or end the program with V2's exit(${arg || status ? status : ''})`);
   // As e.data.exit_code in V2 (9.6), so `catch (e) { exit(e.data.exit_code) }` ends as asked.
   err.exit_code = status;
+  if (ctrlC) interrupt();
   throw err;
 };
 
@@ -1069,9 +1076,15 @@ function printUnattached(prefix, e) {
   writeOut('stderr!', text);
 }
 const lastUnattached = { text: null, count: 0 };
-// (Of a block that reads on after its code, it is the block's.)
-process.on('uncaughtException', (e) => (readsOn ? readsOn.failed(e) : printUnattached('uncaught exception: ', e)));
-process.on('unhandledRejection', (e) => (readsOn ? readsOn.failed(e) : printUnattached('unhandled rejection: ', e)));
+// A script of Node's ends with such an error. While a block reads standard input it is the block's, whose wait may never end
+// else: a key listener that throws at Ctrl+C has the terminal in raw mode.
+const uncaught = (what) => (e) => {
+  const fail = readsOn ? readsOn.failed : feeding || reads() ? fails : null;
+  feeding = false;
+  fail ? fail(e) : printUnattached(what, e);
+};
+process.on('uncaughtException', uncaught('uncaught exception: '));
+process.on('unhandledRejection', uncaught('unhandled rejection: '));
 // Node prints an ExperimentalWarning the first time types are stripped (12.5).
 const rawEmitWarning = process.emitWarning;
 process.emitWarning = function (warning, ...rest) {
@@ -2832,12 +2845,17 @@ async function handle(m) {
     stdinStream._readableState.reading = hungry = false;
   }
   readAgain(); // for a listener or a read that an earlier block left
-  ended = broken = unrefd = false;
+  ended = broken = ctrlC = unrefd = false;
   let onDry = null;
   try {
     let result = HANDLERS[m.t](m);
     if (isThenable(result)) {
+      const uncaughts = []; // (one may come just after the Promise's value)
       const dry = new Promise((_, reject) => {
+        fails = (e) => {
+          uncaughts.push(e);
+          reject(e);
+        };
         const what = m.t === 'load' ? "the block's value" : 'the result';
         const never = () => reject(new Fail('Error', `${what} is a Promise that can never settle: ${ended ? 'standard input has ended, and ' : ''}nothing is left for it to wait on`));
         onDry = () => {
@@ -2847,12 +2865,14 @@ async function handle(m) {
         process.once('beforeExit', onDry);
       });
       result = await Promise.race([result, dry]);
+      if (uncaughts.length) throw uncaughts[0];
     }
     reply(m, result);
   } catch (e) {
     replyError(m, e);
   } finally {
     if (onDry) process.removeListener('beforeExit', onDry);
+    fails = null;
     stopWaiting();
     stack.splice(stack.lastIndexOf(entry), 1);
   }

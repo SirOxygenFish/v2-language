@@ -3670,13 +3670,14 @@ fn ctrl_c_at_readlines_prompt_stops_v2() {
     // stop V2 would go on after a question with a callback, and would say of a Promise that it never settles. A library that
     // reads the keys itself (ora) makes a SIGINT of it, and Python's (click) a KeyboardInterrupt, also in a loop that catches
     // errors. A block's own ways to take it stay: `rl.on("SIGINT")`, a key, and a library's menu that closes its readline and
-    // goes on (prompts, clack). It is none, but the signal, while an open readline asks for nothing.
+    // goes on (prompts, clack). It is none, but the signal, while an open readline asks for nothing. A process.exit() that
+    // follows it in the block stops V2 too, and an error of the listener is the block's.
     needs!("js", "py");
     let rl = "const rl = require(\"readline\").createInterface({ input: process.stdin, output: process.stdout })";
     let callback = format!("@js {{\n    {rl}\n    rl.question(\"Name? \", () => rl.close())\n}}\nprint(\"goes on\")\n");
     let promise = format!("@js {{\n    {rl}\n    new Promise((r) => rl.question(\"Name? \", r))\n}}\nprint(\"goes on\")\n");
     let own = format!("@js {{\n    {rl}\n    rl.on(\"SIGINT\", () => console.log(\"not yet\")).question(\"Name? \", () => rl.close())\n}}\nprint(\"goes on\")\n");
-    let key = "@js {\n    process.stdin.setRawMode(true).once(\"data\", (b) => { process.stdin.setRawMode(false); console.log(\"key \" + b[0]) })\n    process.stdout.write(\"Name? \")\n}\nprint(\"goes on\")\n";
+    let key = "@js {\n    process.stdin.setRawMode(true).once(\"data\", (b) => { process.stdin.setRawMode(false); console.log(\"key \" + b[0]) })\n    process.stdout.write(\"Name? \")\n}\ntry {\n    @js { process.exit(7) }\n} catch e {\n    print(\"goes on\", e.data.exit_code)\n}\n";
     let cancel = format!("@js {{\n    {rl}\n    new Promise((r) => rl.on(\"SIGINT\", () => {{ rl.close(); r() }}).question(\"Name? \", r))\n}}\nprint(\"goes on\")\n");
     let busy = format!("@js {{\n    {rl}\n    rl.question(\"Name? \", () => console.log(\"busy\"))\n    new Promise((r) => setTimeout(r, 30000))\n}}\nprint(\"goes on\")\n");
     let library = "@js {\n    process.stdin.setRawMode(true).on(\"data\", (b) => { if (b[0] === 3) process.emit(\"SIGINT\") })\n    new Promise((r) => { console.log(\"Name? \"); setTimeout(r, 30000) })\n}\nprint(\"goes on\")\n";
@@ -3689,12 +3690,23 @@ fn ctrl_c_at_readlines_prompt_stops_v2() {
          \x20   readline.emitKeypressEvents(process.stdin, rl)\n    process.stdin.setRawMode(true)\n    process.stdout.write(\"Name? \")\n\
          \x20   new Promise((r) => process.stdin.on(\"keypress\", function key(s, k) {{ {takes} }}))\n}}\nprint(\"goes on\")\n"
     );
+    let exits = |takes: &str| format!(
+        "@js ui {{\n    const pick = () => new Promise((r) => {{\n        require(\"readline\").emitKeypressEvents(process.stdin)\n\
+         \x20       process.stdin.setRawMode(true).on(\"keypress\", (s, k) => {{ if (k.ctrl && k.name === \"c\") {takes}; r(k.name) }})\n\
+         \x20       process.stdout.write(\"Name? \")\n    }})\n    @export pick\n}}\nimport pick from ui\npick()\nprint(\"goes on\")\n"
+    );
+    let bye = format!("@js {{\n    {rl}\n    new Promise((r) => rl.on(\"SIGINT\", () => process.exit(0)).question(\"Name? \", r))\n}}\nprint(\"goes on\")\n");
+    // clack's spinner, and its way to end after a question that was cancelled.
+    let spinner = |does: &str| format!("@js {{\n    {rl}\n    process.stdin.once(\"keypress\", () => {does})\n    new Promise((r) => {{ console.log(\"Name? \"); setTimeout(r, 3000) }})\n}}\nprint(\"goes on\")\n");
+    let cancelled = "@js {\n    const ask = () => new Promise((r) => {\n        process.stdin.setRawMode(true).once(\"data\", (b) => { process.stdin.setRawMode(false).pause(); r(b[0]) })\n        process.stdout.write(\"Name? \")\n    });\n    (async () => { if (await ask() === 3) setTimeout(() => process.exit(0), 20) })().then(() => new Promise((r) => setTimeout(r, 3000)))\n}\nprint(\"goes on\")\n";
     let taken = "process.stdin.off(\"keypress\", key).setRawMode(false); rl.close(); console.log(\"key \" + k.sequence.charCodeAt()); r()";
     let home = home_with(&[
         ("callback.v2", &callback), ("promise.v2", &promise), ("busy.v2", &busy), ("library.v2", library), ("own.v2", &own), ("cancel.v2", &cancel), ("key.v2", key),
         ("given_up.v2", &given_up), ("tiny.v2", tiny), ("click.v2", click), ("menu.v2", &menu("", taken)), ("key_menu.v2", &menu("terminal: true", taken)), ("left_menu.v2", &menu("terminal: true", "")),
+        ("exits.v2", &exits("process.exit()")), ("slip.v2", &exits("cleanUp()")), ("bye.v2", &bye), ("spinner.v2", &spinner("process.exit(0)")), ("spinner_slip.v2", &spinner("cleanUp()")), ("cancelled.v2", cancelled),
     ]);
-    for name in ["callback", "promise", "busy", "library", "own", "cancel", "key", "given_up", "tiny", "click", "menu", "key_menu", "left_menu"] {
+    let names = ["callback", "promise", "busy", "library", "own", "cancel", "key", "given_up", "tiny", "click", "menu", "key_menu", "left_menu", "exits", "slip", "bye", "spinner", "spinner_slip", "cancelled"];
+    for name in names {
         ok(build_in(&home.0, &home.0, &[&format!("{name}.v2")]));
         for built in [false, true] {
             let mut pty = Pty::open(80, 24);
@@ -3726,6 +3738,9 @@ fn ctrl_c_at_readlines_prompt_stops_v2() {
             if ["own", "cancel", "key", "menu", "key_menu"].contains(&name) {
                 let a_key = shown.contains("key 3") == ["key", "menu", "key_menu"].contains(&name);
                 assert!(status.success() && shown.contains("goes on") && a_key, "{name}, built: {built}: {status:?}: {}", shown.escape_debug());
+            } else if ["slip", "spinner_slip"].contains(&name) {
+                let told = shown.matches("ForeignError: ReferenceError: cleanUp is not defined").count();
+                assert!(status.code() == Some(1) && told == 1 && !shown.contains("goes on"), "{name}, built: {built}: {status:?}: {}", shown.escape_debug());
             } else {
                 assert_interrupted(&status, libc::SIGINT, name);
                 assert!(!shown.contains("goes on") && !shown.contains("rror"), "{name}, built: {built}: {}", shown.escape_debug());

@@ -60,6 +60,24 @@ try {
     rl.question("", (l) => { rl.close(); console.log("again", l) })
 }
 print("v2", input())
+// It ends the wait for a Promise too, also after an rl.close(), and when the value was there just before.
+for when in ["at once", "closed", "late"] {
+    try {
+        let got = @js(when) {
+            const rl = require("readline").createInterface({ input: process.stdin })
+            const fail = (l) => { throw new RangeError(when + ": " + l) }
+            new Promise((r) => rl.once("line", (l) => {
+                if (when === "closed") rl.close()
+                if (when !== "late") fail(l)
+                r(l)
+                queueMicrotask(() => queueMicrotask(() => fail(l)))
+            }))
+        }
+        print("not reached:", got)
+    } catch e {
+        print(e.message)
+    }
+}
 // Up to the end: the block's value is taken then.
 let lines = @js {
     const lines = []
