@@ -96,6 +96,8 @@ function leave() {
     process.reallyExit = end;
     try {
       drainOut(true);
+      // Node sets the terminal as it was at Node's start: not where that is, or was, the shell's (it leaves out what is closed).
+      if (begunBehind() || inBackground()) for (const fd of new Set([0, 1, 2, stdinStream?._handle?.fd ?? 0])) rawCloseSync(fd);
     } catch {}
     end(code);
   };
@@ -527,13 +529,22 @@ function feed(atEnd) {
   }
 }
 
-function wait() {
-  // None is there yet. A pipe or a terminal is read through an open of its own, which doesn't block, so V2's stays as it
-  // is; what can't be opened again (a socket, another user's pipe) is asked for until some is there.
+// Whether V2 was in the terminal's background as this worker began: it has the null device as fd 0 then, for what a block
+// starts (9.9).
+const begunBehind = () => !rawIsatty(0) && fs.fstatSync(0).isCharacterDevice();
+
+function openInput() {
+  // What V2 reads, by an open of its own, which doesn't block, so V2's stays as it is.
   const { O_RDONLY, O_NONBLOCK, O_NOCTTY } = fs.constants;
+  return fs.openSync(`/proc/${begunBehind() ? process.ppid : 'self'}/fd/0`, O_RDONLY | O_NONBLOCK | O_NOCTTY);
+}
+
+function wait() {
+  // None is there yet: a pipe or a terminal is read meanwhile, and what can't be opened again (a socket, another user's pipe) is
+  // asked for until some is there.
   let fd = -1;
   try {
-    fd = fs.openSync('/proc/self/fd/0', O_RDONLY | O_NONBLOCK | O_NOCTTY);
+    fd = openInput();
     const s = rawIsatty(fd) ? new tty.ReadStream(fd) : new (require('net').Socket)({ fd, readable: true, writable: false });
     const came = (b) => {
       held = b; // (nothing was: what gets some meanwhile ends this wait)
@@ -666,6 +677,21 @@ function give(failed) {
   if (!r.readableFlowing && !r.readableLength) r.read(0); // a part of a character is no 'readable'
 }
 
+function terminal() {
+  // Node's stream of the terminal that V2 reads; null when that is none.
+  if (rawIsatty(0)) {
+    const r = nodeStdin.call(process);
+    return r.destroyed ? new tty.ReadStream(0) : r;
+  }
+  let r = null;
+  try {
+    const fd = openInput();
+    if (rawIsatty(fd)) r = new tty.ReadStream(fd);
+    if (r?._handle.fd !== fd) fs.closeSync(fd); // (Node opens a terminal once more.)
+  } catch {}
+  return r;
+}
+
 function inputStream() {
   // process.stdin. On a terminal it is Node's own, for setRawMode and the keys that prompts read; once it has ended, or a
   // `for await` left it, the next block gets a new one.
@@ -675,15 +701,18 @@ function inputStream() {
     hungry = true;
     soon();
   };
-  let r;
-  if (rawIsatty(0)) {
-    r = nodeStdin.call(process);
-    if (r.destroyed) r = new tty.ReadStream(0);
+  let r = terminal();
+  if (r) {
     r._read = read;
     const set = r._handle.setRawMode;
     let raw = false;
+    let stale = false;
     r._handle.setRawMode = (on) => {
-      if (inBackground()) return 0;
+      if (inBackground()) {
+        stale ||= raw;
+        return 0;
+      }
+      if (stale) set.call(r._handle, (stale = false)); // V2 has put the terminal back since, and Node changes nothing twice
       const was = raw;
       const done = set.call(r._handle, (raw = !!on));
       if (was && !on && stack.length) {

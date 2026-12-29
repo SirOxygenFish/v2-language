@@ -3878,9 +3878,10 @@ print([ask(), input("Two? ")])
 
 #[test]
 fn a_block_that_asks_in_the_background_waits_for_the_foreground() {
-    // INTERNALS 9.9: after Ctrl+Z and `bg` the terminal is the shell's, whose line editor has set it. JavaScript that has an rl
-    // open sets no raw mode there, and when a block asks V2 stops until it is in front again, as at its own prompt: a process in
-    // a session of its own isn't stopped for either, and would take what is typed for the shell.
+    // INTERNALS 9.9: after Ctrl+Z and `bg`, or started with `&`, the terminal is the shell's, whose line editor has set it.
+    // JavaScript that has an rl open sets no raw mode there, and when a block asks V2 stops until it is in front again, as at its
+    // own prompt: a process in a session of its own isn't stopped for either, and would take what is typed for the shell. In the
+    // end the terminal is as it was, whatever Node found there.
     needs!("js", "py");
     let readline = r#"
 @js asker {
@@ -3890,12 +3891,20 @@ fn a_block_that_asks_in_the_background_waits_for_the_foreground() {
     @export { ask, busy }
 }
 import { ask, busy } from asker
-busy(0) // (Its worker is there: one that starts in the background doesn't get the terminal.)
+busy(0) // (Its worker is there.)
 write_file("runs", "")
 while !exists("bg") { busy(20) }
 for i in 1..5 { busy(50) }
 print("got", ask())
 "#;
+    let ends = readline.replace("print(\"got\", ask())\n", "");
+    // One that starts in the background has the null device as fd 0, for what a block starts, and asks at V2's terminal.
+    let late = readline.replace("busy(0) // (Its worker is there.)\n", "").replace("busy(20)", "sleep(0.02)").replace("for i in 1..5 { busy(50) }\n", "");
+    let dies = late.replace("rl.question(\"Name? \", r)", "rl.question(\"Name? \", () => process.kill(process.pid, \"SIGKILL\"))");
+    let dies = dies.replace("print(\"got\", ask())", "try { ask() } catch e { print(e.type) }");
+    // And one that Ctrl+Z stops in raw mode can't leave that in the background, so it sets it anew afterwards.
+    let raw = late.replace("    const busy", "    require(\"fs\").writeFileSync(\"runs\", \"\")\n    while (!require(\"fs\").existsSync(\"bg\"));\n    const busy");
+    let raw = raw.replace("write_file(\"runs\", \"\")\nwhile !exists(\"bg\") { sleep(0.02) }\n", "");
     let python = "@py asker {\n    ask = lambda: input(\"Name? \")\n    @export { ask }\n}\nimport { ask } from asker\nwrite_file(\"runs\", \"\")\nwhile !exists(\"bg\") { sleep(0.02) }\nprint(\"got\", ask())\n";
     let shell = r#"import os, select, signal, sys, termios, time
 signal.signal(signal.SIGTTOU, signal.SIG_IGN)
@@ -3903,9 +3912,10 @@ own = termios.tcgetattr(0)
 pid = os.fork()
 if pid == 0:
     os.setpgid(0, 0)
-    os.tcsetpgrp(0, os.getpid())
+    if sys.argv[1] != "&":
+        os.tcsetpgrp(0, os.getpid())
     signal.signal(signal.SIGTTOU, signal.SIG_DFL)
-    os.execv(sys.argv[1], sys.argv[1:])
+    os.execv(sys.argv[2], sys.argv[2:])
 while not os.path.exists("runs") and os.waitpid(pid, os.WNOHANG)[0] == 0:
     time.sleep(0.001)
 os.killpg(pid, signal.SIGTSTP)
@@ -3927,16 +3937,17 @@ while not ended:
 print("as the line editor set it:", same, "asks:", os.WIFSTOPPED(status) and signal.Signals(os.WSTOPSIG(status)).name, flush=True)
 print("the shell got", os.read(0, 100), flush=True)
 termios.tcsetattr(0, termios.TCSANOW, own)
-print("fg", flush=True)
-os.tcsetpgrp(0, pid)
-os.killpg(pid, signal.SIGCONT)
-_, status = os.waitpid(pid, 0)
-os.tcsetpgrp(0, os.getpgrp())
+if os.WIFSTOPPED(status):
+    print("fg", flush=True)
+    os.tcsetpgrp(0, pid)
+    os.killpg(pid, signal.SIGCONT)
+    _, status = os.waitpid(pid, 0)
+    os.tcsetpgrp(0, os.getpgrp())
 print("ended", os.waitstatus_to_exitcode(status))
 "#;
-    let home = home_with(&[("readline.v2", readline), ("python.v2", python), ("shell.py", shell)]);
+    let home = home_with(&[("readline.v2", readline), ("ends.v2", &ends), ("late.v2", &late), ("dies.v2", &dies), ("raw.v2", &raw), ("python.v2", python), ("shell.py", shell)]);
     let mut programs = Vec::new();
-    for name in ["readline", "python"] {
+    for name in ["readline", "ends", "late", "dies", "raw", "python"] {
         ok(build_in(&home.0, &home.0, &[&format!("{name}.v2")]));
         programs.extend([(name, vec![BIN.to_string(), format!("{name}.v2")]), (name, vec![home.0.join(name).to_string_lossy().into_owned()])]);
     }
@@ -3944,24 +3955,31 @@ print("ended", os.waitstatus_to_exitcode(status))
         let mut pty = Pty::open(80, 24);
         let before = pty.flags();
         let mut cmd = Command::new("python3");
-        cmd.arg("shell.py").args(&program).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
+        cmd.args(["shell.py", if ["late", "dies"].contains(&name) { "&" } else { "" }]).args(&program).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
         pty.attach(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         drop(cmd);
         let (mut seen, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(60));
         pty.read_until(&mut seen, deadline, |s| find(s, b"stopped: True\r\n").is_some());
         pty.master.write_all(b"typed\n").unwrap();
-        pty.read_until(&mut seen, deadline, |s| find(s, b"fg\r\n").is_some());
-        if name == "readline" {
-            assert!(wait_until(20, || pty.flags()[3] & libc::ICANON == 0), "{program:?}: readline has no raw mode: {}", text_shown(&seen));
+        if name != "ends" {
+            pty.read_until(&mut seen, deadline, |s| find(s, b"fg\r\n").is_some());
+            if name != "python" {
+                assert!(wait_until(20, || pty.flags()[3] & libc::ICANON == 0), "{program:?}: readline has no raw mode: {}", text_shown(&seen));
+            }
+            pty.master.write_all(b"ada\r").unwrap();
         }
-        pty.master.write_all(b"ada\r").unwrap();
         let status = pty.wait(&mut child, &mut seen, deadline);
         pty.drain(&mut seen);
         for file in ["runs", "bg"] {
             std::fs::remove_file(home.0.join(file)).ok();
         }
-        let want = "stopped: True\nName? as the line editor set it: True asks: SIGTTOU\nthe shell got b'typed\\n'\nfg\nada\ngot ada\nended 0\n";
+        let (prompt, asks, then) = match name {
+            "ends" => ("", "False", ""),
+            "dies" => ("Name? ", "SIGTTOU", "fg\nada\nLangCrashError\n"),
+            _ => ("Name? ", "SIGTTOU", "fg\nada\ngot ada\n"),
+        };
+        let want = format!("stopped: True\n{prompt}as the line editor set it: True asks: {asks}\nthe shell got b'typed\\n'\n{then}ended 0\n");
         assert_eq!(text_shown(&seen), want, "{program:?}: {status:?}");
         assert_eq!(pty.flags(), before, "{program:?}");
     }

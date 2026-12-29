@@ -988,6 +988,7 @@ pub(crate) fn wait_for_foreground() {
     if background() {
         sys::drain_terminal(sys::STDIN);
     }
+    crate::engines::process::remember_terminal();
 }
 
 /// Ctrl+Z (`process::suspend`, 6.5): `stop` stops v2 until it goes on. While `input(echo:

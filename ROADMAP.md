@@ -439,8 +439,6 @@ A friend read the README, the docs, some V2 and the Rust code (2026-12-28).
   - a file of the build cache that kept its size but lost its second half to zeros isn't noticed, nor
     a cut-short header that `extern` keeps;
   - `umask 0777` leaves V2's temporary folder behind, and `~/.v2` with no rights;
-  - at a prompt of readline's, what is typed shows twice when JavaScript's worker started while V2 was in the
-    terminal's background (`v2 x.v2 &`, then `fg`), or when Ctrl+Z came just as that readline was made;
   - on PyPy a wrong name imported from a module that is built in gets a false hint, and a time limit whose handler raises can
     lose a piece of the input: PyPy runs handlers between any two steps.
 - **Undecided:** folding the walker into the VM; operators of V2's on another language's objects

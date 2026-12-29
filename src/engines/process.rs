@@ -110,7 +110,7 @@ static TERMINAL: OnceLock<Vec<(BorrowedFd<'static>, libc::termios)>> = OnceLock:
 
 /// At startup: remember the terminal's settings (echo, line input), which the interrupt path
 /// puts back (6.5). In its background they are the line editor's of the shell: then as v2 starts
-/// something in the foreground.
+/// something, or something asks, in the foreground.
 pub fn remember_terminal() {
     let terminals = [sys::STDIN, sys::STDOUT, sys::STDERR].into_iter().filter(|fd| fd.is_terminal());
     if TERMINAL.get().is_none() && !terminals.clone().any(|fd| sys::in_foreground(fd) == Some(false)) {
