@@ -3608,6 +3608,20 @@ print(@py { input("Two? ") }, input())
 }
 
 #[test]
+fn pythons_debugger_asks_in_a_block() {
+    // DOCS 4.6: `breakpoint()` stops at the line of the .v2 file, and takes its commands from standard input. (Python 3.13
+    // stops at the call itself, older ones at the line after it.)
+    needs!("py");
+    let home = home_with(&[("debug.v2", "@py {\n    total = 1\n    breakpoint()\n    print(\"total\", total)\n}\nprint(\"v2\", input())\n")]);
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("debug.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = wait_with_timeout(cmd.spawn().unwrap(), b"total = 5\nc\nrest\n".to_vec(), Duration::from_secs(60)).unwrap();
+    let (shown, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && shown.starts_with("> ") && ["debug.v2(3)", "debug.v2(4)"].iter().any(|at| shown.contains(at)), "{shown}{err}");
+    assert!(shown.ends_with("(Pdb) (Pdb) total 5\nv2 rest\n"), "{shown}{err}");
+}
+
+#[test]
 fn ctrl_c_at_readlines_prompt_stops_v2() {
     // INTERNALS 9.9: Ctrl+C is a key there, for which readline closes the prompt, and a script of Node's ends then. Without a
     // stop V2 would go on after a question with a callback, and would say of a Promise that it never settles. A block's own

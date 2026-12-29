@@ -1020,6 +1020,7 @@ print(title, columns, len(rows))
 
 Each language does it in its own ways: `sys.stdin`, `input()` and `getpass` in Python,
 `process.stdin`, `readline` and `fs.readFileSync(0)` in JavaScript, `io.read` and `io.lines` in Lua.
+Python's debugger asks there too: put `breakpoint()` in a `@py` block.
 A `@js` block that goes on reading after its last line, as with `rl.question("Name? ", f)` or
 `process.stdin.on("data", f)`, is done when it has read what it wants: at `rl.close()`, or at the end
 of the input.
