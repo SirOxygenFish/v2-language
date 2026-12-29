@@ -586,6 +586,7 @@ static void stop(int sig) {
     sigaddset(&set, sig);
     pthread_sigmask(SIG_UNBLOCK, &set, NULL);
     raise(sig);
+    _exit(130); /* (the first process of a container isn't ended by it) */
 }
 
 /* The program's tables and arguments, and the builtins' frame: one function value per builtin. */

@@ -10663,6 +10663,31 @@ fn built_programs_give_the_terminal_back() {
     }
 }
 
+/// 6.5: a container's first process, which no signal's default action ends, ends on Ctrl+C all the same.
+#[test]
+fn ctrl_c_ends_a_containers_first_process() {
+    let home = home_with(&[("ask.v2", "print(\"Name?\")\nprint(\"got\", input())\n")]);
+    for (kind, program) in built_kinds(&home, "ask") {
+        let first = |args: &mut dyn Iterator<Item = &std::ffi::OsStr>| {
+            let mut cmd = program_command(Path::new("unshare"), &home.0);
+            cmd.args(["-Urpf", "--kill-child"]).args(args).current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped());
+            cmd.spawn().unwrap()
+        };
+        if !first(&mut ["true".as_ref()].into_iter()).wait().unwrap().success() {
+            let _ = writeln!(std::io::stderr(), "SKIP ctrl_c_ends_a_containers_first_process (no namespaces without root here)");
+            return;
+        }
+        let mut child = first(&mut [program.get_program()].into_iter().chain(program.get_args()));
+        read_to(child.stdout.as_mut().unwrap(), &mut String::new(), "Name?\n");
+        signal(children(child.id())[0], libc::SIGINT);
+        let ended = wait_until(20, || !running(child.id()));
+        if !ended {
+            let _ = child.kill();
+        }
+        assert!(ended && child.wait().unwrap().code() == Some(130), "{kind}: ended: {ended}");
+    }
+}
+
 /// A stop signal while `exec` runs ends a built program as it ends the run (6.5, 7.x; the review of
 /// 8.4): nothing printed after it, not even the result of the exec it cut short, and every process
 /// of exec's session gone, those in a process group of their own (`set -m`) too.
